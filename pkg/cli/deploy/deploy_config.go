@@ -21,6 +21,7 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/pkg/errors"
@@ -104,5 +105,15 @@ func UpdateDeployConfig(ctx context.Context, cli *kc.Client, deployConfig *optio
 func writeLocalDeployConfig(deployConfig *options.DeployConfig) error {
 	localCopy := *deployConfig
 	localCopy.Config = ""
+	if localCopy.SSHConfig != nil && localCopy.SSHConfig.PkFile != "" {
+		sshConfig := *localCopy.SSHConfig
+		keyPath, err := filepath.Abs(sshConfig.PkFile)
+		if err != nil {
+			return fmt.Errorf("resolve SSH key path: %w", err)
+		}
+		sshConfig.PkFile = keyPath
+		sshConfig.PrivateKey = ""
+		localCopy.SSHConfig = &sshConfig
+	}
 	return localCopy.Write()
 }
