@@ -19,9 +19,12 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -156,6 +159,74 @@ func TestDeployOptionsCompleteGeneratesAuthenticationJWTSecret(t *testing.T) {
 	}
 	if !strings.Contains(content, "jwtSecret: "+d.deployConfig.AuthenticationOpts.JwtSecret) {
 		t.Fatal("server config does not contain the generated JWT secret")
+	}
+}
+
+func TestWriteLocalDeployConfig(t *testing.T) {
+	dir := t.TempDir()
+	originalPath := options.DefaultDeployConfigPath
+	options.DefaultDeployConfigPath = filepath.Join(dir, options.DefaultDeployConfig)
+	t.Cleanup(func() { options.DefaultDeployConfigPath = originalPath })
+
+	input := filepath.Join(dir, "input.yaml")
+	data := []byte("# keep this input file\nserverIPs: [192.0.2.10]\netcd:\n  dataDir: /data/kc-etcd\n")
+	if err := os.WriteFile(input, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// #nosec G306 -- The synthetic fixture represents an old, less restrictive cache.
+	if err := os.WriteFile(options.DefaultDeployConfigPath, []byte("old cache"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := options.NewDeployOptions()
+	cfg.Config = input
+	if err := cfg.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents.Add("192.0.2.11", options.Metadata{Region: cfg.DefaultRegion})
+	cfg.SSHConfig.PkFile = "test-id"
+	cfg.SSHConfig.PrivateKey = "already loaded from key file"
+	if err := writeLocalDeployConfig(cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if got, err := os.ReadFile(input); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("input changed: %q, %v", got, err)
+	}
+	info, err := os.Stat(options.DefaultDeployConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("recovery config mode = %o, want 0600", info.Mode().Perm())
+	}
+	recovery := options.NewDeployOptions()
+	recovery.Config = options.DefaultDeployConfigPath
+	if err := recovery.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(recovery.ServerIPs, cfg.ServerIPs) || !recovery.Agents.Exists("192.0.2.11") ||
+		recovery.EtcdConfig.DataDir != "/data/kc-etcd" || !filepath.IsAbs(recovery.SSHConfig.PkFile) ||
+		recovery.SSHConfig.PrivateKey != "" {
+		t.Fatalf("unexpected recovery configuration for %s", input)
+	}
+}
+
+func TestRunDeployRequiresRecoveryFileBeforeWritingCertificates(t *testing.T) {
+	dir := t.TempDir()
+	oldHome, oldPath := options.HomeDIR, options.DefaultDeployConfigPath
+	options.HomeDIR = dir
+	options.DefaultDeployConfigPath = filepath.Join(dir, "blocking-file", options.DefaultDeployConfig)
+	t.Cleanup(func() { options.HomeDIR, options.DefaultDeployConfigPath = oldHome, oldPath })
+	if err := os.WriteFile(filepath.Dir(options.DefaultDeployConfigPath), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := NewDeployOptions(options.IOStreams{})
+	if err := d.RunDeploy(); err == nil || !strings.Contains(err.Error(), "save deployment recovery config") {
+		t.Fatalf("RunDeploy() error = %v, want recovery config write error", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, options.DefaultPath)); !os.IsNotExist(err) {
+		t.Fatalf("deployment created files before saving the recovery config: %v", err)
 	}
 }
 
