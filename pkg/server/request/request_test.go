@@ -20,11 +20,31 @@ package request
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/util/sets"
 )
+
+func TestClusterPreflightUsesCollectionPermission(t *testing.T) {
+	factory := &InfoFactory{APIPrefixes: sets.New("api")}
+	const endpoint = "/api/core.kubeclipper.io/v1/clusters/preflight"
+	for _, tc := range []struct{ method, verb, name string }{
+		{http.MethodPost, "create", ""},
+		{http.MethodGet, "get", "preflight"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			info, err := factory.NewRequestInfo(httptest.NewRequestWithContext(t.Context(), tc.method, endpoint, http.NoBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.IsResourceRequest || info.Resource != "clusters" || info.Verb != tc.verb || info.Name != tc.name || info.Subresource != "" {
+				t.Fatalf("unexpected request authorization attributes: %+v", info)
+			}
+		})
+	}
+}
 
 var (
 	req1, _ = http.NewRequest("GET", "/api/core.kubeclipper.io/v1/nodes", nil)

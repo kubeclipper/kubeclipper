@@ -33,6 +33,7 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/oplog"
+	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
 const (
@@ -54,6 +55,10 @@ type LogHandler struct {
 func (h *LogHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	if !validLogClient(request, h.expectedClientCommonName()) {
 		http.Error(response, "verified kc-server client certificate is required", http.StatusUnauthorized)
+		return
+	}
+	if request.URL.Path == corev1.AgentClusterPreflightPath {
+		serveClusterPreflight(response, request)
 		return
 	}
 	taskUID, ok := taskUIDFromLogPath(request.URL.Path)

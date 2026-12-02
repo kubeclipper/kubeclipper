@@ -64,6 +64,9 @@ const (
   # Create cluster online
   kcctl create cluster --name demo --master 192.168.10.123 --offline false
 
+  # Check the selected nodes without creating the cluster
+  kcctl create cluster --name demo --master 192.168.10.123 --dry-run
+
   # Create cluster with taint manage
   kcctl create cluster --name demo --master 192.168.10.123 --untaint-master
 
@@ -142,6 +145,8 @@ IP6_AUTODETECTION_METHOD=can-reach=www.google.com`
 
 type CreateClusterOptions struct {
 	BaseOptions
+	DryRun                           bool
+	AcceptPreflightWarnings          bool
 	Masters                          []string
 	Workers                          []string
 	UntaintMaster                    bool
@@ -243,6 +248,9 @@ func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 	cmd.Flags().StringVar(&o.PodSubnet, "pod-subnet", o.PodSubnet, "podSubnet is the subnet used by Pods. Defaults to '172.25.0.0/16'")
 	cmd.Flags().StringVar(&o.KubeadmInitIgnorePreflightErrors, "kubeadm-init-ignore-preflight-errors", o.KubeadmInitIgnorePreflightErrors, "A list of checks whose errors will be shown as warnings. Example: 'IsPrivilegedUser,Swap'. Value 'all' ignores errors from all checks.,kubeadm init --ignore-preflight-errors=xxx")
 	cmd.Flags().BoolVar(&o.OnlyInstallKubernetesComp, "only-install-kubernetes-component", o.OnlyInstallKubernetesComp, "only install kubernetes component, not install cni")
+	cmd.Flags().BoolVar(&o.DryRun, "dry-run", o.DryRun, "Check the selected nodes without creating the cluster")
+	cmd.Flags().BoolVar(&o.AcceptPreflightWarnings, "accept-preflight-warnings", o.AcceptPreflightWarnings,
+		"Allow cluster creation when preflight reports only warnings")
 	cmd.Flags().StringSliceVar(&o.FeatureGatesString, "feature-gates", o.FeatureGatesString, "k8s feature gates, format as: --feature-gates=xxx=true|false")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
@@ -448,12 +456,42 @@ func (l *CreateClusterOptions) RunCreate() error {
 		return err
 	}
 	c := l.newCluster()
-	// TODO: check node exist
-	resp, err := l.Client.CreateCluster(context.TODO(), c)
+	ctx := context.TODO()
+	report, err := l.Client.PreflightCluster(ctx, c)
 	if err != nil {
 		return err
 	}
+	if l.DryRun {
+		if printErr := l.PrintFlags.Print(preflightPrinter{*report}, l.Out); printErr != nil {
+			return printErr
+		}
+		if !report.AllowsCreate(true) {
+			return fmt.Errorf("cluster preflight %s", report.Status)
+		}
+		return nil
+	}
+	if !report.AllowsCreate(l.AcceptPreflightWarnings) {
+		return l.printPreflightFailure(*report)
+	}
+	resp, err := l.Client.CreateClusterWithOptions(ctx, c, l.AcceptPreflightWarnings)
+	if err != nil {
+		var preflight *kc.ClusterPreflightError
+		if errors.As(err, &preflight) {
+			return l.printPreflightFailure(preflight.Report)
+		}
+		return err
+	}
 	return l.PrintFlags.Print(resp, l.IOStreams.Out)
+}
+
+func (l *CreateClusterOptions) printPreflightFailure(report v1.ClusterPreflightReport) error {
+	if err := l.PrintFlags.Print(preflightPrinter{report}, l.ErrOut); err != nil {
+		return err
+	}
+	if report.Status == v1.PreflightWarning {
+		return fmt.Errorf("cluster preflight warnings require confirmation. Rerun with --accept-preflight-warnings to continue")
+	}
+	return fmt.Errorf("cluster preflight %s", report.Status)
 }
 
 func (l *CreateClusterOptions) transformNodeIP() error {

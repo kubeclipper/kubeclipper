@@ -91,6 +91,7 @@ var (
 
 type handler struct {
 	genericConfig    *generic.ServerRunOptions
+	preflightClient  *http.Client
 	clusterOperator  cluster.Operator
 	leaseOperator    lease.Operator
 	operationV2Store operationv2store.Store
@@ -408,6 +409,10 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 }
 
 func (h *handler) CreateClusters(request *restful.Request, response *restful.Response) {
+	h.createClusters(request, response, false)
+}
+
+func (h *handler) createClusters(request *restful.Request, response *restful.Response, preflightOnly bool) {
 	c := v1.Cluster{}
 	if err := request.ReadEntity(&c); err != nil {
 		restplus.HandleBadRequest(response, request, err)
@@ -447,15 +452,25 @@ func (h *handler) CreateClusters(request *restful.Request, response *restful.Res
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
+	if !h.clusterPreflightAllowsCreate(request, response, &c, extraMeta, preflightOnly, dryRun) {
+		return
+	}
+	h.createClusterWithOperation(request, response, &c, extraMeta, timeoutSecs, dryRun)
+}
+
+func (h *handler) createClusterWithOperation(
+	request *restful.Request, response *restful.Response, c *v1.Cluster, extraMeta *component.ExtraMetadata, timeoutSecs string, dryRun bool,
+) {
+	var err error
 	// TODO: This logic has been implemented in the clusterController
-	c.Status.Registries, err = h.getClusterCRIRegistries(request.Request.Context(), &c)
+	c.Status.Registries, err = h.getClusterCRIRegistries(request.Request.Context(), c)
 	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
 
 	extraMeta.OperationType = v1.OperationCreateCluster
-	op, err := h.parseOperationFromCluster(extraMeta, &c, v1.ActionInstall, h.clusterOperator)
+	op, err := h.parseOperationFromCluster(extraMeta, c, v1.ActionInstall, h.clusterOperator)
 	if err != nil {
 		restplus.HandleInternalError(response, request, err)
 		return
@@ -464,7 +479,7 @@ func (h *handler) CreateClusters(request *restful.Request, response *restful.Res
 	// TODO: make dry run path to etcd
 	if !dryRun {
 		c.Status.Phase = v1.ClusterInstalling
-		_, err = h.clusterOperator.CreateCluster(context.TODO(), &c)
+		_, err = h.clusterOperator.CreateCluster(context.TODO(), c)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
@@ -475,14 +490,16 @@ func (h *handler) CreateClusters(request *restful.Request, response *restful.Res
 	op.Labels[common.LabelOperationAction] = v1.OperationCreateCluster
 	op.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
 	if !dryRun {
-		err = h.createOperationV2(context.TODO(), &c, op)
+		err = h.createOperationV2(context.TODO(), c, op)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
 	}
 
-	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
+	if err = response.WriteHeaderAndEntity(http.StatusOK, c); err != nil {
+		logger.Errorf("write created cluster: %v", err)
+	}
 }
 
 func (h *handler) UpdateClusters(request *restful.Request, response *restful.Response) {

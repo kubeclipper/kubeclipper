@@ -272,13 +272,16 @@ func (dl *Downloader) validateMd5Digest(manifest []ManifestElement, files []stri
 	// parse the digests line by line
 	digests := strings.Split(strings.Trim(ec.StdOut(), "\n"), "\n")
 	for _, digest := range digests {
-		digestArr := strings.Split(strings.TrimSpace(digest), " ")
-		if len(digestArr) < 2 {
+		sum, filename, found := strings.Cut(strings.TrimSpace(digest), " ")
+		if !found {
 			return fmt.Errorf("failed to parse digest information: %s", digest)
 		}
+		filename = strings.TrimSpace(filename)
 		for _, v := range manifest {
-			if v.Name == digestArr[1] && v.Digest != digestArr[0] {
-				return fmt.Errorf("file %s check md5sum failed", digestArr[1])
+			matches := v.Name == filename || filepath.Join(v.Path, v.Name) == filename ||
+				filepath.Join(dl.dstDir, v.Name) == filename
+			if matches && !strings.EqualFold(v.Digest, sum) {
+				return fmt.Errorf("file %s check md5sum failed", filename)
 			}
 		}
 	}
