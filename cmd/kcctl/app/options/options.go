@@ -78,6 +78,7 @@ const (
 	DefaultKcServerConfigPath  = "/etc/kubeclipper-server"
 	DefaultKcAgentConfigPath   = "/etc/kubeclipper-agent"
 	DefaultKcConsoleConfigPath = "/etc/kc-console"
+	configDirMode              = 0700
 
 	DefaultRegion = "default"
 
@@ -412,7 +413,6 @@ func Omitempty(data []byte) ([]byte, error) {
 }
 
 func (c *DeployConfig) Write() error {
-	const configDirMode = 0o700
 	path := c.Config
 	if c.Config == "" {
 		path = DefaultDeployConfigPath
