@@ -69,7 +69,7 @@ func (runnable *ContainerdRunnable) InitStep(ctx context.Context, cluster *v1.Cl
 	metadata := component.GetExtraMetadata(ctx)
 	runnable.Version = cluster.ContainerRuntime.Version
 	runnable.Offline = metadata.Offline
-	runnable.DataRootDir = strutil.StringDefaultIfEmpty(containerdDefaultConfigDir, cluster.ContainerRuntime.DataRootDir)
+	runnable.DataRootDir = ContainerdDataRootDir(cluster.ContainerRuntime.DataRootDir)
 	runnable.ImageRegistry = metadata.ImageRegistry
 	runnable.Registies = registries
 	runnable.RegistryWithAuth = FilterRegistryWithAuth(runnable.Registies)
@@ -135,6 +135,10 @@ func (runnable *ContainerdRunnable) InitStep(ctx context.Context, cluster *v1.Cl
 	}
 
 	return nil
+}
+
+func ContainerdDataRootDir(configured string) string {
+	return strutil.StringDefaultIfEmpty(containerdDefaultConfigDir, configured)
 }
 
 func (runnable *ContainerdRunnable) GetActionSteps(action v1.StepAction) []v1.Step {

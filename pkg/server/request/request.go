@@ -143,6 +143,11 @@ func (i *InfoFactory) NewRequestInfo(req *http.Request) (*Info, error) {
 		requestInfo.Resource = currentParts[0]
 	}
 
+	// Authorize cluster preflight against the same collection as cluster creation.
+	if req.Method == http.MethodPost && strings.Trim(req.URL.Path, "/") == "api/core.kubeclipper.io/v1/clusters/preflight" {
+		requestInfo.Name = ""
+	}
+
 	// if there's no name on the request and we thought it was a get before, then the actual verb is a list or a watch
 	if len(requestInfo.Name) == 0 && requestInfo.Verb == "get" {
 		opts := query.NewFromRawQuery(req.URL.Query())

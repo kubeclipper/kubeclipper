@@ -60,7 +60,7 @@ const (
 const (
 	// dockerDefaultVersion    = "20.10.13"
 	dockerDefaultConfigDir = "/etc/docker"
-	dockerDefaultDataDir   = "/var/lib/docker"
+	DefaultDockerDataDir   = "/var/lib/docker"
 	// dockerDefaultSystemdDir = "/etc/systemd/system"
 	dockerDefaultCriDir = "/etc/containerd"
 

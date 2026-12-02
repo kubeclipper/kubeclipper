@@ -172,7 +172,7 @@ func (runnable DockerRunnable) Uninstall(ctx context.Context, opts component.Opt
 	if err = os.RemoveAll(dockerDefaultCriDir); err == nil {
 		logger.Debug("remove /etc/containerd cri dir successfully")
 	}
-	if err = os.RemoveAll(strutil.StringDefaultIfEmpty(dockerDefaultDataDir, runnable.DataRootDir)); err == nil {
+	if err = os.RemoveAll(strutil.StringDefaultIfEmpty(DefaultDockerDataDir, runnable.DataRootDir)); err == nil {
 		logger.Debug("remove docker data dir successfully")
 	}
 	// remove docker config dir

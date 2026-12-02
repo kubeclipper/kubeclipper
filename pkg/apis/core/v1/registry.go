@@ -47,6 +47,7 @@ import (
 	operationv2 "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
 )
 
 var GroupVersion = schema.GroupVersion{Group: corev1.GroupName, Version: "v1"}
@@ -131,7 +132,16 @@ func SetupWebService(h *handler) *restful.WebService {
 		Reads(corev1.Cluster{}).
 		Param(webservice.QueryParameter(query.ParamDryRun, "dry run create clusters").
 			Required(false).DataType("boolean")).
+		Param(webservice.QueryParameter(corev1.AcceptPreflightWarningsParam, "accept cluster preflight warnings").
+			Required(false).DataType("boolean")).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}))
+
+	webservice.Route(webservice.POST("/clusters/preflight").
+		To(h.PreflightClusters).
+		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
+		Doc("Check target nodes for cluster creation.").
+		Reads(corev1.Cluster{}).
+		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.ClusterPreflightReport{}))
 
 	webservice.Route(webservice.PUT("/clusters/{name}").
 		To(h.UpdateClusters).
@@ -1138,6 +1148,11 @@ func AddToContainer(c *restful.Container, clusterOperator cluster.Operator,
 	coreOperator core.Operator, tokenOperator auth.TokenManagementInterface,
 	conf *generic.ServerRunOptions) error {
 	h := newHandler(conf, clusterOperator, leaseOperator, operationV2Store, platformOperator, coreOperator, tokenOperator)
+	var err error
+	h.preflightClient, err = agentclient.NewClient(conf.CACertFile, conf.TLSCertFile, conf.TLSPrivateKey, corev1.ClusterPreflightTimeout)
+	if err != nil {
+		return err
+	}
 	webservice := SetupWebService(h)
 	c.Add(webservice)
 	return nil

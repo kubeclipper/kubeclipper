@@ -28,6 +28,7 @@ import (
 	"net/url"
 
 	"github.com/kubeclipper/kubeclipper/pkg/query"
+	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 
 	"github.com/pkg/errors"
 
@@ -35,6 +36,11 @@ import (
 )
 
 type headers map[string][]string
+
+type ClusterPreflightError struct {
+	*apierror.StatusError
+	Report corev1.ClusterPreflightReport
+}
 
 type Queries query.Query
 
@@ -169,16 +175,23 @@ func (cli *Client) checkResponseErr(serverResp serverResponse) error {
 	if len(body) == 0 {
 		return fmt.Errorf("request returned %s for API route and version %s, check if the server supports the requested API version", http.StatusText(serverResp.statusCode), serverResp.reqURL)
 	}
-	httpError := apierror.HTTPError{}
+	var httpError struct {
+		apierror.HTTPError
+		Preflight *corev1.ClusterPreflightReport `json:"preflight"`
+	}
 	if err := json.Unmarshal(body, &httpError); err != nil {
 		return err
 	}
-	return &apierror.StatusError{
+	statusError := &apierror.StatusError{
 		Message: httpError.Message,
 		Reason:  apierror.StatusReason(httpError.Reason),
 		Details: nil,
 		Code:    int32(httpError.Code),
 	}
+	if httpError.Preflight != nil {
+		return &ClusterPreflightError{StatusError: statusError, Report: *httpError.Preflight}
+	}
+	return statusError
 }
 
 func (cli *Client) buildRequest(method, path string, body io.Reader, h headers) (*http.Request, error) {

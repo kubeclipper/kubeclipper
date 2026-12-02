@@ -277,7 +277,15 @@ func (cli *Client) Version(ctx context.Context) (*apimachineryversion.Info, erro
 }
 
 func (cli *Client) CreateCluster(ctx context.Context, cluster *v1.Cluster) (*ClustersList, error) {
-	serverResp, err := cli.post(ctx, clustersPath, nil, cluster, nil)
+	return cli.CreateClusterWithOptions(ctx, cluster, false)
+}
+
+func (cli *Client) CreateClusterWithOptions(ctx context.Context, cluster *v1.Cluster, acceptPreflightWarnings bool) (*ClustersList, error) {
+	params := url.Values{}
+	if acceptPreflightWarnings {
+		params.Set(v1.AcceptPreflightWarningsParam, "true")
+	}
+	serverResp, err := cli.post(ctx, clustersPath, params, cluster, nil)
 	defer ensureReaderClosed(serverResp)
 	if err != nil {
 		return nil, err
@@ -288,6 +296,22 @@ func (cli *Client) CreateCluster(ctx context.Context, cluster *v1.Cluster) (*Clu
 		Items: []v1.Cluster{v},
 	}
 	return &clusters, err
+}
+
+func (cli *Client) PreflightCluster(ctx context.Context, cluster *v1.Cluster) (*v1.ClusterPreflightReport, error) {
+	serverResp, err := cli.post(ctx, clustersPath+"/preflight", nil, cluster, nil)
+	defer ensureReaderClosed(serverResp)
+	if err != nil {
+		return nil, err
+	}
+	var report v1.ClusterPreflightReport
+	if err := json.NewDecoder(serverResp.body).Decode(&report); err != nil {
+		return nil, err
+	}
+	if len(report.Nodes) == 0 || report.Status == "" {
+		return nil, fmt.Errorf("server did not return a cluster preflight report")
+	}
+	return &report, nil
 }
 
 func (cli *Client) UpdateCluster(ctx context.Context, cluster *v1.Cluster) error {

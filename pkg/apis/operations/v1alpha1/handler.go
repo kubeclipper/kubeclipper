@@ -20,14 +20,10 @@ package v1alpha1
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -39,7 +35,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	userapi "k8s.io/apiserver/pkg/authentication/user"
 
-	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	operationv2 "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
@@ -47,6 +42,7 @@ import (
 	validation "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/validation"
 	serverrequest "github.com/kubeclipper/kubeclipper/pkg/server/request"
 	"github.com/kubeclipper/kubeclipper/pkg/server/restplus"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
 )
 
 const (
@@ -386,19 +382,7 @@ func (h *handler) getTaskLogs(req *restful.Request, resp *restful.Response) {
 		writeError(resp, apierrors.NewInternalError(err))
 		return
 	}
-	// Agents advertise their management IP in Node status, while their serving
-	// certificate is identified by the stable AgentID. Keep hostname
-	// verification enabled and use the Node name as the TLS ServerName.
-	logClient := *h.logClient
-	if transport, ok := h.logClient.Transport.(*http.Transport); ok {
-		transport = transport.Clone()
-		if transport.TLSClientConfig != nil {
-			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
-			transport.TLSClientConfig.ServerName = task.Spec.NodeRef.Name
-		}
-		logClient.Transport = transport
-	}
-	upstream, err := logClient.Do(request)
+	upstream, err := agentclient.ClientForNode(h.logClient, task.Spec.NodeRef.Name).Do(request)
 	if err != nil {
 		writeError(resp, apierrors.NewServiceUnavailable("agent Task log endpoint is unavailable"))
 		return
@@ -417,37 +401,11 @@ func (h *handler) getTaskLogs(req *restful.Request, resp *restful.Response) {
 }
 
 func taskLogEndpoint(node *corev1.Node, task *operations.OperationTask, query url.Values) (string, error) {
-	port := node.Status.AgentLogPort
-	if port == 0 {
-		port = constatns.DefaultAgentLogPort
-	}
-	if port < 1 || port > 65535 {
-		return "", fmt.Errorf("agent log port %d is invalid", port)
-	}
-	return fmt.Sprintf(
-		"https://%s/v1/tasks/%s/logs?%s",
-		net.JoinHostPort(node.Status.Ipv4DefaultIP, strconv.Itoa(int(port))),
-		url.PathEscape(string(task.UID)),
-		query.Encode(),
-	), nil
-}
-
-func newLogClient(caFile, certFile, keyFile string) (*http.Client, error) {
-	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+	endpoint, err := agentclient.Endpoint(node)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	caData, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, err
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caData) {
-		return nil, fmt.Errorf("agent log CA contains no certificates")
-	}
-	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS12, RootCAs: roots, Certificates: []tls.Certificate{certificate},
-	}}}, nil
+	return fmt.Sprintf("%s/v1/tasks/%s/logs?%s", endpoint, url.PathEscape(string(task.UID)), query.Encode()), nil
 }
 
 func (h *handler) updateTaskStatus(req *restful.Request, resp *restful.Response) {

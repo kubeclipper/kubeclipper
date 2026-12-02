@@ -20,6 +20,7 @@ package v1alpha1
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/emicklei/go-restful"
 	restfulspec "github.com/emicklei/go-restful-openapi"
@@ -28,9 +29,13 @@ import (
 	operationv2 "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 	serverruntime "github.com/kubeclipper/kubeclipper/pkg/server/runtime"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
 )
 
-const operationTag = "Operation-v2"
+const (
+	operationTag         = "Operation-v2"
+	taskLogClientTimeout = 15 * time.Second
+)
 
 func AddToContainer(
 	container *restful.Container,
@@ -38,7 +43,7 @@ func AddToContainer(
 	clusterReader cluster.OperatorReader,
 	caFile, certFile, keyFile string,
 ) error {
-	logClient, err := newLogClient(caFile, certFile, keyFile)
+	logClient, err := agentclient.NewClient(caFile, certFile, keyFile, taskLogClientTimeout)
 	if err != nil {
 		return err
 	}
