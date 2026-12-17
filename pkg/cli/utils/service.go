@@ -19,8 +19,10 @@
 package utils
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -90,18 +92,27 @@ func WaitAgent(ss *sshutils.SSH, host string, port int, timeout time.Duration) e
 	}
 }
 
-// ConsoleReady requests the actual index on loopback. Bash is also used by
-// the installer, so this does not require curl on offline target machines.
+// ConsoleReady checks both static content and the reverse proxy without curl.
 func ConsoleReady(ctx context.Context, ss *sshutils.SSH, host string, port int) error {
-	cmd := fmt.Sprintf(`/bin/bash -ec 'exec 3<>/dev/tcp/127.0.0.1/%d; `+
-		`printf "GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; `+
-		`read -r -t 4 proto status rest <&3; echo "$status"'`, port)
-	ret, err := sshutils.SSHCmdContext(ctx, ss, host, cmd)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(ret.Stdout) != "200" {
-		return fmt.Errorf("console returned HTTP %s", strings.TrimSpace(ret.Stdout))
+	for _, path := range []string{"/index.html", "/apis/version"} {
+		cmd := fmt.Sprintf(`/bin/bash -ec 'exec 3<>/dev/tcp/127.0.0.1/%d
+printf "GET %s HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3
+head -c 4096 <&3'`, port, path)
+		ret, err := sshutils.SSHCmdContext(ctx, ss, host, cmd)
+		if err != nil {
+			return err
+		}
+		response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(ret.Stdout)), nil)
+		if err != nil {
+			return fmt.Errorf("console %s: %w", path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("console %s returned %s", path, response.Status)
+		}
+		if path == "/apis/version" && !strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+			return fmt.Errorf("console %s did not return JSON", path)
+		}
 	}
 	return nil
 }

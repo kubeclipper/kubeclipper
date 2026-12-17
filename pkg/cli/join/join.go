@@ -368,14 +368,18 @@ func (c *JoinOptions) agentNodeFiles(node string, metadata options.Metadata) err
 			logger.Warnf("remove %s: %v", dir, err)
 		}
 	}()
-	hook := fmt.Sprintf("chmod 0700 %s && tar -xf %s -C %s kc/bin/kubeclipper-agent && "+
-		"install -D -m 0755 %s/kc/bin/kubeclipper-agent /usr/local/bin/kubeclipper-agent",
-		dir, filepath.Join(dir, utils.PackageName(pkg)), dir, dir)
-	err := utils.SendPackage(c.sshConfig, pkg, []string{node}, dir, nil, &hook)
-	if err != nil {
+	hook := fmt.Sprintf("chmod 0700 %s && tar -xf %s -C %s kc/release.json kc/SHA256SUMS kc/bin/kubeclipper-agent",
+		dir, filepath.Join(dir, utils.PackageName(pkg)), dir)
+	if err := utils.SendPackage(c.sshConfig, pkg, []string{node}, dir, nil, &hook); err != nil {
 		return err
 	}
-	err = c.sendCerts(node, metadata.AgentID)
+	if err := utils.VerifyNodePackage(c.sshConfig, node, dir, false, true); err != nil {
+		return err
+	}
+	if err := utils.InstallNodeBinaries(c.sshConfig, node, dir, false); err != nil {
+		return err
+	}
+	err := c.sendCerts(node, metadata.AgentID)
 	if err != nil {
 		return err
 	}

@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -527,6 +528,14 @@ func TestStagePackageBeforeInstall(t *testing.T) {
 		return d.sendPackage()
 	}
 	require.Error(t, stage(), "accepted manifest missing Console and metadata")
+	// A joining agent extracts only its binary and the manifests.
+	partial := t.TempDir()
+	require.NoError(t, exec.CommandContext(t.Context(), "tar", "-xf", d.deployConfig.Pkg, "-C", partial, // #nosec G204 -- test-owned fixture and temporary directory.
+		"kc/release.json", "kc/SHA256SUMS", "kc/bin/kubeclipper-agent").Run())
+	require.NoError(t, utils.VerifyNodePackage(nil, "", partial, false, true))
+	agent := filepath.Join(partial, "kc", "bin", "kubeclipper-agent")
+	require.NoError(t, os.WriteFile(agent, []byte("corrupted"), 0600))
+	require.Error(t, utils.VerifyNodePackage(nil, "", partial, false, true))
 	cmd = exec.CommandContext(t.Context(), "sh", "-c", "sha256sum kc-console/index.html resource/metadata.json >>SHA256SUMS")
 	cmd.Dir = filepath.Join(dir, "kc")
 	require.NoError(t, cmd.Run())

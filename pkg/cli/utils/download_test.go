@@ -144,13 +144,26 @@ func TestUnsignedURLNeverReusesStaleDownloads(t *testing.T) {
 }
 
 func TestConsoleReady(t *testing.T) {
-	for _, status := range []int{200, 503} {
+	for _, tc := range []struct {
+		index, api  int
+		contentType string
+		want        bool
+	}{
+		{200, 200, "application/json", true},
+		{503, 200, "application/json", false},
+		{200, 502, "application/json", false},
+		{200, 200, "text/html", false},
+	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/index.html" {
+			switch r.URL.Path {
+			case "/index.html":
+				w.WriteHeader(tc.index)
+			case "/apis/version":
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.api)
+			default:
 				http.NotFound(w, r)
-				return
 			}
-			w.WriteHeader(status)
 		}))
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		addr, ok := srv.Listener.Addr().(*net.TCPAddr)
@@ -160,8 +173,8 @@ func TestConsoleReady(t *testing.T) {
 		err := ConsoleReady(ctx, nil, "", addr.Port)
 		cancel()
 		srv.Close()
-		if (err == nil) != (status == 200) {
-			t.Fatalf("status %d: %v", status, err)
+		if (err == nil) != tc.want {
+			t.Fatalf("probe %+v: %v", tc, err)
 		}
 	}
 }

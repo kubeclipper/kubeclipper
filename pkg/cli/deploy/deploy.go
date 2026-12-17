@@ -80,6 +80,9 @@ const (
 	deployExamplePkg              = constatns.KubeClipperReleaseBaseURL + "/release-1.8/kc-amd64.tar.gz"
 	kcServerClientIdentity        = "system:kc-server"
 	serverUnitName                = "kc-server"
+	agentUnitName                 = "kc-agent"
+	consoleUnitName               = "kc-console"
+	etcdUnitName                  = "kc-etcd"
 	loopbackAddress               = "127.0.0.1"
 	serviceHealthCheckTimeout     = 5 * time.Second
 	authenticationJWTSecretLength = 24
@@ -471,10 +474,7 @@ const (
 )
 
 var (
-	precheckKcEtcdFunc                = generateCommonPreCheckFunc("kc-etcd")
-	precheckKcServerFunc              = generateCommonPreCheckFunc(serverUnitName)
-	precheckKcAgentFunc               = generateCommonPreCheckFunc("kc-agent")
-	precheckNtpFunc      precheckFunc = func(sshConfig *sshutils.SSH, host string) error {
+	precheckNtpFunc precheckFunc = func(sshConfig *sshutils.SSH, host string) error {
 		ret, err := sshutils.SSHCmd(sshConfig, host, timeSyncPrecheckCommand)
 		if ret.ExitCode == timeSyncServiceMissingExitCode {
 			return fmt.Errorf("no supported time synchronization service is running (chrony, ntp, or systemd-timesyncd)")
@@ -495,7 +495,7 @@ func (d *DeployOptions) requiredPorts(host string) ([]servicePort, error) {
 		e := c.EtcdConfig
 		ports = []servicePort{
 			{e.ClientPort, "kc-etcd-client"}, {e.PeerPort, "kc-etcd-peer"}, {e.MetricsPort, "kc-etcd-metrics"},
-			{c.ServerPort, serverUnitName}, {c.StaticServerPort, "kc-server-static"}, {c.ConsolePort, "kc-console"},
+			{c.ServerPort, serverUnitName}, {c.StaticServerPort, "kc-server-static"}, {c.ConsolePort, consoleUnitName},
 		}
 	}
 	if agent, ok := c.Agents[host]; ok {
@@ -706,17 +706,14 @@ func (d *DeployOptions) precheckPorts() error {
 }
 
 func (d *DeployOptions) preCheck() error {
-	if err := d.precheckService("kc-etcd", d.deployConfig.ServerIPs, precheckKcEtcdFunc); err != nil {
-		return err
-	}
-	if err := d.precheckService("kc-console", d.deployConfig.ServerIPs, generateCommonPreCheckFunc("kc-console")); err != nil {
-		return err
-	}
-	if err := d.precheckService(serverUnitName, d.deployConfig.ServerIPs, precheckKcServerFunc); err != nil {
-		return err
-	}
-	if err := d.precheckService("kc-agent", d.allNodes, precheckKcAgentFunc); err != nil {
-		return err
+	for _, unit := range []string{etcdUnitName, consoleUnitName, serverUnitName, agentUnitName} {
+		nodes := d.deployConfig.ServerIPs
+		if unit == agentUnitName {
+			nodes = d.allNodes
+		}
+		if err := d.precheckService(unit, nodes, generateCommonPreCheckFunc(unit)); err != nil {
+			return err
+		}
 	}
 	if err := d.precheckTimeLag(); err != nil {
 		return err
@@ -767,11 +764,11 @@ func (d *DeployOptions) RunDeploy() error {
 		{"stage and verify packages", "", d.sendPackage},
 		{"issue and distribute certificates", "", d.generateAndSendCerts},
 		{"install binaries", "", d.installBinaries},
-		{"start kc-etcd", "kc-etcd", d.deployEtcd},
-		{"wait for etcd quorum and members", "kc-etcd", d.waitEtcdReady},
+		{"start kc-etcd", etcdUnitName, d.deployEtcd},
+		{"wait for etcd quorum and members", etcdUnitName, d.waitEtcdReady},
 		{"start kc-server", serverUnitName, d.deployKcServer},
-		{"start kc-agent", "kc-agent", d.deployKcAgent},
-		{"start kc-console", "kc-console", d.deployKcConsole},
+		{"start kc-agent", agentUnitName, d.deployKcAgent},
+		{"start kc-console", consoleUnitName, d.deployKcConsole},
 		{"upload configuration", serverUnitName, d.uploadConfig},
 	} {
 		if err := deploymentStage(step.name, step.unit, step.run); err != nil {
@@ -787,12 +784,8 @@ func (d *DeployOptions) RunDeploy() error {
 
 func (d *DeployOptions) installBinaries() error {
 	return runOnNodes("install KC binaries", d.allNodes, func(host string) error {
-		var cmd strings.Builder
-		cmd.WriteString("install -m 0755 -t /usr/local/bin/")
-		for _, binary := range config.NodeBinaries(slices.Contains(d.deployConfig.ServerIPs, host)) {
-			cmd.WriteString(" " + d.workDir + "/kc/bin/" + binary)
-		}
-		return d.run(host, "mkdir -p /usr/lib/systemd/system /usr/local/bin", cmd.String())
+		c := d.deployConfig
+		return utils.InstallNodeBinaries(c.SSHConfig, host, d.workDir, slices.Contains(c.ServerIPs, host))
 	})
 }
 
@@ -804,32 +797,7 @@ func (d *DeployOptions) sendPackage() error {
 		return err
 	}
 	return runOnNodes("verify KC package", d.allNodes, func(host string) error {
-		root := d.workDir + "/kc/"
-		machine, err := sshutils.SSHCmd(c.SSHConfig, host, "uname -m")
-		if err != nil {
-			return err
-		}
-		release, err := sshutils.SSHCmdWithSudo(c.SSHConfig, host, "cat "+root+"release.json")
-		if err != nil {
-			return fmt.Errorf("missing KC release.json, use a v1.8 total package: %w", err)
-		}
-		if err := utils.ValidateRelease(release.Stdout, strings.TrimSpace(machine.Stdout)); err != nil {
-			return err
-		}
-		server := slices.Contains(c.ServerIPs, host)
-		required := []string{"release.json"}
-		for _, binary := range config.NodeBinaries(server) {
-			required = append(required, "bin/"+binary)
-		}
-		if server {
-			required = append(required, "kc-console/index.html", "resource/metadata.json")
-		}
-		// The manifest uses the standard sha256sum format (64 hex digits and two separators).
-		cmds := []string{"cd " + root, "sha256sum --strict -c --quiet SHA256SUMS"}
-		for _, file := range required {
-			cmds = append(cmds, "test -s "+file, "cut -c67- SHA256SUMS | grep -Fxq -- "+file)
-		}
-		return d.run(host, sshutils.WrapSh(sshutils.Combine(cmds)))
+		return utils.VerifyNodePackage(c.SSHConfig, host, d.workDir, slices.Contains(c.ServerIPs, host), false)
 	})
 }
 
@@ -960,7 +928,7 @@ func (d *DeployOptions) deployEtcd() error {
 		if err := sshutils.InstallConfig(d.deployConfig.SSHConfig, host, "/etc/kubeclipper-server/etcd.yaml", data); err != nil {
 			return err
 		}
-		return utils.PrepareService(d.deployConfig.SSHConfig, host, "kc-etcd", config.EtcdServiceTmpl, false)
+		return utils.PrepareService(d.deployConfig.SSHConfig, host, etcdUnitName, config.EtcdServiceTmpl, false)
 	}); err != nil {
 		return err
 	}
@@ -1227,14 +1195,14 @@ func (d *DeployOptions) deployKcConsole() error {
 	if err != nil {
 		return err
 	}
-	return runOnNodes("kc-console", d.deployConfig.ServerIPs, func(host string) error {
+	return runOnNodes(consoleUnitName, d.deployConfig.ServerIPs, func(host string) error {
 		if err := sshutils.InstallConfig(d.deployConfig.SSHConfig, host, "/etc/kc-console/Caddyfile", data+"\n"); err != nil {
 			return err
 		}
 		if err := d.run(host, "mkdir -p /etc/kc-console/dist", "cp -rf "+d.workDir+"/kc/kc-console/. /etc/kc-console/dist/"); err != nil {
 			return err
 		}
-		if err := utils.PrepareService(d.deployConfig.SSHConfig, host, "kc-console", config.KcConsoleServiceTmpl, true); err != nil {
+		if err := utils.PrepareService(d.deployConfig.SSHConfig, host, consoleUnitName, config.KcConsoleServiceTmpl, true); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), d.deployConfig.KCServerHealthCheckTimeout)
@@ -1248,7 +1216,7 @@ func (d *DeployOptions) deployKcConsole() error {
 }
 
 func (d *DeployOptions) deployKcAgent() error {
-	return runOnNodes("kc-agent", d.deployConfig.Agents.ListIP(), func(host string) error {
+	return runOnNodes(agentUnitName, d.deployConfig.Agents.ListIP(), func(host string) error {
 		data, err := d.deployConfig.GetKcAgentConfigTemplateContent(d.deployConfig.Agents[host])
 		if err != nil {
 			return err
@@ -1257,7 +1225,7 @@ func (d *DeployOptions) deployKcAgent() error {
 			"/etc/kubeclipper-agent/kubeclipper-agent.yaml", data); installErr != nil {
 			return installErr
 		}
-		if serviceErr := utils.PrepareService(d.deployConfig.SSHConfig, host, "kc-agent", config.KcAgentService, true); serviceErr != nil {
+		if serviceErr := utils.PrepareService(d.deployConfig.SSHConfig, host, agentUnitName, config.KcAgentService, true); serviceErr != nil {
 			return serviceErr
 		}
 		port, err := d.deployConfig.Agents[host].LogPort()

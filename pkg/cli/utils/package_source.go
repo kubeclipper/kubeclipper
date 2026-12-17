@@ -34,7 +34,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/httputil"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
 var packageClient = &http.Client{Timeout: 2 * time.Hour}
@@ -255,4 +257,47 @@ func VerifyPackageEntry(dir, sums, name string) error {
 		}
 	}
 	return fmt.Errorf("missing SHA256 for %s", name)
+}
+
+// VerifyNodePackage checks all extracted files and requires a checksum for
+// every file used by this node. Join extracts only the agent and manifests.
+func VerifyNodePackage(ss *sshutils.SSH, host, dir string, server, partial bool) error {
+	root := filepath.Join(dir, "kc")
+	machine, err := sshutils.SSHCmd(ss, host, "uname -m")
+	if err != nil {
+		return err
+	}
+	release, err := sshutils.SSHCmdWithSudo(ss, host, "cat "+root+"/release.json")
+	if err != nil {
+		return fmt.Errorf("missing KC release.json, use a v1.8 total package: %w", err)
+	}
+	if err := ValidateRelease(release.Stdout, strings.TrimSpace(machine.Stdout)); err != nil {
+		return err
+	}
+	required := []string{"release.json"}
+	for _, binary := range config.NodeBinaries(server) {
+		required = append(required, "bin/"+binary)
+	}
+	if server {
+		required = append(required, "kc-console/index.html", "resource/metadata.json")
+	}
+	check := "sha256sum --strict -c --quiet "
+	if partial {
+		check += "--ignore-missing "
+	}
+	// fillCmd splits on && even inside quotes. Run one fail-fast shell under sudo.
+	cmds := []string{"set -e", "cd " + root, check + "SHA256SUMS"}
+	for _, file := range required {
+		cmds = append(cmds, "test -s "+file, "cut -c67- SHA256SUMS | grep -Fxq -- "+file)
+	}
+	return sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ss, host, sshutils.WrapSh(strings.Join(cmds, "\n"))))
+}
+
+func InstallNodeBinaries(ss *sshutils.SSH, host, dir string, server bool) error {
+	files := config.NodeBinaries(server)
+	for i, name := range files {
+		files[i] = filepath.Join(dir, "kc", "bin", name)
+	}
+	cmd := "mkdir -p /usr/lib/systemd/system /usr/local/bin && install -m 0755 -t /usr/local/bin/ " + strings.Join(files, " ")
+	return sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ss, host, cmd))
 }
