@@ -485,6 +485,9 @@ func TestMergeRegistryAuthIntoConfig_RemoveStaleAuth(t *testing.T) {
 
       [plugins."io.containerd.grpc.v1.cri".registry.configs]
 
+        [plugins."io.containerd.grpc.v1.cri".registry.configs."manual.local".auth]
+          username = "manual"
+
         [plugins."io.containerd.grpc.v1.cri".registry.configs."old-registry.local"]
 
           [plugins."io.containerd.grpc.v1.cri".registry.configs."old-registry.local".auth]
@@ -503,6 +506,7 @@ func TestMergeRegistryAuthIntoConfig_RemoveStaleAuth(t *testing.T) {
 	require.NoError(t, err)
 
 	runnable := &ContainerdRunnable{
+		ManagedRegistryHosts: map[string]bool{"old-registry.local": true},
 		Base: Base{
 			RegistryWithAuth: []v1.RegistrySpec{
 				{
@@ -522,6 +526,7 @@ func TestMergeRegistryAuthIntoConfig_RemoveStaleAuth(t *testing.T) {
 	result, err := toml.LoadFile(configPath)
 	require.NoError(t, err)
 
+	assert.Equal(t, "manual", result.GetPath([]string{"plugins", "io.containerd.grpc.v1.cri", "registry", "configs", "manual.local", "auth", "username"}))
 	// Old auth should be removed
 	oldAuthPath := []string{"plugins", "io.containerd.grpc.v1.cri", "registry", "configs", "old-registry.local", "auth"}
 	assert.Nil(t, result.GetPath(oldAuthPath), "stale auth for old-registry.local should be removed")
@@ -802,4 +807,21 @@ func TestMergeRegistryAuthIntoConfig_DryRun(t *testing.T) {
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	assert.Equal(t, originalContent, string(data))
+}
+
+func TestRegistryCleanupPreservesUnmanagedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, host := range []string{"managed.example", "manual.example"} {
+		require.NoError(t, os.Mkdir(filepath.Join(dir, host), 0755))
+		for _, name := range []string{"hosts.toml", host + ".pem", "custom.crt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, host, name), []byte("test"), 0600))
+		}
+	}
+	update := ContainerdRegistryConfigure{ConfigDir: dir, ContainerdRunnable: &ContainerdRunnable{ManagedRegistryHosts: map[string]bool{"managed.example": true}}}
+	require.NoError(t, update.syncRegistryFiles())
+	require.NoError(t, update.syncRegistryFiles())
+	require.NoFileExists(t, filepath.Join(dir, "managed.example", "hosts.toml"))
+	require.NoFileExists(t, filepath.Join(dir, "managed.example", "managed.example.pem"))
+	require.FileExists(t, filepath.Join(dir, "managed.example", "custom.crt"))
+	require.FileExists(t, filepath.Join(dir, "manual.example", "hosts.toml"))
 }
