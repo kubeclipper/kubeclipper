@@ -192,3 +192,22 @@ func TestReleaseMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		available []string
+		want      string
+	}{
+		{"k8s", []string{"v1.39.0-alpha.1", "v1.36.8", "v1.38.0", "v1.37.4"}, "v1.38.0"},
+		{"k8s", []string{"v1.36.8"}, "v1.36.8"},
+		{"k8s", []string{"v1.38.0-rc.1"}, ""},
+		{"containerd", []string{"2.2.4", "2.3.8"}, "2.3.8"},
+		{"calico", []string{"v3.31.5", "v3.33.1"}, "v3.33.1"},
+		{"docker", []string{"20.10.0"}, "20.10.0"},
+	} {
+		if got := DefaultVersion(tt.name, tt.available); got != tt.want {
+			t.Errorf("%s got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}

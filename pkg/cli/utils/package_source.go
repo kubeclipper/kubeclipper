@@ -30,6 +30,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -190,6 +191,26 @@ func downloadFile(location, tempDir string) (localPath, transferDigest string, d
 	return location, hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// Use the same release matrix for package checks and implicit CLI defaults.
+var supportedVersions = map[string][]string{
+	"k8s":        {"v1.38.0", "v1.37.4", "v1.36.8"},
+	"containerd": {"2.3.8"},
+	"calico":     {"v3.33.1"},
+}
+
+// DefaultVersion selects the first supported version present in the node's metadata.
+func DefaultVersion(component string, available []string) string {
+	if component == "docker" && len(available) > 0 {
+		return available[0]
+	}
+	for _, v := range supportedVersions[component] {
+		if slices.Contains(available, v) {
+			return v
+		}
+	}
+	return ""
+}
+
 // ValidateRelease compares the package with the supported fresh-install matrix.
 // The architecture is that of the target host, which can differ from kcctl.
 func ValidateRelease(data, machine string) error {
@@ -211,13 +232,12 @@ func ValidateRelease(data, machine string) error {
 	default:
 		return fmt.Errorf("unsupported KC release %q", release["kc"])
 	}
-	switch release["kubernetes"] {
-	case "v1.36.8", "v1.37.4", "v1.38.0":
-	default:
+	if !slices.Contains(supportedVersions["k8s"], release["kubernetes"]) {
 		return fmt.Errorf("unsupported Kubernetes release %q", release["kubernetes"])
 	}
 	for name, want := range map[string]string{
-		"containerd": "2.3.8", "calico": "v3.33.1", "etcd": "3.6.18", "caddy": "2.11.9", "registry": "3.1.4",
+		"containerd": supportedVersions["containerd"][0], "calico": supportedVersions["calico"][0],
+		"etcd": "3.6.18", "caddy": "2.11.9", "registry": "3.1.4",
 	} {
 		if release[name] != want {
 			return fmt.Errorf("package %s version %q, expected %s", name, release[name], want)

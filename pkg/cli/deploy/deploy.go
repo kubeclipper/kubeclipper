@@ -591,10 +591,9 @@ type deployPrecheckError struct {
 
 func (e *deployPrecheckError) Error() string {
 	message := "deploy precheck failed:\n  " + strings.ReplaceAll(e.cause.Error(), "\n", "\n  ")
-	if failure, ok := e.cause.(*precheckFailure); ok {
-		if _, ok := failure.cause.(*existingServiceError); ok {
-			return message + "\nclean old environment before deploying"
-		}
+	var existing *existingServiceError
+	if errors.As(e.cause, &existing) {
+		return message + "\nclean old environment before deploying"
 	}
 	return message
 }
@@ -817,14 +816,20 @@ func (d *DeployOptions) sendPackage() error {
 		if err := utils.ValidateRelease(release.Stdout, strings.TrimSpace(machine.Stdout)); err != nil {
 			return err
 		}
-		cmds := []string{sshutils.WrapSh("cd " + root + " || exit 1; sha256sum -c --quiet SHA256SUMS")}
-		for _, binary := range config.NodeBinaries(slices.Contains(c.ServerIPs, host)) {
-			cmds = append(cmds, "test -s "+root+"bin/"+binary)
+		server := slices.Contains(c.ServerIPs, host)
+		required := []string{"release.json"}
+		for _, binary := range config.NodeBinaries(server) {
+			required = append(required, "bin/"+binary)
 		}
-		if slices.Contains(c.ServerIPs, host) {
-			cmds = append(cmds, "test -s "+root+"kc-console/index.html", "test -s "+root+"resource/metadata.json")
+		if server {
+			required = append(required, "kc-console/index.html", "resource/metadata.json")
 		}
-		return d.run(host, cmds...)
+		// The manifest uses the standard sha256sum format (64 hex digits and two separators).
+		cmds := []string{"cd " + root, "sha256sum --strict -c --quiet SHA256SUMS"}
+		for _, file := range required {
+			cmds = append(cmds, "test -s "+file, "cut -c67- SHA256SUMS | grep -Fxq -- "+file)
+		}
+		return d.run(host, sshutils.WrapSh(sshutils.Combine(cmds)))
 	})
 }
 

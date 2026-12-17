@@ -33,7 +33,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
 
 	"k8s.io/apimachinery/pkg/util/sets"
-	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 
@@ -301,24 +300,21 @@ func (l *CreateClusterOptions) Complete(opts *options.CliOptions) error {
 
 func (l *CreateClusterOptions) PreRun() error {
 	if l.CRIVersion == "" {
-		cri := l.listCRI("")
-		if len(cri) == 0 {
+		l.CRIVersion = utils.DefaultVersion(l.CRI, l.listCRI(""))
+		if l.CRIVersion == "" {
 			return errors.New("no valid cri-version")
 		}
-		l.CRIVersion = cri[0]
 		logger.Infof("use default %s version %s", l.CRI, l.CRIVersion)
 	}
 	if l.CNIVersion == "" {
-		cni := l.listCNI("")
-		if len(cni) == 0 {
+		l.CNIVersion = utils.DefaultVersion(l.CNI, l.listCNI(""))
+		if l.CNIVersion == "" {
 			return errors.New("no valid cni-version")
 		}
-		l.CNIVersion = cni[0]
 		logger.Infof("use default %s version %s", l.CNI, l.CNIVersion)
 	}
 	if l.K8sVersion == "" {
-		k8s := l.listK8s("")
-		l.K8sVersion = latestKubernetesVersion(k8s)
+		l.K8sVersion = utils.DefaultVersion("k8s", l.listK8s(""))
 		if l.K8sVersion == "" {
 			return errors.New("no valid k8s-version")
 		}
@@ -686,19 +682,6 @@ func (l *CreateClusterOptions) listCNI(toComplete string) []string {
 		return nil
 	}
 	return l.componentVersions(l.CNI, toComplete)
-}
-
-// Component metadata may arrive in lexical order, including patch numbers.
-func latestKubernetesVersion(versions []string) string {
-	var latest *utilversion.Version
-	var result string
-	for _, raw := range versions {
-		v, err := utilversion.ParseSemantic(raw)
-		if err == nil && (latest == nil || latest.LessThan(v)) {
-			latest, result = v, raw
-		}
-	}
-	return result
 }
 
 func (l *CreateClusterOptions) listK8s(toComplete string) []string {

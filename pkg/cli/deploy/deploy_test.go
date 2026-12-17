@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"sigs.k8s.io/yaml"
 
@@ -73,14 +74,19 @@ func TestPrecheckServiceDoesNotIgnoreFailureWithAssumeYes(t *testing.T) {
 }
 
 func TestDeployPrecheckErrorFormatsServiceFailure(t *testing.T) {
-	err := (&deployPrecheckError{cause: &precheckFailure{
+	failure := &precheckFailure{
 		check: "kc-etcd",
 		node:  "[server+agent@172.16.131.208]",
 		cause: &existingServiceError{
 			name:  "kc-etcd",
 			state: systemdUnitState{load: "loaded", active: "active", sub: "running"},
 		},
-	}}).Error()
+	}
+	wrapped := deploymentStage("preflight", "", func() error { return failure })
+	if !strings.Contains((&deployPrecheckError{cause: wrapped}).Error(), "clean old environment") {
+		t.Fatal("missing cleanup advice after stage wrapping")
+	}
+	err := (&deployPrecheckError{cause: failure}).Error()
 	want := "deploy precheck failed:\n" +
 		"  check: kc-etcd\n" +
 		"  node: [server+agent@172.16.131.208]\n" +
@@ -503,24 +509,16 @@ func TestStagePackageBeforeInstall(t *testing.T) {
 	d.deployConfig.Pkg = filepath.Join(dir, "kc.tar.gz")
 	d.workDir = filepath.Join(dir, "kc-deploy-test")
 	for _, sub := range []string{"kc/bin", "kc/resource", "kc/kc-console"} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, sub), 0700))
 	}
 	for _, file := range []string{"bin/kubeclipper-agent", "bin/kubeclipper-server", "bin/etcd", "bin/etcdctl", "bin/etcdutl", "bin/caddy", "kc-console/index.html", "resource/metadata.json"} {
-		if err := os.WriteFile(filepath.Join(dir, "kc", file), []byte("fixture"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "kc", file), []byte("fixture"), 0600))
 	}
 	release := `{"kc":"v1.8.0","arch":"` + runtime.GOARCH + `","kubernetes":"v1.38.0","containerd":"2.3.8","calico":"v3.33.1","etcd":"3.6.18","caddy":"2.11.9","registry":"3.1.4"}`
-	if err := os.WriteFile(filepath.Join(dir, "kc", "release.json"), []byte(release), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kc", "release.json"), []byte(release), 0600))
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sha256sum release.json bin/* >SHA256SUMS")
 	cmd.Dir = filepath.Join(dir, "kc")
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, cmd.Run())
 	stage := func() error {
 		if out, err := exec.CommandContext(t.Context(), "tar", "-czf", d.deployConfig.Pkg, "-C", dir, "kc").CombinedOutput(); err != nil { // #nosec G204 G702 -- tar reads a test-owned temporary fixture.
 			t.Fatalf("tar: %v %s", err, out)
@@ -528,12 +526,16 @@ func TestStagePackageBeforeInstall(t *testing.T) {
 		defer d.removeTempFile()
 		return d.sendPackage()
 	}
-	if err := stage(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, "kc", "bin", "etcd")); err != nil {
-		t.Fatal(err)
-	}
+	require.Error(t, stage(), "accepted manifest missing Console and metadata")
+	cmd = exec.CommandContext(t.Context(), "sh", "-c", "sha256sum kc-console/index.html resource/metadata.json >>SHA256SUMS")
+	cmd.Dir = filepath.Join(dir, "kc")
+	require.NoError(t, cmd.Run())
+	require.NoError(t, stage())
+	index := filepath.Join(dir, "kc", "kc-console", "index.html")
+	require.NoError(t, os.WriteFile(index, []byte("corrupted"), 0600))
+	require.Error(t, stage(), "accepted corrupted console")
+	require.NoError(t, os.WriteFile(index, []byte("fixture"), 0600))
+	require.NoError(t, os.Remove(filepath.Join(dir, "kc", "bin", "etcd")))
 	if err := stage(); err == nil || !strings.Contains(err.Error(), "verify KC package") {
 		t.Fatalf("missing etcd accepted: %v", err)
 	}
