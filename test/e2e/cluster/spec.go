@@ -74,10 +74,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		_, err := f.Client.CreateBackupPoint(context.TODO(), initBackUpPoint(bp))
 		framework.ExpectNoError(err)
 
-		f.AddAfterEach("delete backup point", func(f *framework.Framework, failed bool) {
-			ginkgo.By(" delete backup-point ")
-			_ = f.Client.DeleteBackupPoint(context.TODO(), bp)
-		})
+		defer func() { framework.ExpectNoError(f.Client.DeleteBackupPoint(context.TODO(), bp)) }()
 
 		InitClusterWithSetter(baseCluster, []Setter{SetClusterName(clusterName),
 			SetClusterNodes([]string{nodes[0]}, nil),
@@ -189,7 +186,8 @@ var _ = SIGDescribe("[Serial]", func() {
 	ginkgo.It("[Fast] [AIO] [Registry] should create registry", func() {
 		ctx := context.TODO()
 
-		afterEachDeleteRegistries(ctx, f)
+		owned := make(map[string]bool)
+		defer deleteRegistries(ctx, f, owned)
 
 		registries := initRegistries()
 
@@ -198,24 +196,30 @@ var _ = SIGDescribe("[Serial]", func() {
 
 			_, err := f.Client.CreateRegistry(ctx, reg)
 			framework.ExpectNoError(err)
+			owned[reg.Name] = true
 		}
 
-		ginkgo.By("Check whether registries is created successfully")
+		ginkgo.By("check the registries created by this spec")
 		created, err := f.Client.ListRegistries(ctx, kc.Queries{})
 		framework.ExpectNoError(err)
-		framework.ExpectEqual(len(created.Items), len(registries), fmt.Sprintf("%d registries have not been created", len(registries)))
-
-		for _, reg := range registries {
-			ginkgo.By(fmt.Sprintf("Delete %s registry", reg.Name))
-
-			err := f.Client.DeleteRegistry(ctx, reg.Name)
-			framework.ExpectNoError(err)
+		found := 0
+		for _, reg := range created.Items {
+			if owned[reg.Name] {
+				found++
+			}
 		}
-
-		ginkgo.By("Check whether registries is deleted successfully")
+		framework.ExpectEqual(found, len(owned))
+		deleteRegistries(ctx, f, owned)
+		framework.ExpectEqual(len(owned), 0)
 		deleted, err := f.Client.ListRegistries(ctx, kc.Queries{})
 		framework.ExpectNoError(err)
-		framework.ExpectEqual(len(deleted.Items), 0, fmt.Sprintf("%d registries have not been deleted", len(registries)))
+		for _, existing := range deleted.Items {
+			for _, reg := range registries {
+				if existing.Name == reg.Name {
+					framework.Failf("registry %s still exists", reg.Name)
+				}
+			}
+		}
 	})
 
 	ginkgo.It("[Slow] [AIO] [Registry] [Docker] should add registry after cluster running", func() {
@@ -224,7 +228,8 @@ var _ = SIGDescribe("[Serial]", func() {
 		clu := baseCluster.DeepCopy()
 		nodes := beforeEachCheckNodeEnough(f, 1)
 
-		afterEachDeleteRegistries(ctx, f)
+		owned := make(map[string]bool)
+		defer deleteRegistries(ctx, f, owned)
 
 		registries := initRegistries()
 
@@ -235,6 +240,7 @@ var _ = SIGDescribe("[Serial]", func() {
 
 			_, err := f.Client.CreateRegistry(ctx, reg)
 			framework.ExpectNoError(err)
+			owned[reg.Name] = true
 
 			registryHosts = append(registryHosts, reg.Host)
 			criRegistries = append(criRegistries, corev1.CRIRegistry{
@@ -260,9 +266,8 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 
 		ginkgo.By("delete registries")
-		for _, reg := range registries {
-			_ = f.Client.DeleteRegistry(ctx, reg.Name)
-		}
+		deleteRegistries(ctx, f, owned)
+		framework.ExpectEqual(len(owned), 0)
 
 		ginkgo.By("check whether the cluster registries is automatically removed after registries are deleted")
 		err = cluster.WaitForClusterCondition(f.Client, clu.Name, "delete cluster registries successful", f.Timeouts.CommonTimeout, func(clu *corev1.Cluster) (bool, error) {
@@ -277,7 +282,8 @@ var _ = SIGDescribe("[Serial]", func() {
 		clu := baseCluster.DeepCopy()
 		nodes := beforeEachCheckNodeEnough(f, 1)
 
-		afterEachDeleteRegistries(ctx, f)
+		owned := make(map[string]bool)
+		defer deleteRegistries(ctx, f, owned)
 
 		registries := initRegistries()
 
@@ -288,6 +294,7 @@ var _ = SIGDescribe("[Serial]", func() {
 
 			_, err := f.Client.CreateRegistry(ctx, reg)
 			framework.ExpectNoError(err)
+			owned[reg.Name] = true
 
 			registryHosts = append(registryHosts, reg.Host)
 			criRegistries = append(criRegistries, corev1.CRIRegistry{
@@ -317,9 +324,8 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 
 		ginkgo.By("delete registries")
-		for _, reg := range registries {
-			_ = f.Client.DeleteRegistry(ctx, reg.Name)
-		}
+		deleteRegistries(ctx, f, owned)
+		framework.ExpectEqual(len(owned), 0)
 
 		ginkgo.By("check whether the cluster registries is automatically removed after registries are deleted")
 		err = cluster.WaitForClusterCondition(f.Client, clu.Name, "delete cluster registries successful", f.Timeouts.CommonTimeout, func(clu *corev1.Cluster) (bool, error) {
