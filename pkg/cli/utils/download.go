@@ -20,17 +20,17 @@ package utils
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sync"
 
 	"github.com/vbauerster/mpb/v8"
 	"github.com/vbauerster/mpb/v8/decor"
-
-	"github.com/kubeclipper/kubeclipper/pkg/utils/httputil"
 
 	"github.com/pkg/errors"
 
@@ -38,6 +38,13 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 )
+
+var packagePath = regexp.MustCompile(`^[-a-zA-Z0-9_./+@]+$`)
+
+// SafePackagePath checks path arguments interpolated into deployment shell commands.
+func SafePackagePath(name string) bool {
+	return name != "." && name != ".." && packagePath.MatchString(name)
+}
 
 const defaultTempDir = "/tmp"
 
@@ -195,44 +202,6 @@ func SendPackageV2WithTempDir(
 	}
 }
 
-func downloadFile(location, tempDir string) (filePATH, md5 string, err error) {
-	if _, ok := httputil.IsURL(location); ok {
-		sourceDir := filepath.Join(tempDir, "kc-source")
-		absPATH := filepath.Join(sourceDir, path.Base(location))
-		exist, err := sshutils.IsFileExist(absPATH)
-		if err != nil {
-			return "", "", err
-		}
-		if !exist {
-			// generator download cmd
-			dwnCmd := downloadCmd(location)
-			// os exec download command
-			if downloadErr := sshutils.Cmd("/bin/sh", "-c", "mkdir -p "+sourceDir+" && cd "+sourceDir+" && "+dwnCmd); downloadErr != nil {
-				return "", "", downloadErr
-			}
-		}
-		location = absPATH
-	}
-	// file md5
-	md5, err = sshutils.MD5FromLocal(location)
-	return location, md5, errors.Wrap(err, "MD5FromLocal")
-}
-
-// downloadCmd build cmd from url.
-func downloadCmd(url string) string {
-	// only http
-	u, isHTTP := httputil.IsURL(url)
-	var c = ""
-	if isHTTP {
-		param := ""
-		if u.Scheme == "https" {
-			param = "--no-check-certificate"
-		}
-		c = fmt.Sprintf(" wget -c %s %s", param, url)
-	}
-	return c
-}
-
 func SendPackage(sshConfig *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string) error {
 	return SendPackageWithTempDir(sshConfig, location, hosts, dstDir, before, after, defaultTempDir)
 }
@@ -272,7 +241,6 @@ func SendPackageWithTempDir(
 	var wg sync.WaitGroup
 
 	var errCh = make(chan error, len(hosts))
-	defer close(errCh)
 
 	wg.Add(len(hosts))
 	p := mpb.NewWithContext(ctx, mpb.WithWidth(60), mpb.WithWaitGroup(&wg))
@@ -421,7 +389,7 @@ func SendPackageWithTempDir(
 					if md5 == remoteMD5 {
 						checkmd5afterdownloadbar.SetTotal(-1, true)
 					} else {
-						errCh <- errors.WithMessage(err, "check remote file MD5")
+						errCh <- fmt.Errorf("package checksum mismatch on %s", host)
 						return
 					}
 				}
@@ -442,7 +410,7 @@ func SendPackageWithTempDir(
 				if md5 == remoteMD5 {
 					checkmd5afterdownloadbar.SetTotal(-1, true)
 				} else {
-					errCh <- errors.WithMessage(err, "check remote file MD5")
+					errCh <- fmt.Errorf("package checksum mismatch on %s", host)
 					return
 				}
 			}
@@ -461,18 +429,19 @@ func SendPackageWithTempDir(
 			afterhookbar.SetTotal(-1, true)
 		}(host)
 	}
-	var stopCh = make(chan struct{})
-	go func() {
-		defer close(stopCh)
-		p.Wait()
-	}()
-
-	select {
-	case err = <-errCh:
-		return err
-	case <-stopCh:
-		return nil
+	// Each host reports at most one failure. Keep the staged source alive
+	// until every transfer has stopped, including when another host fails.
+	wg.Wait()
+	close(errCh)
+	var failures []error
+	for failure := range errCh {
+		failures = append(failures, failure)
 	}
+	if len(failures) > 0 {
+		cancel()
+	}
+	p.Wait()
+	return stderrors.Join(failures...)
 }
 
 // Keep staging isolated from the remote extraction directory.

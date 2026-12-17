@@ -20,26 +20,41 @@ package sshutils
 
 import (
 	"fmt"
+	"net"
 	"strings"
-
-	"github.com/kubeclipper/kubeclipper/pkg/utils/sliceutil"
 )
 
 func IsFloatIP(sshConfig *SSH, ip string) (bool, error) {
-	// 1.extra all ip
-	result, err := SSHCmd(sshConfig, ip, `ifconfig|grep inet|awk {'print $2'}`)
+	// Missing ifconfig must not turn every address into a floating IP.
+	result, err := SSHCmd(sshConfig, ip, `if command -v ip >/dev/null; then ip -o addr show; else ifconfig; fi`)
 	if err != nil {
 		return false, err
 	}
-	if result.ExitCode != 0 {
-		return false, fmt.Errorf("%s stderr:%s", result.Short(), result.Stderr)
+	if err := result.Error(); err != nil {
+		return false, err
 	}
-	ips := strings.Split(result.Stdout, "\n")
-	ips = sliceutil.RemoveString(ips, func(item string) bool {
-		return item == ""
-	})
-	// 2.check
-	return !sliceutil.HasString(ips, ip), nil
+	return isFloatingAddress(result.Stdout, ip)
+}
+
+func isFloatingAddress(output, ip string) (bool, error) {
+	found := false
+	fields := strings.Fields(output)
+	for i, field := range fields {
+		if (field != "inet" && field != "inet6") || i+1 >= len(fields) {
+			continue
+		}
+		addr, _, _ := strings.Cut(strings.TrimPrefix(fields[i+1], "addr:"), "/")
+		if parsed := net.ParseIP(addr); parsed != nil {
+			found = true
+			if parsed.Equal(net.ParseIP(ip)) {
+				return false, nil
+			}
+		}
+	}
+	if !found {
+		return false, fmt.Errorf("no interface addresses found on %s", ip)
+	}
+	return true, nil
 }
 
 func GetRemoteHostName(sshConfig *SSH, hostIP string) (string, error) {

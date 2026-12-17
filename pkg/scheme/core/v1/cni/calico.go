@@ -217,6 +217,8 @@ func (runnable *CalicoRunnable) CalicoTemplate() (string, error) {
 		return calicoV3296, nil
 	case "v3.31.5":
 		return calicoV3315, nil
+	case "v3.33.1":
+		return calicoV3331, nil
 	}
 	return "", fmt.Errorf("calico does not support version: %s", runnable.Version)
 }

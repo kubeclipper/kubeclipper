@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -918,6 +919,17 @@ func (stepper *Recovery) BeforeRecovery(ctx context.Context, opts component.Opti
 	return nil, nil
 }
 
+// Older resource packages only ship etcdctl. Since etcd 3.6 the offline
+// restore command is available exclusively in etcdutl.
+func snapshotRestoreCommand(hasEtcdutl bool, name, cluster, ip, snapshot, dataDir string) (tool string, args []string) {
+	tool = "etcdctl"
+	if hasEtcdutl {
+		tool = "etcdutl"
+	}
+	return tool, []string{"snapshot", "restore", snapshot, "--name", name, "--initial-cluster", cluster,
+		"--initial-cluster-token", "etcd-cluster", "--initial-advertise-peer-urls", "https://" + ip + ":2380", "--data-dir", dataDir}
+}
+
 func (stepper *Recovery) Recovering(ctx context.Context, opts component.Options) ([]byte, error) {
 	// etcd snapshot
 	hostInfo, err := sysutil.HostInfo()
@@ -961,9 +973,9 @@ func (stepper *Recovery) Recovering(ctx context.Context, opts component.Options)
 
 	// etcd snapshot cmd
 	downloadFile := filepath.Join(stepper.RestoreDir, filepath.Base(stepper.BackupFileName))
-	cmd := fmt.Sprintf("etcdctl --name %s --initial-cluster %s --initial-cluster-token etcd-cluster --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key --cacert=/etc/kubernetes/pki/etcd/ca.crt --initial-advertise-peer-urls https://%s:2380 snapshot restore %s --data-dir %s",
-		hostInfo.Hostname, etcdCluster, ip, downloadFile, stepper.EtcdDataDir)
-	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "bash", "-c", cmd)
+	_, lookupErr := exec.LookPath("etcdutl")
+	tool, args := snapshotRestoreCommand(lookupErr == nil, hostInfo.Hostname, etcdCluster, ip.String(), downloadFile, stepper.EtcdDataDir)
+	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, tool, args...)
 	if err != nil {
 		if ec != nil {
 			logger.Errorf("etcd snapshot cmd failed: %s", ec.StdErr())
@@ -972,7 +984,7 @@ func (stepper *Recovery) Recovering(ctx context.Context, opts component.Options)
 	}
 
 	// cp static pod yaml
-	cmd = fmt.Sprintf(`\cp -rf %s %s`, stepper.TmpStaticYaml, stepper.ManifestsYaml)
+	cmd := fmt.Sprintf(`\cp -rf %s %s`, stepper.TmpStaticYaml, stepper.ManifestsYaml)
 	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "bash", "-c",
 		cmd, stepper.TmpStaticYaml, stepper.ManifestsYaml)
 	if err != nil {

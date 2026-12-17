@@ -21,6 +21,9 @@ package k8s
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -459,5 +462,59 @@ func TestKubeadmConfig_renderJoin(t *testing.T) {
 			}
 			t.Log(w.String())
 		})
+	}
+}
+
+// Set KUBEADM_TEST_DIR to a directory containing binaries named by version
+// (e.g. v1.38.0) to also run kubeadm's strict decoder against the templates.
+func TestSupportedKubeadmConfigs(t *testing.T) {
+	for _, v := range []string{"v1.36.8", "v1.37.4", "v1.38.0"} {
+		t.Run(v, func(t *testing.T) {
+			c := KubeadmConfig{KubernetesVersion: v, ContainerRuntime: "containerd", ControlPlaneEndpoint: "192.0.2.10:6443", AdvertiseAddress: "192.0.2.11",
+				Kubelet:        v1.Kubelet{NodeIP: "192.0.2.11", RootDir: "/var/lib/kubelet", ResolvConf: "/etc/resolv.conf"},
+				Networking:     v1.Networking{Services: v1.NetworkRanges{CIDRBlocks: []string{"10.96.0.0/12"}}, Pods: v1.NetworkRanges{CIDRBlocks: []string{"10.244.0.0/16"}}, DNSDomain: "cluster.local"},
+				BootstrapToken: "abcdef.0123456789abcdef", CACertHashes: "sha256:" + strings.Repeat("a", 64), CertificateKey: strings.Repeat("b", 64)}
+			api, err := c.matchClusterConfigAPIVersion()
+			if err != nil || api != "v1beta4" {
+				t.Fatalf("api = %s, err = %v", api, err)
+			}
+			c.ClusterConfigAPIVersion = api
+			for _, kind := range []string{"init", "worker", "control-plane"} {
+				var out bytes.Buffer
+				if kind == "init" {
+					err = c.renderTo(&out)
+				} else {
+					c.IsControlPlane = kind == "control-plane"
+					err = c.renderJoin(&out)
+					if !strings.Contains(out.String(), "\ntimeouts:\n  discovery: 5m0s\n") || strings.Contains(out.String(), "\n  timeout:") {
+						t.Fatal(out.String())
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(out.String(), "criSocket: unix:///run/containerd/containerd.sock") {
+					t.Fatal(out.String())
+				}
+				if dir := os.Getenv("KUBEADM_TEST_DIR"); dir != "" {
+					file := filepath.Join(t.TempDir(), kind+".yaml")
+					if err := os.WriteFile(file, out.Bytes(), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if msg, err := exec.CommandContext(t.Context(), filepath.Join(dir, v), "config", "validate", "--config", file).CombinedOutput(); err != nil { // #nosec G204 G702 -- The integration test uses a local tool and fixture supplied by the test runner.
+						t.Fatalf("%s: %v: %s", kind, err, msg)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSnapshotRestoreCommand(t *testing.T) {
+	for modern, want := range map[bool]string{false: "etcdctl", true: "etcdutl"} {
+		tool, args := snapshotRestoreCommand(modern, "m1", "m1=https://192.0.2.1:2380", "192.0.2.1", "/tmp/backup file", "/var/lib/etcd")
+		if tool != want || args[0] != "snapshot" || args[1] != "restore" || args[2] != "/tmp/backup file" || args[len(args)-1] != "/var/lib/etcd" {
+			t.Fatalf("%s %v", tool, args)
+		}
 	}
 }

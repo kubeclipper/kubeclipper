@@ -50,7 +50,9 @@ func (ss *SSH) NewClient(host string) (*ssh.Client, error) {
 	return ss.connect(host)
 }
 
-func (ss *SSH) connect(host string) (*ssh.Client, error) {
+// Resolve key material and defaults on a copy. Multiple hosts share the caller’s SSH settings.
+func (shared *SSH) connect(host string) (*ssh.Client, error) {
+	ss := *shared
 	var (
 		pkData []byte
 		err    error

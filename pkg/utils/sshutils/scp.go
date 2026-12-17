@@ -310,7 +310,8 @@ func (ss *SSH) CopyWithBar(bar *mpb.Bar, host, localFilePath, remoteFilePath str
 	}
 	bar.SetTotal(stat.Size(), false)
 
-	proxyReader := bar.ProxyReader(srcFile)
+	// Hide os.File.WriteTo so mpb counts each read during large transfers.
+	proxyReader := bar.ProxyReader(struct{ io.Reader }{srcFile})
 
 	_, err = io.Copy(dstFile, proxyReader)
 	return err

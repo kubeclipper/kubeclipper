@@ -20,10 +20,13 @@ package registry
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -55,9 +58,12 @@ const (
 	longDescription = `
   Docker registry operation.
 
-  Currently, you can deploy, clean, push, list and delete docker registry.
+  Deploy or clean a registry, import KC images, and push, list or delete images.
   Use docker engine API V2, visit the website(https://docs.docker.com/registry/spec/api/) for more information.`
 	registryExample = `
+  # Import images into an existing registry without reinstalling it
+  kcctl registry import --node 10.0.0.111 --pkg kc-amd64.tar.gz
+
   # Deploy docker registry
   kcctl registry deploy --pk-file key --node 10.0.0.111 --pkg kc.tar.gz
   # Deploy docker registry without image load
@@ -192,6 +198,7 @@ func NewCmdRegistry(streams options.IOStreams) *cobra.Command {
 	cmd.AddCommand(NewCmdRegistryDeploy(o))
 	cmd.AddCommand(NewCmdRegistryClean(o))
 	cmd.AddCommand(NewCmdRegistryPush(o))
+	cmd.AddCommand(newCmdRegistryImport(o))
 	cmd.AddCommand(NewCmdRegistryList(o))
 	cmd.AddCommand(NewCmdRegistryDelete(o))
 
@@ -251,6 +258,38 @@ func NewCmdRegistryClean(o *RegistryOptions) *cobra.Command {
 
 	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
 	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry node. If not specified, uses the current registry from config.")
+	return cmd
+}
+
+// Import retries the image phase only. It never changes the remote service.
+func newCmdRegistryImport(o *RegistryOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "import --pkg <kc-total-package>",
+		Short: "Import all supported images from a KC total package into a running registry", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			o.trackChangedFlags(cmd)
+			if err := o.Complete(cmd); err != nil {
+				return err
+			}
+			if err := o.ValidateArgsPush(); err != nil {
+				return err
+			}
+			if !o.healthz(true) {
+				return fmt.Errorf("registry %s is not ready", o.registry())
+			}
+			dir, err := os.MkdirTemp(config.DefaultPkgPath, "kc-images-*")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+			if err := o.extractPackage(dir, false); err != nil {
+				return err
+			}
+			return o.loadImages(dir)
+		}}
+	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry host")
+	cmd.Flags().StringVar(&o.Pkg, "pkg", o.Pkg, "KC total package")
+	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "registry port")
+	cmd.Flags().StringVar(&o.TagSuffix, "tag-suffix", o.TagSuffix, "suffix appended to image tags")
 	return cmd
 }
 
@@ -421,6 +460,15 @@ func (o *RegistryOptions) ValidateArgsDeploy() error {
 	if o.Node == "" {
 		return fmt.Errorf("--node must be specified")
 	}
+	if !filepath.IsAbs(o.DataRoot) || filepath.Clean(o.DataRoot) == "/" || !utils.SafePackagePath(o.DataRoot) {
+		return fmt.Errorf("invalid registry data directory %q", o.DataRoot)
+	}
+	if !utils.SafePackagePath(utils.PackageName(o.Pkg)) {
+		return fmt.Errorf("invalid package filename")
+	}
+	if o.RegistryPort < 1 || o.RegistryPort > 65535 {
+		return fmt.Errorf("invalid registry port %d", o.RegistryPort)
+	}
 	return nil
 }
 
@@ -455,20 +503,12 @@ func (o *RegistryOptions) deployRegistry() error {
 	if err != nil {
 		return pkgerr.WithMessage(err, "render kc registry config failed")
 	}
-	cmdList := []string{
-		"mkdir -pv /etc/kubeclipper-registry",
-		sshutils.WrapEcho(data, "/etc/kubeclipper-registry/kubeclipper-registry.yaml"),
-		sshutils.WrapEcho(config.KcRegistryService, "/usr/lib/systemd/system/kc-registry.service"),
-		"systemctl daemon-reload && systemctl enable kc-registry --now",
+	if installErr := sshutils.InstallConfig(o.SSHConfig, o.Node,
+		"/etc/kubeclipper-registry/kubeclipper-registry.yaml", data); installErr != nil {
+		return installErr
 	}
-	for _, cmd := range cmdList {
-		ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, cmd)
-		if err != nil {
-			return pkgerr.WithMessagef(err, "run deploy kc registry cmd[%s] failed", cmd)
-		}
-		if err = ret.Error(); err != nil {
-			return pkgerr.WithMessagef(err, "deploy kc registry cmd[%s] failed", cmd)
-		}
+	if serviceErr := utils.PrepareService(o.SSHConfig, o.Node, "kc-registry", config.KcRegistryService, true); serviceErr != nil {
+		return serviceErr
 	}
 
 	// check registry health
@@ -482,8 +522,7 @@ func (o *RegistryOptions) deployRegistry() error {
 		return ok, nil
 	})
 	if err != nil {
-		logger.Warnf("waiting for registry health timeout,"+
-			"please ssh to node [%s] and run cmd [journalctl -xu kc-registry] for more information.", o.Node)
+		return fmt.Errorf("registry %s is not ready: %w", o.registry(), err)
 	}
 	return nil
 }
@@ -495,6 +534,13 @@ func (o *RegistryOptions) GetKcRegistryConfigTemplateContent() (string, error) {
 	}
 
 	var data = make(map[string]any)
+	// Keep upload signatures valid across service restarts.
+	const registrySecretBytes = 32
+	secret := make([]byte, registrySecretBytes)
+	if _, randomErr := rand.Read(secret); randomErr != nil {
+		return "", fmt.Errorf("generate registry HTTP secret: %w", randomErr)
+	}
+	data["HTTPSecret"] = fmt.Sprintf("%x", secret)
 	data["RegistryPort"] = o.RegistryPort
 	data["DataRoot"] = o.DataRoot
 	var buffer bytes.Buffer
@@ -505,29 +551,43 @@ func (o *RegistryOptions) GetKcRegistryConfigTemplateContent() (string, error) {
 }
 
 func (o *RegistryOptions) Install() error {
-	if err := o.processPackage(); err != nil {
+	start := time.Now()
+	defer func() { logger.Infof("Registry deployment took %s", time.Since(start).Round(time.Millisecond)) }()
+	listeners, err := utils.Listeners(context.Background(), o.SSHConfig, o.Node)
+	if err != nil {
+		return err
+	}
+	if utils.ParseListeners(listeners)[o.RegistryPort] {
+		return fmt.Errorf("registry port %d on %s is in use, use kcctl registry import to retry image loading", o.RegistryPort, o.Node)
+	}
+
+	for _, existing := range []string{"/etc/kubeclipper-registry/kubeclipper-registry.yaml", "/usr/lib/systemd/system/kc-registry.service",
+		filepath.Join(o.DataRoot, "docker", "registry")} {
+		if checkErr := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, "test ! -e "+existing)); checkErr != nil {
+			return fmt.Errorf("cannot confirm that %s is absent on %s, refusing to install registry: %w", existing, o.Node, checkErr)
+		}
+	}
+	dir, err := os.MkdirTemp(config.DefaultPkgPath, "kc-registry-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if err := o.processPackage(dir); err != nil {
 		return fmt.Errorf("process package error: %s", err.Error())
 	}
 
 	if err := o.deployRegistry(); err != nil {
-		return fmt.Errorf("deploy registry error: %s", err.Error())
+		return fmt.Errorf("deploy registry on %s (check journalctl -u kc-registry -b -n 100): %w", o.Node, err)
 	}
 
-	// load images
-	if err := o.loadImages(); err != nil {
-		return fmt.Errorf("load images error: %s", err.Error())
-	}
-
-	// remove tmp file
-	if err := o.removePkg(); err != nil {
-		return fmt.Errorf("remove pkg error: %s", err.Error())
-	}
-
-	// save registry config
+	// Preserve the working endpoint even if loading images fails.
 	if err := o.saveRegistryConfigAfterDeploy(); err != nil {
-		logger.Warnf("save registry config failed: %s", err.Error())
+		logger.Warnf("save registry config failed: %v", err)
 	}
-
+	if err := o.loadImages(dir); err != nil {
+		return fmt.Errorf("image import failed, retry with kcctl registry import --node %s --registry-port %d --pkg <total-package>: %w",
+			o.Node, o.RegistryPort, err)
+	}
 	o.printUsage()
 	return nil
 }
@@ -623,7 +683,8 @@ type Configuration struct {
 
 func (o *RegistryOptions) readConfig() (Configuration, error) {
 	var c Configuration
-	ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, "cat /etc/kubeclipper-registry/kubeclipper-registry.yaml")
+	ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node,
+		"sed '/^[[:space:]]*secret:/d' /etc/kubeclipper-registry/kubeclipper-registry.yaml")
 	if err != nil {
 		return c, err
 	}
@@ -659,11 +720,16 @@ func (o *RegistryOptions) stopRegistry() error {
 
 func (o *RegistryOptions) Push() error {
 	logger.Info("process package")
-	err := utils.SendPackageLocal(o.Pkg, config.DefaultPkgPath, nil)
+	dir, err := os.MkdirTemp(config.DefaultPkgPath, "kc-push-*")
 	if err != nil {
 		return err
 	}
-	fullPath := path.Join(config.DefaultPkgPath, path.Base(o.Pkg))
+	defer os.RemoveAll(dir)
+	err = utils.SendPackageLocalWithTempDir(o.Pkg, dir, nil, dir)
+	if err != nil {
+		return err
+	}
+	fullPath := filepath.Join(dir, utils.PackageName(o.Pkg))
 
 	if strings.HasSuffix(fullPath, ".tar.gz") {
 		logger.Info("unzip package")
@@ -684,7 +750,7 @@ func (o *RegistryOptions) Push() error {
 	}
 	logger.Info("push image successful")
 
-	return o.removePushPkg()
+	return nil
 }
 
 func (o *RegistryOptions) List() error {
@@ -751,102 +817,92 @@ func (o *RegistryOptions) listImages() error {
 	return o.PrintFlags.Print(image, o.IOStreams.Out)
 }
 
-func (o *RegistryOptions) processPackage() error {
-	hook := fmt.Sprintf("rm -rf %s/kc && tar -xvf %s -C %s", config.DefaultPkgPath,
-		filepath.Join(config.DefaultPkgPath, path.Base(o.Pkg)), config.DefaultPkgPath)
-	logger.V(3).Info("processPackage hook:", hook)
-	if err := utils.SendPackageLocal(o.Pkg, config.DefaultPkgPath, &hook); err != nil {
+func (o *RegistryOptions) extractPackage(dir string, skipImages bool) error {
+	if err := utils.SendPackageLocalWithTempDir(o.Pkg, dir, nil, dir); err != nil {
 		return err
 	}
-
-	logger.V(3).Info("send binary file")
-	file := fmt.Sprintf("%s/kc/bin/registry", config.DefaultPkgPath)
-	chmod := "chmod +x /usr/local/bin/registry"
-	err := utils.SendPackage(o.SSHConfig, file, []string{o.Node}, "/usr/local/bin", nil, &chmod)
-	if err != nil {
-		return err
+	args := []string{"-xf", filepath.Join(dir, utils.PackageName(o.Pkg)), "-C", dir}
+	if skipImages {
+		args = append(args, "kc/bin/registry", "kc/release.json", "kc/SHA256SUMS")
 	}
-	logger.Info("process package successfully")
+	if output, err := exec.CommandContext(context.Background(), "tar", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("extract registry: %w: %s", err, output)
+	}
+	if !skipImages {
+		cmd := exec.CommandContext(context.Background(), "sha256sum", "--quiet", "-c", "SHA256SUMS")
+		cmd.Dir = filepath.Join(dir, "kc")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("verify total package: %w: %s", err, output)
+		}
+	}
 	return nil
 }
 
-func (o *RegistryOptions) loadImages() error {
-	if o.SkipImageLoad {
-		logger.Info("skip image load")
-		return nil
+func (o *RegistryOptions) processPackage(dir string) error {
+	if err := o.extractPackage(dir, o.SkipImageLoad); err != nil {
+		return err
 	}
-	// TODO: for historical reasons and version stability, kcctl temporarily skips the load of the kc-extension image when deploying a private repository
-	// e.g. find /tmp/kc/resource -name images*.tar.gz ｜ grep -v kc-extension  | awk '{print}'
-
-	findPkg := fmt.Sprintf("find %s/kc/resource -name images*.tar.gz | grep -v kc-extension | awk '{print}'", config.DefaultPkgPath)
-	logger.V(3).Info("loadImages hook :", findPkg)
-	ret, err := sshutils.RunCmdAsSSH(findPkg)
+	machine, err := sshutils.SSHCmd(o.SSHConfig, o.Node, "uname -m")
 	if err != nil {
 		return err
 	}
-	if err = ret.Error(); err != nil {
+	release, err := os.ReadFile(filepath.Join(dir, "kc", "release.json"))
+	if err != nil {
 		return err
 	}
-
-	logger.V(4).Info("find pkg out :", ret.Stdout)
-	pkgs := strings.Split(ret.Stdout, "\n")
-	logger.V(4).Info("pkg count:", len(pkgs))
-	logger.V(4).Info("pkg list:", pkgs)
-	for _, pkg := range pkgs {
-		if pkg == "" {
-			continue
+	if validationErr := utils.ValidateRelease(string(release), strings.TrimSpace(machine.Stdout)); validationErr != nil {
+		return validationErr
+	}
+	sums, err := os.ReadFile(filepath.Join(dir, "kc", "SHA256SUMS"))
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"release.json", "bin/registry"} {
+		if err := utils.VerifyPackageEntry(filepath.Join(dir, "kc"), string(sums), name); err != nil {
+			return err
 		}
-		unzip := fmt.Sprintf("gzip -df %s", pkg)
-		ret, err = sshutils.RunCmdAsSSH(unzip)
+	}
+	file := filepath.Join(dir, "kc", "bin", "registry")
+	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("missing or empty kc/bin/registry")
+	}
+	chmod := "chmod +x /usr/local/bin/registry"
+	return utils.SendPackage(o.SSHConfig, file, []string{o.Node}, "/usr/local/bin", nil, &chmod)
+}
+
+func (o *RegistryOptions) loadImages(dir string) error {
+	if o.SkipImageLoad {
+		return nil
+	}
+	found := false
+	err := filepath.WalkDir(filepath.Join(dir, "kc", "resource"), func(file string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if err = ret.Error(); err != nil {
-			return err
+		if entry.IsDir() && entry.Name() == "kc-extension" {
+			return filepath.SkipDir
 		}
-		tar := strings.ReplaceAll(pkg, ".tar.gz", ".tar")
-
-		logger.V(3).Infof("push %s to %s", tar, o.registry())
-		if err = client.Push(tar, o.registry(), o.TagSuffix); err != nil {
-			return err
+		matched, matchErr := filepath.Match("images*.tar.gz", entry.Name())
+		if matchErr != nil {
+			return matchErr
 		}
+		if !matched || !entry.Type().IsRegular() {
+			return nil
+		}
+		if output, err := exec.CommandContext(context.Background(), "gzip", "-df", file).CombinedOutput(); err != nil {
+			return fmt.Errorf("extract %s: %w: %s", file, err, output)
+		}
+		found = true
+		return client.Push(strings.TrimSuffix(file, ".gz"), o.registry(), o.TagSuffix)
+	})
+	if err == nil && !found {
+		return fmt.Errorf("no importable image archives in KC package")
 	}
-
-	logger.Info("image push successfully")
-	return nil
+	return err
 }
 
 func (o *RegistryOptions) registry() string {
 	return fmt.Sprintf("%s:%v", o.Node, o.RegistryPort)
-}
-
-func (o *RegistryOptions) removePkg() error {
-	hook := fmt.Sprintf(`rm -rf %s/kc %s`, config.DefaultPkgPath, path.Join(config.DefaultPkgPath, o.Pkg))
-	ret, err := sshutils.RunCmdAsSSH(hook)
-	if err != nil {
-		return err
-	}
-	if err = ret.Error(); err != nil {
-		return err
-	}
-	logger.Info("remove pkg successfully")
-	return nil
-}
-
-func (o *RegistryOptions) removePushPkg() error {
-	hook := fmt.Sprintf(`rm -rf %s/kc %s %s`,
-		config.DefaultPkgPath,
-		path.Join(config.DefaultPkgPath, o.Pkg),
-		strings.Replace(path.Join(config.DefaultPkgPath, o.Pkg), ".tar.gz", ".tar", 1))
-	ret, err := sshutils.RunCmdAsSSH(hook)
-	if err != nil {
-		return err
-	}
-	if err = ret.Error(); err != nil {
-		return err
-	}
-	logger.Info("remove pkg successfully")
-	return nil
 }
 
 func (o *RegistryOptions) listTags(toComplete string) []string {

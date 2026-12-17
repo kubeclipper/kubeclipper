@@ -18113,11 +18113,9 @@ calicoctl:
 kubernetesServiceEndpoint:
   host: ""
   port: "6443"`
-const calicoV3315 = `installation:
-  enabled: true
-  kubernetesProvider: ""
-  registry: {{with .CNI.ImageRegistry}}{{.}}{{end}}
-  kubeletVolumePluginPath: "None"
+
+// Both operator charts use the same Installation and optional feature settings.
+const calicoOperatorValues = `  kubeletVolumePluginPath: "None"
   imagePullSecrets: []
   cni:
     type: Calico
@@ -18235,7 +18233,13 @@ podLabels: {}
 # Custom DNS configuration for the tigera/operator pod
 dnsConfig: {}
 
-tigeraOperator:
+`
+
+const calicoV3315 = `installation:
+  enabled: true
+  kubernetesProvider: ""
+  registry: {{with .CNI.ImageRegistry}}{{.}}{{end}}
+` + calicoOperatorValues + `tigeraOperator:
   image: tigera/operator
   version: v1.40.8
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
@@ -18247,3 +18251,18 @@ calicoctl:
 kubernetesServiceEndpoint:
   host: ""
   port: "6443"`
+
+// Calico 3.33 ships calicoctl in the unified calico image.
+const calicoV3331 = `installation:
+  enabled: true
+  kubernetesProvider: ""
+{{- with .CNI.ImageRegistry}}
+  registry: {{.}}/
+{{- end}}
+` + calicoOperatorValues + `tigeraOperator:
+  image: tigera/operator
+  version: v1.44.1
+  registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
+calicoctl:
+  image: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}/calico/calico
+  tag: v3.33.1`

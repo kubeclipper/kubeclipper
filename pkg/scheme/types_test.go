@@ -375,3 +375,10 @@ func TestMetaKcVersion_CheckAddonVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestPatchVersionRuleIsExact(t *testing.T) {
+	kv := MetaKcVersion{Charts: []MetaChart{{MinorVersion: "v1.37.4"}}}
+	if kv.FindK8sVersionControl("v1.37.40").MinorVersion != "" || kv.FindK8sVersionControl("v1.37.4").MinorVersion != "v1.37.4" {
+		t.Fatal("patch rules must match the full version")
+	}
+}

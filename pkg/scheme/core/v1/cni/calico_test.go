@@ -21,6 +21,8 @@ package cni
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -211,5 +213,48 @@ func TestCalicoRuntimeImageRegistryIsSerialized(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"imageRegistry":"127.0.0.1:5000"`) {
 		t.Fatalf("resolved Registry address missing from runtime command: %s", data)
+	}
+}
+
+func TestCalico3331FreshInstall(t *testing.T) {
+	for _, registry := range []string{"", "registry.example:5000"} {
+		t.Run("registry="+registry, func(t *testing.T) {
+			r := CalicoRunnable{BaseCni: BaseCni{
+				ResolvedImageRegistry: registry, PodIPv4CIDR: "10.244.0.0/16", PodIPv6CIDR: "fd00::/64", DualStack: true,
+				CNI: v1.CNI{Version: "v3.33.1", Type: "calico", Calico: &v1.Calico{Mode: "Overlay-Vxlan-All", MTU: 1440}},
+			}}
+			r.NodeAddressDetectionV4 = ParseNodeAddressDetection("interface=eth0")
+			r.NodeAddressDetectionV6 = ParseNodeAddressDetection("interface=eth0")
+			var out bytes.Buffer
+			if err := r.renderCalicoTo(&out); err != nil {
+				t.Fatal(err)
+			}
+			host := registry
+			if host == "" {
+				host = "quay.io"
+			}
+			for _, want := range []string{"version: v1.44.1", "registry: " + host, "image: " + host + "/calico/calico", "tag: v3.33.1", "encapsulation: VXLAN", "cidr: fd00::/64", "goldmane:\n  enabled: false", "whisker:\n  enabled: false"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing %q in values:\n%s", want, out.String())
+				}
+			}
+			if registry != "" && !strings.Contains(out.String(), "  registry: "+registry+"/\n") {
+				t.Fatal("Installation registry must end with a slash")
+			}
+			// Exercise the packaged chart when it is available in the release build.
+			if chart := os.Getenv("CALICO_TEST_CHART"); chart != "" {
+				cmd := exec.CommandContext(t.Context(), "helm", "template", "calico", chart, "--namespace", "tigera-operator", "--include-crds", "-f", "-") // #nosec G204 G702 -- The integration test uses a local tool and fixture supplied by the test runner.
+				cmd.Stdin = &out
+				rendered, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("helm: %v: %s", err, rendered)
+				}
+				for _, want := range []string{"name: installations.operator.tigera.io", "name: apiservers.operator.tigera.io", "kind: Installation\n", "kind: APIServer\n", "image: " + host + "/tigera/operator:v1.44.1"} {
+					if !bytes.Contains(rendered, []byte(want)) {
+						t.Errorf("missing %q in rendered chart", want)
+					}
+				}
+			}
+		})
 	}
 }

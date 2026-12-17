@@ -357,7 +357,7 @@ func (m PackageMetadata) GetK8sVersionControlRules(kcVersion string) []map[strin
 
 func (kv MetaKcVersion) FindK8sVersionControl(k8sVersion string) MetaChart {
 	for _, v := range kv.Charts {
-		if strings.Contains(k8sVersion, v.MinorVersion) {
+		if k8sVersion == v.MinorVersion || (strings.Count(v.MinorVersion, ".") == 1 && strings.HasPrefix(k8sVersion, v.MinorVersion+".")) {
 			return v
 		}
 	}

@@ -75,7 +75,11 @@ func extractJoinCommands(output string) (master, worker string) {
 
 func generateKubeConfig(ctx context.Context) error {
 	kubeconfigPath := filepath.Join(homedir.HomeDir(), ".kube/config")
-	if err := fileutil.CopyFile("/etc/kubernetes/admin.conf", kubeconfigPath, 0644); err != nil {
+	const kubeconfigMode = 0600
+	if err := fileutil.CopyFile("/etc/kubernetes/admin.conf", kubeconfigPath, kubeconfigMode); err != nil {
+		return err
+	}
+	if err := os.Chmod(kubeconfigPath, kubeconfigMode); err != nil {
 		return err
 	}
 	return os.Chown(kubeconfigPath, os.Getuid(), os.Getgid())

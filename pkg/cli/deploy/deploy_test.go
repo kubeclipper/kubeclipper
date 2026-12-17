@@ -24,15 +24,22 @@ import (
 	"crypto/x509"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -68,14 +75,19 @@ func TestPrecheckServiceDoesNotIgnoreFailureWithAssumeYes(t *testing.T) {
 }
 
 func TestDeployPrecheckErrorFormatsServiceFailure(t *testing.T) {
-	err := (&deployPrecheckError{cause: &precheckFailure{
+	failure := &precheckFailure{
 		check: "kc-etcd",
 		node:  "[server+agent@172.16.131.208]",
 		cause: &existingServiceError{
 			name:  "kc-etcd",
 			state: systemdUnitState{load: "loaded", active: "active", sub: "running"},
 		},
-	}}).Error()
+	}
+	wrapped := deploymentStage("preflight", "", func() error { return failure })
+	if !strings.Contains((&deployPrecheckError{cause: wrapped}).Error(), "clean old environment") {
+		t.Fatal("missing cleanup advice after stage wrapping")
+	}
+	err := (&deployPrecheckError{cause: failure}).Error()
 	want := "deploy precheck failed:\n" +
 		"  check: kc-etcd\n" +
 		"  node: [server+agent@172.16.131.208]\n" +
@@ -157,7 +169,7 @@ func TestDeployOptionsCompleteGeneratesAuthenticationJWTSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(content, "jwtSecret: "+d.deployConfig.AuthenticationOpts.JwtSecret) {
+	if !strings.Contains(content, "jwtSecret: "+strconv.Quote(d.deployConfig.AuthenticationOpts.JwtSecret)) {
 		t.Fatal("server config does not contain the generated JWT secret")
 	}
 }
@@ -270,7 +282,7 @@ func TestKcServerConfigUsesAuthenticationJWTSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetKcServerConfigTemplateContent() error = %v", err)
 	}
-	if !strings.Contains(content, "jwtSecret: authentication-secret") {
+	if !strings.Contains(content, `jwtSecret: "authentication-secret"`) {
 		t.Fatalf("server config does not use authentication JWT secret:\n%s", content)
 	}
 }
@@ -300,7 +312,18 @@ func TestDeployOptions_getEtcdTemplateContent(t *testing.T) {
 	}
 
 	for _, s := range d.deployConfig.ServerIPs {
-		t.Log(d.getEtcdTemplateContent(s))
+		data, err := d.etcdConfig(s, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"name: " + strconv.Quote(d.servers[s]), "master1=https://192.168.234.3:12380,master2=https://192.168.234.4:12380,master3=https://192.168.234.5:12380", "http://127.0.0.1:12381", "https://127.0.0.1:12379,https://" + s + ":12379"} {
+			if !strings.Contains(data, want) {
+				t.Fatalf("missing %q in %s", want, data)
+			}
+		}
+		if strings.Count(data, "client-cert-auth: true") != 2 {
+			t.Fatal("both listeners require mTLS")
+		}
 	}
 }
 
@@ -345,7 +368,10 @@ func TestDeployOptions_getKcConsoleTemplateContent(t *testing.T) {
 		"192.168.234.5": "master3",
 	}
 
-	t.Log(d.getKcConsoleTemplateContent())
+	data, err := d.getKcConsoleTemplateContent()
+	if err != nil || !strings.Contains(data, "tls_trust_pool file") {
+		t.Fatalf("console config: %v %s", err, data)
+	}
 }
 
 func TestDeployOptions_nodeRole(t *testing.T) {
@@ -398,5 +424,196 @@ func TestDeployOptions_nodeRole(t *testing.T) {
 				t.Errorf("nodeRole(%q) = %q, want %q", tt.queryIP, got, tt.wantRole)
 			}
 		})
+	}
+}
+
+func TestPortChecks(t *testing.T) {
+	output := "LISTEN 0 4096 [::]:12379 [::]:*\ntcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\nLISTEN 0 12 *:12345 *:123"
+	err := checkListeners(output, []servicePort{{12379, "etcd"}, {8080, "console"}, {123, "unused"}})
+	if err == nil || !strings.Contains(err.Error(), "etcd") || !strings.Contains(err.Error(), "console") || strings.Contains(err.Error(), "unused") {
+		t.Fatalf("incorrect conflicts: %v", err)
+	}
+	d := NewDeployOptions(options.IOStreams{})
+	if err := d.generateAuthenticationJWTSecret(); err != nil {
+		t.Fatal(err)
+	}
+	d.aio = true
+	c := d.deployConfig
+	c.Pkg = "kc.tar.gz"
+	c.ServerIPs = []string{"192.0.2.1"}
+	agent := options.Metadata{AgentLogPort: c.ConsolePort}
+	c.Agents = options.Agents{"192.0.2.2": agent}
+	if err := d.ValidateArgs(); err != nil {
+		t.Fatal(err)
+	}
+	c.Agents[c.ServerIPs[0]] = agent
+	if err := d.ValidateArgs(); err == nil || !strings.Contains(err.Error(), "share port") {
+		t.Fatalf("expected shared port error: %v", err)
+	}
+}
+
+func TestRunOnNodesCollectsFailures(t *testing.T) {
+	hosts := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}
+	err := runOnNodes("start", hosts, func(host string) error {
+		if host == "a" {
+			time.Sleep(time.Millisecond)
+			return context.DeadlineExceeded
+		}
+		if host == "i" {
+			return context.Canceled
+		}
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "start [a]") {
+		t.Fatalf("expected both failures in host order: %v", err)
+	}
+}
+
+func TestServerYAML(t *testing.T) {
+	c := options.NewDeployOptions()
+	c.ServerIPs = []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
+	c.AuthenticationOpts.JwtSecret = "abc: #x\n\"<&'$"
+	data, err := c.GetKcServerConfigTemplateContent(c.ServerIPs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Authentication struct{ JWTSecret string }
+		Etcd           struct{ ServerList []string }
+	}
+	if err := yaml.Unmarshal([]byte(data), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Authentication.JWTSecret != c.AuthenticationOpts.JwtSecret || !reflect.DeepEqual(out.Etcd.ServerList, []string{"192.0.2.2:12379", "192.0.2.1:12379", "192.0.2.3:12379"}) {
+		t.Fatalf("incorrect server config, endpoints %v", out.Etcd.ServerList)
+	}
+}
+
+func TestPreRunRejectsExistingEtcd(t *testing.T) {
+	d := NewDeployOptions(options.IOStreams{})
+	d.deployConfig.ServerIPs = []string{"127.0.0.1"}
+	d.deployConfig.EtcdConfig.DataDir = t.TempDir()
+	if err := os.Mkdir(d.deployConfig.EtcdConfig.DataDir+"/member", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.preRun(); err == nil || !strings.Contains(err.Error(), "refusing to bootstrap") {
+		t.Fatalf("existing etcd data not protected: %v", err)
+	}
+}
+
+func TestStagePackageBeforeInstall(t *testing.T) {
+	d := NewDeployOptions(options.IOStreams{})
+	dir := t.TempDir()
+	d.deployConfig.ServerIPs = []string{"127.0.0.1"}
+	d.allNodes = d.deployConfig.ServerIPs
+	d.deployConfig.TempDir = dir
+	d.deployConfig.Pkg = filepath.Join(dir, "kc.tar.gz")
+	d.workDir = filepath.Join(dir, "kc-deploy-test")
+	for _, sub := range []string{"kc/bin", "kc/resource", "kc/kc-console"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, sub), 0700))
+	}
+	for _, file := range []string{"bin/kubeclipper-agent", "bin/kubeclipper-server", "bin/etcd", "bin/etcdctl", "bin/etcdutl", "bin/caddy", "kc-console/index.html", "resource/metadata.json"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "kc", file), []byte("fixture"), 0600))
+	}
+	release := `{"kc":"v1.8.0","arch":"` + runtime.GOARCH + `","kubernetes":"v1.38.0","containerd":"2.3.8","calico":"v3.33.1","etcd":"3.6.18","caddy":"2.11.9","registry":"3.1.4"}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kc", "release.json"), []byte(release), 0600))
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sha256sum release.json bin/* >SHA256SUMS")
+	cmd.Dir = filepath.Join(dir, "kc")
+	require.NoError(t, cmd.Run())
+	stage := func() error {
+		if out, err := exec.CommandContext(t.Context(), "tar", "-czf", d.deployConfig.Pkg, "-C", dir, "kc").CombinedOutput(); err != nil { // #nosec G204 G702 -- tar reads a test-owned temporary fixture.
+			t.Fatalf("tar: %v %s", err, out)
+		}
+		defer d.removeTempFile()
+		return d.sendPackage()
+	}
+	require.Error(t, stage(), "accepted manifest missing Console and metadata")
+	// A joining agent extracts only its binary and the manifests.
+	partial := t.TempDir()
+	require.NoError(t, exec.CommandContext(t.Context(), "tar", "-xf", d.deployConfig.Pkg, "-C", partial, // #nosec G204 -- test-owned fixture and temporary directory.
+		"kc/release.json", "kc/SHA256SUMS", "kc/bin/kubeclipper-agent").Run())
+	require.NoError(t, utils.VerifyNodePackage(nil, "", partial, false, true))
+	agent := filepath.Join(partial, "kc", "bin", "kubeclipper-agent")
+	require.NoError(t, os.WriteFile(agent, []byte("corrupted"), 0600))
+	require.Error(t, utils.VerifyNodePackage(nil, "", partial, false, true))
+	cmd = exec.CommandContext(t.Context(), "sh", "-c", "sha256sum kc-console/index.html resource/metadata.json >>SHA256SUMS")
+	cmd.Dir = filepath.Join(dir, "kc")
+	require.NoError(t, cmd.Run())
+	require.NoError(t, stage())
+	index := filepath.Join(dir, "kc", "kc-console", "index.html")
+	require.NoError(t, os.WriteFile(index, []byte("corrupted"), 0600))
+	require.Error(t, stage(), "accepted corrupted console")
+	require.NoError(t, os.WriteFile(index, []byte("fixture"), 0600))
+	require.NoError(t, os.Remove(filepath.Join(dir, "kc", "bin", "etcd")))
+	if err := stage(); err == nil || !strings.Contains(err.Error(), "verify KC package") {
+		t.Fatalf("missing etcd accepted: %v", err)
+	}
+	if _, err := os.Stat(d.workDir); !os.IsNotExist(err) {
+		t.Fatalf("left staging files behind: %v", err)
+	}
+}
+
+func TestAgentIdentityValidation(t *testing.T) {
+	d := NewDeployOptions(options.IOStreams{})
+	if err := d.generateAuthenticationJWTSecret(); err != nil {
+		t.Fatal(err)
+	}
+	d.aio = true
+	c := d.deployConfig
+	c.Pkg = "kc.tar.gz"
+	c.ServerIPs = []string{"192.0.2.1"}
+	c.Agents = options.Agents{"192.0.2.2": {AgentID: "shared"}, "192.0.2.3": {AgentID: "shared"}}
+	if err := d.ValidateArgs(); err == nil || !strings.Contains(err.Error(), "duplicate agent ID") {
+		t.Fatalf("duplicate identity: %v", err)
+	}
+	c.Agents["192.0.2.3"] = options.Metadata{AgentID: "../bad"}
+	if err := d.ValidateArgs(); err == nil {
+		t.Fatal("invalid certificate directory accepted")
+	}
+	c.Agents["192.0.2.3"] = options.Metadata{}
+	if err := d.ValidateArgs(); err != nil {
+		t.Fatal(err)
+	}
+	if c.EtcdHealthCheckTimeout != 2*time.Minute || c.KCServerHealthCheckTimeout != 30*time.Second {
+		t.Fatal("health timeouts are not independent")
+	}
+	c.EtcdHealthCheckTimeout = 0
+	if err := d.ValidateArgs(); err == nil {
+		t.Fatal("invalid etcd timeout accepted")
+	}
+}
+
+func TestTimePrecheckWithoutSudo(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\ntest \"$3\" = chronyd\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "systemctl"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if err := precheckNtpFunc(&sshutils.SSH{User: "operator"}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeploymentStageReportsJournal(t *testing.T) {
+	err := deploymentStage("start", "kc-agent", func() error { return context.Canceled })
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "journalctl -u kc-agent") {
+		t.Fatal(err)
+	}
+}
+
+func TestDefaultPackageMatchesOSS(t *testing.T) {
+	for input, want := range map[string]string{"": "release-1.8", "v1.8.0": "release-1.8", "master": "master"} {
+		t.Setenv("KC_VERSION", input)
+		d := NewDeployOptions(options.IOStreams{})
+		d.deployConfig.ServerIPs = []string{"192.0.2.1"}
+		if err := d.Complete(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(d.deployConfig.Pkg, "/release/"+want+"/kc-"+runtime.GOARCH+".tar.gz") {
+			t.Fatal(d.deployConfig.Pkg)
+		}
 	}
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
 	unionauth "k8s.io/apiserver/pkg/authentication/request/union"
 	etcdRESTOptions "k8s.io/apiserver/pkg/server/options"
@@ -400,7 +401,7 @@ func (s *APIServer) migrateRole(operator iam.Operator) error {
 	roles := Roles.Diff(result)
 
 	for _, val := range roles {
-		if _, err := operator.CreateRole(context.TODO(), &val); err != nil {
+		if _, err := operator.CreateRole(context.TODO(), &val); err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 	}
@@ -442,7 +443,7 @@ func (s *APIServer) migrateRoleBinding(operator iam.Operator) error {
 	roleBindings := RoleBindings.Diff(result)
 
 	for _, val := range roleBindings {
-		if _, err := operator.CreateRoleBinding(context.TODO(), &val); err != nil {
+		if _, err := operator.CreateRoleBinding(context.TODO(), &val); err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 	}
@@ -466,7 +467,7 @@ func (s *APIServer) migrateUser(operator iam.Operator) error {
 		val.Spec.EncryptedPassword = encPass
 		state := v1.UserActive
 		val.Status.State = &state
-		if _, err := operator.CreateUser(context.TODO(), &val); err != nil {
+		if _, err := operator.CreateUser(context.TODO(), &val); err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 	}

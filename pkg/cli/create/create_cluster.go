@@ -300,27 +300,24 @@ func (l *CreateClusterOptions) Complete(opts *options.CliOptions) error {
 
 func (l *CreateClusterOptions) PreRun() error {
 	if l.CRIVersion == "" {
-		cri := l.listCRI("")
-		if len(cri) == 0 {
+		l.CRIVersion = utils.DefaultVersion(l.CRI, l.listCRI(""))
+		if l.CRIVersion == "" {
 			return errors.New("no valid cri-version")
 		}
-		l.CRIVersion = cri[0]
 		logger.Infof("use default %s version %s", l.CRI, l.CRIVersion)
 	}
 	if l.CNIVersion == "" {
-		cni := l.listCNI("")
-		if len(cni) == 0 {
+		l.CNIVersion = utils.DefaultVersion(l.CNI, l.listCNI(""))
+		if l.CNIVersion == "" {
 			return errors.New("no valid cni-version")
 		}
-		l.CNIVersion = cni[0]
 		logger.Infof("use default %s version %s", l.CNI, l.CNIVersion)
 	}
 	if l.K8sVersion == "" {
-		k8s := l.listK8s("")
-		if len(k8s) == 0 {
+		l.K8sVersion = utils.DefaultVersion("k8s", l.listK8s(""))
+		if l.K8sVersion == "" {
 			return errors.New("no valid k8s-version")
 		}
-		l.K8sVersion = k8s[0]
 		logger.Infof("use default k8s version %s", l.K8sVersion)
 	}
 	return nil

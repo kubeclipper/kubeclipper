@@ -92,9 +92,9 @@ KubeClipper has passed the [CNCF Kubernetes Conformance Certification](https://w
 
 | Kubernetes | Calico | Containerd |
 |------------|--------|------------|
-| v1.37.0 (default) | v3.31.5 | v2.2.4 |
-| v1.36.4 | v3.31.5 | v2.2.4 |
-| v1.35.8 | v3.31.5 | v2.2.4 |
+| v1.38.0 (default) | v3.33.1 | v2.3.8 |
+| v1.37.4 | v3.33.1 | v2.3.8 |
+| v1.36.8 | v3.33.1 | v2.3.8 |
 
 ## Roadmap & Todo list
 
