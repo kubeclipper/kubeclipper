@@ -505,7 +505,15 @@ func (c *ContainerdRegistryConfigure) Install(ctx context.Context, opts componen
 	if err := c.ContainerdRunnable.mergeRegistryAuthIntoConfig(ctx, cf, false); err != nil {
 		return nil, fmt.Errorf("merge containerd registry auth: %w", err)
 	}
-	// restart containerd
+	// Retain ownership until both file and credential cleanup have succeeded.
+	for host := range c.ContainerdRunnable.ManagedRegistryHosts {
+		if _, keep := c.Registries[host]; !keep && filepath.IsLocal(host) && filepath.Base(host) == host && host != "." {
+			err := os.Remove(filepath.Join(c.ConfigDir, host, registryMarker))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
+	}
 	if err := systemctl.ReloadDeamon(ctx); err != nil {
 		return nil, fmt.Errorf("reload systemd: %w", err)
 	}
@@ -516,6 +524,11 @@ func (c *ContainerdRegistryConfigure) Install(ctx context.Context, opts componen
 	return nil, nil
 }
 
+// A node can finish writing a host before another node fails. Remember
+// that local write even if the controller never commits the target.
+const registryMarker = ".kubeclipper-managed"
+const markerMode = 0600
+
 func (c *ContainerdRegistryConfigure) syncRegistryFiles() error {
 	entries, err := os.ReadDir(c.ConfigDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -523,14 +536,26 @@ func (c *ContainerdRegistryConfigure) syncRegistryFiles() error {
 	}
 	oldDirs := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() && c.ContainerdRunnable.ManagedRegistryHosts[entry.Name()] {
-			oldDirs[entry.Name()] = struct{}{}
+		if !entry.IsDir() {
+			continue
+		}
+		host := entry.Name()
+		if _, err := os.Stat(filepath.Join(c.ConfigDir, host, registryMarker)); err == nil {
+			c.ContainerdRunnable.ManagedRegistryHosts[host] = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if c.ContainerdRunnable.ManagedRegistryHosts[host] {
+			oldDirs[host] = struct{}{}
 		}
 	}
 	for _, r := range c.Registries {
 		err := r.renderConfigs(c.ConfigDir)
 		if err != nil {
 			return fmt.Errorf("renderConfigs to %s failed:%w", c.ConfigDir, err)
+		}
+		if err := os.WriteFile(filepath.Join(c.ConfigDir, r.Server, registryMarker), nil, markerMode); err != nil {
+			return err
 		}
 		delete(oldDirs, r.Server)
 	}

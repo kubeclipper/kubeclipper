@@ -825,3 +825,28 @@ func TestRegistryCleanupPreservesUnmanagedFiles(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "managed.example", "custom.crt"))
 	require.FileExists(t, filepath.Join(dir, "manual.example", "hosts.toml"))
 }
+
+func TestPartialRegistryUpdateUsesLocalOwnership(t *testing.T) {
+	dir := t.TempDir()
+	for _, node := range []string{"applied", "unreached"} {
+		root := filepath.Join(dir, node)
+		file := filepath.Join(root, "same.example", "hosts.toml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+		require.NoError(t, os.WriteFile(file, []byte("manual"), 0600))
+		update := ContainerdRegistryConfigure{ConfigDir: root, ContainerdRunnable: &ContainerdRunnable{ManagedRegistryHosts: map[string]bool{}}}
+		if node == "applied" {
+			update.Registries = ToContainerdRegistryConfig([]v1.RegistrySpec{{Host: "same.example", Scheme: "https"}})
+			require.NoError(t, update.syncRegistryFiles())
+		}
+		update.Registries = nil
+		require.NoError(t, update.syncRegistryFiles())
+		if node == "applied" {
+			require.NoFileExists(t, file)
+		} else {
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.Equal(t, "manual", string(data))
+			require.Empty(t, update.ContainerdRunnable.ManagedRegistryHosts)
+		}
+	}
+}

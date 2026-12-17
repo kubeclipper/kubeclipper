@@ -103,7 +103,7 @@ func (r *OperationReconciler) reconcileOperation(
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	if retryRequested && !isLatestOperation(op, targetOperations.Items) {
+	if retryRequested && !IsLatestOperation(op, targetOperations.Items) {
 		return r.skipRetry(ctx, op)
 	}
 	if !isEarliestRunnable(op, targetOperations.Items) {
@@ -162,7 +162,7 @@ func (r *OperationReconciler) retryStillLatest(
 	if err != nil {
 		return false, err
 	}
-	if isLatestOperation(op, latest.Items) {
+	if IsLatestOperation(op, latest.Items) {
 		return true, nil
 	}
 	if err := r.Store.ReleaseLock(ctx, lock.Name, lock.UID, op.UID); err != nil {

@@ -207,13 +207,14 @@ func resolveCRIRegistries(ctx context.Context, c *v1.Cluster, offline bool,
 }
 
 func mergeCRIRegistries(registries []v1.RegistrySpec, explicitHosts map[string]v1.RegistrySpec) []v1.RegistrySpec {
-	explicitHostOrder := make([]string, 0, len(explicitHosts))
-	for explicitHost := range explicitHosts {
-		explicitHostOrder = append(explicitHostOrder, explicitHost)
+	for _, reg := range registries {
+		if _, overridden := explicitHosts[reg.Host]; !overridden {
+			explicitHosts[reg.Host] = reg
+		}
 	}
-	sort.Strings(explicitHostOrder)
-	for _, host := range explicitHostOrder {
-		registries = replaceRegistryByHost(registries, explicitHosts[host])
+	registries = registries[:0]
+	for _, reg := range explicitHosts {
+		registries = append(registries, reg)
 	}
 	sort.Slice(registries, func(i, j int) bool {
 		return registries[i].Host < registries[j].Host
@@ -268,12 +269,15 @@ func normalizeRegistrySpec(item v1.RegistrySpec) (v1.RegistrySpec, error) {
 	return item, nil
 }
 
-func replaceRegistryByHost(registries []v1.RegistrySpec, item v1.RegistrySpec) []v1.RegistrySpec {
-	result := registries[:0]
-	for i := range registries {
-		if registries[i].Host != item.Host {
-			result = append(result, registries[i])
+// RegistriesEqual compares sorted registries by value, treating nil and empty lists alike.
+func RegistriesEqual(a, b []v1.RegistrySpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !reflect.DeepEqual(a[i], b[i]) {
+			return false
 		}
 	}
-	return append(result, item)
+	return true
 }

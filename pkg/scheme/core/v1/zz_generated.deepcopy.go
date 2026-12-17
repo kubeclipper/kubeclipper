@@ -523,11 +523,6 @@ func (in *ClusterStatus) DeepCopyInto(out *ClusterStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
-	if in.RegistryManagedHosts != nil {
-		in, out := &in.RegistryManagedHosts, &out.RegistryManagedHosts
-		*out = make([]string, len(*in))
-		copy(*out, *in)
-	}
 	if in.ControlPlaneHealth != nil {
 		in, out := &in.ControlPlaneHealth, &out.ControlPlaneHealth
 		*out = make([]ControlPlaneHealth, len(*in))

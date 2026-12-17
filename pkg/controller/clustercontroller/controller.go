@@ -23,7 +23,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +37,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
@@ -55,6 +53,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/manager"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/reconcile"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/source"
+	opcontroller "github.com/kubeclipper/kubeclipper/pkg/controller/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	operationv2store "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	operationv2builder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
@@ -528,7 +527,7 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 		return err
 	}
 	c.ResolvedImageRegistry = desired.ResolvedImageRegistry
-	if c.Status.RegistryOperation == "" && registriesEqual(c.Status.Registries, registries) {
+	if c.Status.RegistryOperation == "" && utils.RegistriesEqual(c.Status.Registries, registries) {
 		if len(desired.ContainerRuntime.Registries) == len(c.ContainerRuntime.Registries) {
 			return nil
 		}
@@ -554,16 +553,39 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 			}
 			// Keep the applied state and references intact for an explicit retry.
 			if op.Status.Phase != operationsv1alpha1.OperationSucceeded {
-				return nil
+				return r.recoverRegistryUpdate(ctx, c, op, registries)
 			}
 			desired.Status.Registries = registries
 			desired.Status.RegistryOperation = ""
 			desired.Status.RegistryTargetHash = ""
-			desired.Status.RegistryManagedHosts = nil
+
 			return r.saveRegistryState(ctx, c, desired)
 		}
 	}
 	return r.startRegistryUpdate(ctx, c, registries, target)
+}
+
+// Only the latest operation can be retried through the API. Once superseded,
+// replan against current nodes after the queue drains. Respect cancellation.
+func (r *ClusterReconciler) recoverRegistryUpdate(ctx context.Context, c *v1.Cluster,
+	failed *operationsv1alpha1.Operation, registries []v1.RegistrySpec) error {
+	if failed.Status.Phase == operationsv1alpha1.OperationCancelled {
+		return nil
+	}
+	history, err := r.OperationStore.ListOperations(ctx, c.UID, "")
+	if err != nil {
+		return err
+	}
+	if opcontroller.IsLatestOperation(failed, history.Items) {
+		return nil
+	}
+	for i := range history.Items {
+		op := &history.Items[i]
+		if !op.Status.Phase.IsTerminal() || op.Spec.RetryGeneration > op.Status.ObservedRetryGeneration {
+			return nil
+		}
+	}
+	return r.startRegistryUpdate(ctx, c, registries, c.Status.RegistryTargetHash)
 }
 
 func (r *ClusterReconciler) registryOperation(ctx context.Context, c *v1.Cluster) (*operationsv1alpha1.Operation, error) {
@@ -583,14 +605,8 @@ func (r *ClusterReconciler) registryOperation(ctx context.Context, c *v1.Cluster
 }
 
 func (r *ClusterReconciler) startRegistryUpdate(ctx context.Context, c *v1.Cluster, registries []v1.RegistrySpec, target string) error {
-	// Reserve the ID before dispatch. A superseded operation may have written
-	// its hosts on just some nodes, even when the operation failed.
+	// Persist the ID before dispatch so a failed creation can reuse it.
 	pending := c.DeepCopy()
-	hosts := sets.NewString(c.Status.RegistryManagedHosts...)
-	for _, reg := range registries {
-		hosts.Insert(reg.Host)
-	}
-	pending.Status.RegistryManagedHosts = hosts.List()
 	pending.Status.RegistryOperation = uuid.New().String()
 	pending.Status.RegistryTargetHash = target
 	if err := r.saveRegistryState(ctx, c, pending); err != nil {
@@ -649,7 +665,7 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 			InsecureRegistry: cri.ToDockerInsecureRegistry(registries),
 		}
 	case v1.CRIContainerd:
-		identity = cri.ContainerdRegistryConfigureIdentity
+		identity = cri.ManagedRegistryConfigureIdentity
 		containerRunable := &cri.ContainerdRunnable{}
 		// parse metadata from cluster
 		meta := utils.NewMetadata(cluster)
@@ -659,9 +675,6 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 			return nil, fmt.Errorf("init container runbale failed:%w", err)
 		}
 		containerRunable.ManagedRegistryHosts = make(map[string]bool)
-		for _, host := range cluster.Status.RegistryManagedHosts {
-			containerRunable.ManagedRegistryHosts[host] = true
-		}
 		for _, reg := range cluster.Status.Registries {
 			containerRunable.ManagedRegistryHosts[reg.Host] = true
 		}
@@ -714,18 +727,6 @@ func appendUniqueRegistry(s []v1.RegistrySpec, items ...v1.RegistrySpec) []v1.Re
 		}
 	}
 	return s
-}
-
-func registriesEqual(a, b []v1.RegistrySpec) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !reflect.DeepEqual(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 var kubeconfigFormat = `

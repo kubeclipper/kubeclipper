@@ -21,7 +21,6 @@ package v1
 import (
 	"context"
 	"fmt"
-	"reflect"
 
 	componentutils "github.com/kubeclipper/kubeclipper/pkg/component/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/controller/clustercontroller"
@@ -34,20 +33,8 @@ func (h *handler) getClusterCRIRegistries(ctx context.Context, c *v1.Cluster) ([
 	return componentutils.GetClusterCRIRegistriesWithContext(ctx, c, h.clusterOperator)
 }
 
-func registriesEqual(a, b []v1.RegistrySpec) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !reflect.DeepEqual(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
 func (h *handler) getCRIRegistriesStep(ctx context.Context, cluster *v1.Cluster, registries []v1.RegistrySpec) (*v1.Step, error) {
-	if !registriesEqual(cluster.Status.Registries, registries) {
+	if !componentutils.RegistriesEqual(cluster.Status.Registries, registries) {
 		q := query.New()
 		q.LabelSelector = fmt.Sprintf("%s=%s", common.LabelClusterName, cluster.Name)
 
