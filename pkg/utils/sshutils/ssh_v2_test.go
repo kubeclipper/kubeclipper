@@ -21,6 +21,7 @@ package sshutils
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -78,4 +79,34 @@ func TestSSHTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(ret.Table())
+}
+
+func TestInstallConfigPreservesSecrets(t *testing.T) {
+	dest := t.TempDir() + "/nested/config.yaml"
+	fixture := "key: 'a & $HOME $(echo bad) \" < >'\n"
+	if err := InstallConfig(nil, "", dest, fixture); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != fixture {
+		t.Fatalf("configuration changed: %v", err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("expected private file: %v", err)
+	}
+}
+
+func TestInterfaceAddressDetection(t *testing.T) {
+	for _, line := range []string{"2: eth0 inet 192.0.2.1/24 scope global", "inet addr:192.0.2.1 Mask:255.255.255.0"} {
+		if floating, err := isFloatingAddress(line, "192.0.2.1"); err != nil || floating {
+			t.Fatalf("local address misclassified: %v", err)
+		}
+		if floating, err := isFloatingAddress(line, "192.0.2.11"); err != nil || !floating {
+			t.Fatalf("floating address misclassified: %v", err)
+		}
+	}
+	if _, err := isFloatingAddress("", "192.0.2.1"); err == nil {
+		t.Fatal("empty interface list accepted")
+	}
 }

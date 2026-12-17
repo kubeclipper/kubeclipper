@@ -125,7 +125,7 @@ nodeRegistration:
     - {{.}}{{end}}
 {{- end}}
 {{- if eq .ContainerRuntime  "containerd"}}
-  criSocket: /run/containerd/containerd.sock
+  criSocket: unix:///run/containerd/containerd.sock
 {{end}}
   kubeletExtraArgs:
 {{- if eq .ClusterConfigAPIVersion "v1beta4"}} {{/* v1beta4 format */}}
@@ -147,7 +147,12 @@ discovery:
     token: {{.BootstrapToken}}
     caCertHashes:
       - {{.CACertHashes}}
+{{- if eq .ClusterConfigAPIVersion "v1beta4"}}
+timeouts:
+  discovery: 5m0s
+{{- else}}
   timeout: 5m0s
+{{- end}}
 {{- if .IsControlPlane}}
 controlPlane: 
   localAPIEndpoint:
@@ -159,7 +164,7 @@ nodeRegistration:
   name: "{{.Kubelet.NodeIP}}"
 {{- end}}
 {{- if eq .ContainerRuntime  "containerd"}}
-  criSocket: /run/containerd/containerd.sock
+  criSocket: unix:///run/containerd/containerd.sock
 {{end}}
   kubeletExtraArgs:
 {{- if eq .ClusterConfigAPIVersion "v1beta4"}} {{/* v1beta4 format */}}

@@ -23,6 +23,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/onsi/ginkgo"
@@ -84,9 +88,13 @@ var _ = SIGDescribe("[Serial]", func() {
 
 		ginkgo.By("Get msg")
 		pubkey, _ := base64.StdEncoding.DecodeString(pub.PublicKey)
-		u, err := certs.RsaEncrypt([]byte("root"), pubkey)
+		user, password := os.Getenv("KC_E2E_SSH_USER"), os.Getenv("KC_E2E_SSH_PASSWORD")
+		if user == "" || password == "" {
+			framework.Failf("Terminal test requires KC_E2E_SSH_USER and KC_E2E_SSH_PASSWORD")
+		}
+		u, err := certs.RsaEncrypt([]byte(user), pubkey)
 		framework.ExpectNoError(err)
-		p, err := certs.RsaEncrypt([]byte("Thinkbig1"), pubkey)
+		p, err := certs.RsaEncrypt([]byte(password), pubkey)
 		framework.ExpectNoError(err)
 		credential := &v1.SSHCredential{
 			Username: u,
@@ -98,9 +106,25 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 
 		ginkgo.By("connect node")
-		url := fmt.Sprintf("ws://%s%s/%s/%sname=%s&token=%s&msg=%s", f.Client.Host(), kc.ListNodesPath, nodeID, "terminal?", nodeID, f.Client.Token(), msg)
-		ws, _, err := websocket.DefaultDialer.Dial(url, nil)
+		endpoint := url.URL{Scheme: "ws", Host: f.Client.Host(), Path: fmt.Sprintf("%s/%s/terminal", kc.ListNodesPath, nodeID)}
+		values := endpoint.Query()
+		values.Set("name", nodeID)
+		values.Set("msg", msg)
+		endpoint.RawQuery = values.Encode()
+		dialer := *websocket.DefaultDialer
+		if f.Client.Scheme() == "https" {
+			endpoint.Scheme = "wss"
+			if transport, ok := f.Client.HTTPClient().Transport.(*http.Transport); ok && transport.TLSClientConfig != nil {
+				dialer.TLSClientConfig = transport.TLSClientConfig.Clone()
+				dialer.TLSClientConfig.NextProtos = []string{"http/1.1"}
+			}
+		}
+		headers := http.Header{}
+		headers.Set("Authorization", "Bearer "+f.Client.Token())
+		ws, _, err := dialer.Dial(endpoint.String(), headers)
 		framework.ExpectNoError(err)
+		const terminalReadTimeout = 30 * time.Second
+		framework.ExpectNoError(ws.SetReadDeadline(time.Now().Add(terminalReadTimeout)))
 
 		ginkgo.By("check the node is connected")
 		for {

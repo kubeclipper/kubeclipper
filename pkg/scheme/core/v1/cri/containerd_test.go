@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -549,6 +550,7 @@ func TestIsContainerdV2(t *testing.T) {
 		{"v1 minor", "1.7.29", false},
 		{"v2 minor", "2.0.0", true},
 		{"v2.2", "2.2.4", true},
+		{"v2.3", "2.3.8", true},
 		{"v3", "3.0.0", true},
 		{"v0", "0.9.0", false},
 		{"empty", "", false},
@@ -601,7 +603,7 @@ root = "/var/lib/containerd"`,
 func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 	runnable := &ContainerdRunnable{
 		Base: Base{
-			Version:     "2.2.4",
+			Version:     "2.3.8",
 			Offline:     true,
 			DataRootDir: "/var/lib/containerd",
 			Registies: []v1.RegistrySpec{
@@ -621,8 +623,8 @@ func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 			},
 		},
 		ImageRegistry:       "127.0.0.1:5000",
-		KubeVersion:         "1.29.0",
-		PauseVersion:        "3.9",
+		KubeVersion:         "v1.38.0",
+		PauseVersion:        "3.10.2",
 		PauseRegistry:       "registry.k8s.io",
 		RegistryConfigDir:   "/etc/containerd/certs.d",
 		EnableSystemdCgroup: "true",
@@ -633,6 +635,15 @@ func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 	require.NoError(t, err)
 
 	result := w.String()
+	if binary := os.Getenv("CONTAINERD_TEST_BINARY"); binary != "" {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, w.Bytes(), 0600))
+		dump, dumpErr := exec.CommandContext(t.Context(), binary, "--config", path, "config", "dump").CombinedOutput() // #nosec G204 G702 -- The integration test uses a local tool and fixture supplied by the test runner.
+		require.NoError(t, dumpErr, "%s", dump)
+		assert.Contains(t, string(dump), "127.0.0.1:5000/pause:3.10.2")
+		assert.Contains(t, string(dump), "SystemdCgroup = true")
+	}
+
 	conf, err := toml.Load(result)
 	require.NoError(t, err)
 
@@ -646,7 +657,7 @@ func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 
 	// pinned_images.sandbox instead of sandbox_image
 	sandbox := conf.GetPath([]string{"plugins", "io.containerd.cri.v1.images", "pinned_images", "sandbox"})
-	assert.Equal(t, "127.0.0.1:5000/pause:3.9", sandbox)
+	assert.Equal(t, "127.0.0.1:5000/pause:3.10.2", sandbox)
 
 	// sandbox_image should NOT exist at old path
 	assert.Nil(t, conf.GetPath([]string{"plugins", "io.containerd.grpc.v1.cri", "sandbox_image"}))
@@ -802,4 +813,21 @@ func TestMergeRegistryAuthIntoConfig_DryRun(t *testing.T) {
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	assert.Equal(t, originalContent, string(data))
+}
+
+func TestRegistryCleanupPreservesUnmanagedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, host := range []string{"managed.example", "manual.example"} {
+		require.NoError(t, os.Mkdir(filepath.Join(dir, host), 0755))
+		for _, name := range []string{"hosts.toml", host + ".pem", "custom.crt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, host, name), []byte("test"), 0600))
+		}
+	}
+	update := ContainerdRegistryConfigure{ConfigDir: dir, ContainerdRunnable: &ContainerdRunnable{ManagedRegistryHosts: map[string]bool{"managed.example": true}}}
+	require.NoError(t, update.syncRegistryFiles())
+	require.NoError(t, update.syncRegistryFiles())
+	require.NoFileExists(t, filepath.Join(dir, "managed.example", "hosts.toml"))
+	require.NoFileExists(t, filepath.Join(dir, "managed.example", "managed.example.pem"))
+	require.FileExists(t, filepath.Join(dir, "managed.example", "custom.crt"))
+	require.FileExists(t, filepath.Join(dir, "manual.example", "hosts.toml"))
 }

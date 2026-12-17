@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -193,6 +194,8 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 
+	// Never expose tentative status changes through the informer cache.
+	clu = clu.DeepCopy()
 	if clu.ObjectMeta.DeletionTimestamp.IsZero() {
 		if !sets.NewString(clu.ObjectMeta.Finalizers...).Has(v1.ClusterFinalizer) {
 			clu.ObjectMeta.Finalizers = append(clu.ObjectMeta.Finalizers, v1.ClusterFinalizer)
@@ -517,6 +520,7 @@ func kubeConfigTokenFromTasks(tasks []operationsv1alpha1.OperationTask) (string,
 
 func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Cluster) error {
 	logger.Infof("【cluster-controller】 updateCRIRegistries start")
+	refCount := len(c.ContainerRuntime.Registries)
 	registries, err := r.getClusterCRIRegistries(c)
 	if err != nil {
 		return err
@@ -540,8 +544,6 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 	}
 
 	if !registriesEqual(c.Status.Registries, registries) {
-		c.Status.Registries = registries
-
 		clusterSelector, err := labels.NewRequirement(common.LabelClusterName, selection.Equals, []string{c.Name})
 		if err != nil {
 			return fmt.Errorf("new cluster node selector requirement:%w", err)
@@ -561,16 +563,22 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 		if _, err = operationv2builder.CreateFromCore(ctx, r.OperationStore, r.ClusterOperator, c, plan); err != nil {
 			return fmt.Errorf("create CRI registry Operation:%w", err)
 		}
-		newSpec, err := r.ClusterWriter.UpdateCluster(ctx, c)
-		if err != nil {
-			return fmt.Errorf("update cluster:%w", err)
-		}
-		*c = *newSpec
+	} else if refCount == len(c.ContainerRuntime.Registries) {
+		return nil
 	}
+	c.Status.Registries = registries
+	newSpec, err := r.ClusterWriter.UpdateCluster(ctx, c)
+	if err != nil {
+		return fmt.Errorf("update cluster:%w", err)
+	}
+	*c = *newSpec
 	return nil
 }
 
 func (r *ClusterReconciler) getClusterCRIRegistries(c *v1.Cluster) ([]v1.RegistrySpec, error) {
+	if c.Status.Phase == v1.ClusterRunning {
+		return utils.ReconcileClusterCRIRegistries(c, r.ClusterOperator)
+	}
 	return utils.GetClusterCRIRegistries(c, r.ClusterOperator)
 }
 
@@ -601,6 +609,10 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 		if err != nil {
 			return nil, fmt.Errorf("init container runbale failed:%w", err)
 		}
+		containerRunable.ManagedRegistryHosts = make(map[string]bool)
+		for _, reg := range cluster.Status.Registries {
+			containerRunable.ManagedRegistryHosts[reg.Host] = true
+		}
 		step = &cri.ContainerdRegistryConfigure{
 			Registries: cri.ToContainerdRegistryConfig(registries),
 			// TODO: get from config
@@ -615,6 +627,7 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 		return nil, fmt.Errorf("step marshal:%w", err)
 	}
 	return &v1.Step{
+		ID:     uuid.New().String(),
 		Name:   "update-cri-registry-config",
 		Nodes:  allNodes,
 		Action: v1.ActionInstall,
@@ -656,7 +669,7 @@ func registriesEqual(a, b []v1.RegistrySpec) bool {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] {
+		if !reflect.DeepEqual(a[i], b[i]) {
 			return false
 		}
 	}

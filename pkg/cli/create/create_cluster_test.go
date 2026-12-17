@@ -36,3 +36,19 @@ func TestNewClusterLeavesOnlineImageRegistryEmpty(t *testing.T) {
 		t.Fatalf("imageRegistry = %q, want empty", cluster.ImageRegistry)
 	}
 }
+
+func TestLatestKubernetesVersion(t *testing.T) {
+	for _, tt := range []struct {
+		versions []string
+		want     string
+	}{
+		{[]string{"v1.36.8", "v1.37.4", "v1.38.0"}, "v1.38.0"},
+		{[]string{"v1.38.10", "v1.38.9"}, "v1.38.10"},
+		{[]string{"v1.36.8"}, "v1.36.8"},
+		{nil, ""},
+	} {
+		if got := latestKubernetesVersion(tt.versions); got != tt.want {
+			t.Errorf("latest of %v = %q, want %q", tt.versions, got, tt.want)
+		}
+	}
+}

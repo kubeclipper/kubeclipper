@@ -70,17 +70,11 @@ func LoadRegistryConfig() (*RegistryConfig, error) {
 
 func SaveRegistryConfig(cfg *RegistryConfig) error {
 	path := registryConfigPath()
-	dir := filepath.Dir(path)
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err = os.MkdirAll(dir, 0755); err != nil {
-			return fmt.Errorf("create registry config dir: %w", err)
-		}
-	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("marshal registry config: %w", err)
 	}
-	if err = os.WriteFile(path, data, 0600); err != nil {
+	if err = config.WritePrivateFile(path, data); err != nil {
 		return fmt.Errorf("write registry config: %w", err)
 	}
 	return nil

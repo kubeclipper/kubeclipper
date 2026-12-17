@@ -42,7 +42,7 @@ func SetContainerdRuntime() Setter {
 	return func(c *corev1.Cluster) {
 		c.ContainerRuntime = corev1.ContainerRuntime{
 			Type:    corev1.CRIContainerd,
-			Version: "1.6.4",
+			Version: "2.3.8",
 		}
 	}
 }
@@ -118,12 +118,11 @@ func initCluster() *corev1.Cluster {
 		},
 		Masters:           corev1.WorkerNodeList{},
 		Workers:           corev1.WorkerNodeList{},
-		KubernetesVersion: "v1.23.6",
+		KubernetesVersion: "v1.38.0",
 		CertSANs:          nil,
-		ImageRegistry:     corev1.DefaultImageRegistry,
 		ContainerRuntime: corev1.ContainerRuntime{
 			Type:    corev1.CRIContainerd,
-			Version: "1.6.4",
+			Version: "2.3.8",
 		},
 		Networking: corev1.Networking{
 			IPFamily:      corev1.IPFamilyIPv4,
@@ -137,9 +136,8 @@ func initCluster() *corev1.Cluster {
 		KubeProxy: corev1.KubeProxy{},
 		Etcd:      corev1.Etcd{},
 		CNI: corev1.CNI{
-			ImageRegistry: corev1.DefaultImageRegistry,
-			Type:          "calico",
-			Version:       "v3.22.4",
+			Type:    "calico",
+			Version: "v3.33.1",
 			Calico: &corev1.Calico{
 				IPv4AutoDetection: "first-found",
 				IPv6AutoDetection: "first-found",

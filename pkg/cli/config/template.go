@@ -21,18 +21,18 @@ package config
 const KcConsoleServiceTmpl = `[Unit]
 Description=kc-console
 Documentation=https://caddyserver.com/docs/
-After=network.target network-online.target kc-server.service
-Requires=network-online.target
+Wants=network-online.target
+After=network-online.target kc-server.service
 
 [Service]
 Type=simple
-#User=caddy
-#Group=caddy
+Restart=on-failure
+RestartSec=5s
+ExecStartPre=/usr/local/bin/caddy validate --config /etc/kc-console/Caddyfile
 ExecStart=/usr/local/bin/caddy run --config /etc/kc-console/Caddyfile
-ExecReload=/usr/local/bin/caddy reload --config /etc/kc-console/Caddyfile
-TimeoutStopSec=5s
+TimeoutStopSec=75s
 LimitNOFILE=1048576
-LimitNPROC=512
+NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -41,14 +41,12 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 WantedBy=multi-user.target`
 
 const KcCaddyTmpl = `{
-	# General Options
-	#debug
 	admin off
 	grace_period 1m
 }
 :{{.ConsolePort}} {
 	root * /etc/kc-console/dist
-	encode gzip
+	encode zstd gzip
 	log {
 		output stdout
 	}
@@ -65,77 +63,86 @@ const KcCaddyTmpl = `{
 			to {{.ServerUpstream}}
 			lb_policy round_robin
 			health_uri /healthz
-			#health_port
 			health_interval 10s
 			health_timeout 5s
 			health_status 2xx
-			#health_body
-			#health_headers
 {{- if .TLS }}
 			transport http {
-				tls_trusted_ca_certs {{.CACert}}
+				tls_trust_pool file {
+					pem_file {{.CACert}}
+				}
 				tls_server_name {{.TLSServerName}}
-				#tls_insecure_skip_verify
-            }
-		}
+			}
 {{- end}}
+		}
 		try_files {path} {path}/ /index.html
 		file_server
 	}
 }`
 
-const EtcdServiceTmpl = `# /usr/lib/systemd/system/kc-etcd.service
-[Unit]
-Description=kc-etcd
-Documentation=https://github.com/etcd-io/etcd
+const EtcdServiceTmpl = `[Unit]
+Description=KubeClipper etcd
+Documentation=https://etcd.io/docs/v3.6/
+Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=0
-ExecStart=/usr/local/bin/etcd --name {{.NodeName}} \
---advertise-client-urls=https://{{.AdvertiseAddress}} \
---auto-compaction-retention=1 \
---cert-file={{.ServerCertPath}} \
---client-cert-auth=true \
---data-dir={{.DataDIR}} \
---initial-advertise-peer-urls=https://{{.PeerAddress}} \
---initial-cluster={{.InitialCluster}} \
---initial-cluster-token={{.ClusterToken}} \
---initial-cluster-state=new \
---key-file={{.ServerCertKeyPath}} \
---listen-client-urls={{.ClientURLs}} \
---listen-metrics-urls={{.MetricsURLs}} \
---listen-peer-urls={{.PeerURLs}} \
---peer-cert-file={{.PeerCertPath}} \
---peer-client-cert-auth=true \
---peer-key-file={{.PeerCertKeyPath}} \
---peer-trusted-ca-file={{.CaPath}} \
---quota-backend-bytes=8589934592 \
---snapshot-count=5000 \
---trusted-ca-file={{.CaPath}}
-ExecReload=/bin/kill -HUP
-KillMode=control-group
+TimeoutStartSec=120s
+TimeoutStopSec=60s
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+ExecStart=/usr/local/bin/etcd --config-file=/etc/kubeclipper-server/etcd.yaml
 
 [Install]
 WantedBy=multi-user.target`
 
+const EtcdConfigTmpl = `name: {{printf "%q" .NodeName}}
+data-dir: {{printf "%q" .DataDIR}}
+initial-cluster: {{printf "%q" .InitialCluster}}
+initial-cluster-token: kc-etcd-cluster
+initial-cluster-state: new
+listen-client-urls: {{printf "%q" .ClientURLs}}
+advertise-client-urls: "https://{{.AdvertiseAddress}}"
+listen-peer-urls: {{printf "%q" .PeerURLs}}
+initial-advertise-peer-urls: "https://{{.PeerAddress}}"
+listen-metrics-urls: {{printf "%q" .MetricsURLs}}
+client-transport-security:
+  cert-file: {{printf "%q" .ServerCertPath}}
+  key-file: {{printf "%q" .ServerCertKeyPath}}
+  trusted-ca-file: {{printf "%q" .CaPath}}
+  client-cert-auth: true
+peer-transport-security:
+  cert-file: {{printf "%q" .PeerCertPath}}
+  key-file: {{printf "%q" .PeerCertKeyPath}}
+  trusted-ca-file: {{printf "%q" .CaPath}}
+  client-cert-auth: true
+auto-compaction-mode: periodic
+auto-compaction-retention: "1h"
+quota-backend-bytes: 8589934592
+logger: zap
+log-level: info
+log-outputs: ["stderr"]
+`
+
 const KcServerService = `# /usr/lib/systemd/system/kc-server.service
 [Unit]
 Description=kc-server
-After=kc-etcd.service
+Wants=network-online.target kc-etcd.service
+After=network-online.target kc-etcd.service
 
 [Service]
 Environment="HOME=/root"
 Type=simple
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=0
+LimitNOFILE=65536
+TimeoutStopSec=60s
 ExecStart=/usr/local/bin/kubeclipper-server serve
-ExecReload=/bin/kill -HUP
-KillMode=process
+KillMode=control-group
 
 [Install]
 WantedBy=multi-user.target`
@@ -143,15 +150,17 @@ WantedBy=multi-user.target`
 const KcAgentService = `# /usr/lib/systemd/system/kc-agent.service
 [Unit]
 Description=kubeclipper-agent
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Environment="HOME=/root"
 Type=simple
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=0
+LimitNOFILE=65536
+TimeoutStopSec=60s
 ExecStart=/usr/local/bin/kubeclipper-agent serve
-ExecReload=/bin/kill -HUP
 KillMode=control-group
 
 [Install]
@@ -160,16 +169,20 @@ WantedBy=multi-user.target`
 const KcRegistryService = `# /usr/lib/systemd/system/kc-registry.service
 [Unit]
 Description=kc-registry
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Environment="HOME=/root"
 Type=simple
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=0
+LimitNOFILE=65536
+TimeoutStopSec=60s
+NoNewPrivileges=true
+Environment=OTEL_TRACES_EXPORTER=none
 ExecStart=/usr/local/bin/registry serve /etc/kubeclipper-registry/kubeclipper-registry.yaml
-ExecReload=/bin/kill -HUP
-KillMode=process
+KillMode=control-group
 
 [Install]
 WantedBy=multi-user.target`
@@ -196,8 +209,8 @@ authentication:
   loginHistoryRetentionPeriod: {{.LoginHistoryRetentionPeriod}}
   maximumClockSkew: 10s
   multipleLogin: true
-  jwtSecret: {{.JwtSecret}}
-  initialPassword: {{.InitialPassword}}
+  jwtSecret: {{printf "%q" .JwtSecret}}
+  initialPassword: {{printf "%q" .InitialPassword}}
 audit:
   retentionPeriod: {{.RetentionPeriod}}
   maximumEntries: {{.MaximumEntries}}
@@ -208,7 +221,7 @@ staticServer:
   securePort: 0
   tlsCertFile: ""
   tlsPrivateKey: ""
-  path: {{.StaticServerPath}}
+  path: {{printf "%q" .StaticServerPath}}
 log:
   logFile: ""
   logFileMaxSizeMB: 100
@@ -236,14 +249,13 @@ etcd:
   enableGarbageCollection: true
   enableWatchCache: true
   defaultWatchCacheSize: 100
-  #watchCacheSizes
 `
 
-const KcAgentConfigTmpl = `agentID: {{.AgentID}}
-ipDetect: {{.IPDetect}}
-nodeIPDetect: {{.NodeIPDetect}}
+const KcAgentConfigTmpl = `agentID: {{printf "%q" .AgentID}}
+ipDetect: {{printf "%q" .IPDetect}}
+nodeIPDetect: {{printf "%q" .NodeIPDetect}}
 metadata:
-  region: {{.Region}}
+  region: {{printf "%q" .Region}}
 {{- if .FloatIP}}
   floatIP: {{.FloatIP}}
 {{- end}}
@@ -271,14 +283,14 @@ apiServer:
   serverName: server.kubeclipper.io
   logAddress: ":{{.AgentLogPort}}"
 oplog:
-  dir: {{.OpLogDir}}
+  dir: {{printf "%q" .OpLogDir}}
   oplog-threshold: {{.OpLogThreshold}}
 backupStore:
   type: fs
   provider:
     rootdir: /opt/kc/backups
 imageProxy:
-  kcImageRepoMirror: {{.KcImageRepoMirror}}
+  kcImageRepoMirror: {{printf "%q" .KcImageRepoMirror}}
 `
 
 const DockerDaemonTmpl = `
@@ -297,17 +309,17 @@ log:
   formatter: text
   fields:
     service: registry
-    environment: staging
 storage:
   filesystem:
-    rootdirectory: {{ .DataRoot }}
+    rootdirectory: {{printf "%q" .DataRoot}}
     maxthreads: 100
   delete:
     enabled: true
   cache:
     blobdescriptor: inmemory
 http:
-  addr: :{{ .RegistryPort }}
+  addr: ":{{ .RegistryPort }}"
+  secret: "{{.HTTPSecret}}"
   headers:
     X-Content-Type-Options: [nosniff]
 `

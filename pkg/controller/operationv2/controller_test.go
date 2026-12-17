@@ -77,6 +77,20 @@ func TestSameSecondOperationsUseEtcdRevisionOrder(t *testing.T) {
 	if result.RequeueAfter == 0 || len(store.locks) != 0 {
 		t.Fatal("later same-second operation bypassed its predecessor")
 	}
+	// Moving the holder to Running advances its revision past the waiter.
+	reconcileOK(t, r, first.Name)
+	reconcileOK(t, r, second.Name)
+	reconcileOK(t, r, first.Name)
+	task := store.onlyTask(t)
+	if task.Spec.OperationRef.UID != first.UID {
+		t.Fatal("same-second waiter displaced the lock holder")
+	}
+	store.setTaskTerminal(task.Name, operations.TaskSucceeded, nil)
+	reconcileOK(t, r, first.Name)
+	reconcileOK(t, r, second.Name)
+	if store.operation(second.Name).Status.Phase != operations.OperationRunning {
+		t.Fatal("waiter did not start after holder completed")
+	}
 }
 
 func TestReconcileStepBarrierAndOutput(t *testing.T) {

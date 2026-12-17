@@ -33,6 +33,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
 
 	"k8s.io/apimachinery/pkg/util/sets"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 
@@ -317,10 +318,10 @@ func (l *CreateClusterOptions) PreRun() error {
 	}
 	if l.K8sVersion == "" {
 		k8s := l.listK8s("")
-		if len(k8s) == 0 {
+		l.K8sVersion = latestKubernetesVersion(k8s)
+		if l.K8sVersion == "" {
 			return errors.New("no valid k8s-version")
 		}
-		l.K8sVersion = k8s[0]
 		logger.Infof("use default k8s version %s", l.K8sVersion)
 	}
 	return nil
@@ -685,6 +686,19 @@ func (l *CreateClusterOptions) listCNI(toComplete string) []string {
 		return nil
 	}
 	return l.componentVersions(l.CNI, toComplete)
+}
+
+// Component metadata may arrive in lexical order, including patch numbers.
+func latestKubernetesVersion(versions []string) string {
+	var latest *utilversion.Version
+	var result string
+	for _, raw := range versions {
+		v, err := utilversion.ParseSemantic(raw)
+		if err == nil && (latest == nil || latest.LessThan(v)) {
+			latest, result = v, raw
+		}
+	}
+	return result
 }
 
 func (l *CreateClusterOptions) listK8s(toComplete string) []string {

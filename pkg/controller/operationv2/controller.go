@@ -107,7 +107,16 @@ func (r *OperationReconciler) reconcileOperation(
 		return r.skipRetry(ctx, op)
 	}
 	if !isEarliestRunnable(op, targetOperations.Items) {
-		return reconcile.Result{RequeueAfter: defaultWaitRequeue}, nil
+		// A status write advances resourceVersion, so a same-second waiter
+		// can sort ahead of the holder. Queue order only governs admission.
+		lock, lockErr := r.Store.GetLock(ctx, LockName(op.Spec.TargetRef.Kind, op.Spec.TargetRef.UID), "")
+		if lockErr != nil && !apierrors.IsNotFound(lockErr) {
+			return reconcile.Result{}, lockErr
+		}
+		if lockErr != nil || lock == nil || !lockBelongsToOperation(lock, op) {
+			return reconcile.Result{RequeueAfter: defaultWaitRequeue}, nil
+		}
+		return r.reconcileLockedOperation(ctx, op, lock, tasks, retryRequested)
 	}
 
 	if operationCanceledBeforeStart(op, tasks) {

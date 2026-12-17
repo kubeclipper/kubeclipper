@@ -50,9 +50,7 @@ type Framework struct {
 	// should abort, the AfterSuite hook should run all Cleanup actions.
 	cleanupHandle CleanupActionHandle
 
-	// afterEaches is a map of name to function to be called after each test.  These are not
-	// cleared.  The call order is randomized so that no dependencies can grow between
-	// the various afterEaches
+	// Cleanup hooks are scoped to one spec and run in unspecified order.
 	afterEaches map[string]AfterEachActionFunc
 }
 
@@ -134,6 +132,10 @@ func (f *Framework) AfterEach() {
 		return
 	}
 	RemoveCleanupAction(f.cleanupHandle)
+	f.beforeEachStarted = false
+	// Cleanup hooks belong to this spec, even if a hook fails.
+	hooks := f.afterEaches
+	f.afterEaches = nil
 
 	// This should not happen. Given ClientSet is a public field a test must have updated it!
 	// Error out early before any API calls during cleanup.
@@ -142,7 +144,7 @@ func (f *Framework) AfterEach() {
 	}
 
 	// run all aftereach functions in random order to ensure no dependencies grow
-	for _, afterEachFn := range f.afterEaches {
+	for _, afterEachFn := range hooks {
 		afterEachFn(f, ginkgo.CurrentGinkgoTestDescription().Failed)
 	}
 

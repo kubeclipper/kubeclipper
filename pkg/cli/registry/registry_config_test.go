@@ -19,9 +19,14 @@
 package registry
 
 import (
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
@@ -518,5 +523,48 @@ func TestRoundTripEmptyConfig(t *testing.T) {
 	}
 	if len(loaded.Registries) != 0 {
 		t.Fatalf("expected empty registries, got %d", len(loaded.Registries))
+	}
+}
+
+func TestImportNeedsNoSSH(t *testing.T) {
+	o := NewRegistryOptions(options.IOStreams{})
+	o.Node = "127.0.0.1"
+	o.Pkg = "kc.tar.gz"
+	if err := o.ValidateArgsPush(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newCmdRegistryImport(o)
+	if cmd.Flags().Lookup("passwd") != nil || cmd.Flags().Lookup("pkg") == nil {
+		t.Fatal("unexpected registry import flags")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "kc", "resource", "kc-extension"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.loadImages(dir); err == nil || !strings.Contains(err.Error(), "no importable") {
+		t.Fatalf("expected empty import error, got %v", err)
+	}
+}
+
+func TestInstallRejectsBusyPortBeforeWritingFiles(t *testing.T) {
+	if _, err := exec.LookPath("ss"); err != nil {
+		if _, err = exec.LookPath("netstat"); err != nil {
+			t.Skip("requires ss or netstat")
+		}
+	}
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	o := NewRegistryOptions(options.IOStreams{})
+	o.Node = "127.0.0.1"
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatal("expected TCP listener")
+	}
+	o.RegistryPort = addr.Port
+	if err = o.Install(); err == nil || !strings.Contains(err.Error(), "is in use") {
+		t.Fatalf("expected port conflict: %v", err)
 	}
 }

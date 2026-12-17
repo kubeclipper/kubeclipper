@@ -107,3 +107,16 @@ func TestConfig_Merge(t *testing.T) {
 		t.Fatalf("merge fail,want %v got %v", cfgCert, cfgTarget)
 	}
 }
+
+func TestNodeBinaries(t *testing.T) {
+	if got := NodeBinaries(false); len(got) != 1 || got[0] != "kubeclipper-agent" {
+		t.Fatalf("agent cleanup would touch %v", got)
+	}
+	for _, name := range NodeBinaries(true) {
+		switch name {
+		case "kubeclipper-agent", "kubeclipper-server", "etcd", "etcdctl", "etcdutl", "caddy":
+		default:
+			t.Fatalf("unexpected server binary: %s", name)
+		}
+	}
+}

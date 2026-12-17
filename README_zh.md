@@ -89,9 +89,9 @@ KubeClipper 已通过 [CNCF Kubernetes 一致性认证](https://www.cncf.io/cert
 
 | Kubernetes | Calico | Containerd |
 |------------|--------|------------|
-| v1.37.0 (默认) | v3.31.5 | v2.2.4 |
-| v1.36.4 | v3.31.5 | v2.2.4 |
-| v1.35.8 | v3.31.5 | v2.2.4 |
+| v1.38.0 (默认) | v3.33.1 | v2.3.8 |
+| v1.37.4 | v3.33.1 | v2.3.8 |
+| v1.36.8 | v3.33.1 | v2.3.8 |
 
 ## Roadmap & Todo list
 
@@ -190,6 +190,7 @@ KC_VERSION=master kcctl deploy
 ```
 
 如果想安装多节点环境，可以使用 `kcctl deploy -h` 获取更多帮助信息。
+新部署的端口、配置路径和健康检查命令见 [KC v1.8 部署与排查](docs/kcctl-deploy-zh.md)。
 
 执行该命令后，`kcctl` 将检查您的安装环境，若满足条件将会进入安装流程。在打印出如下的 KubeClipper
 banner 后即表示安装完成。

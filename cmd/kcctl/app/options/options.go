@@ -22,10 +22,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"text/template"
 	"time"
 
 	"github.com/subosito/gotenv"
@@ -284,6 +286,7 @@ type DeployConfig struct {
 	OpLog                      *OpLog                         `json:"opLog" yaml:"opLog,omitempty"`
 	ImageProxy                 *ImageProxy                    `json:"imageProxy" yaml:"imageProxy,omitempty"`
 	AuthenticationOpts         *options.AuthenticationOptions `json:"authentication" yaml:"authentication,omitempty"`
+	EtcdHealthCheckTimeout     time.Duration                  `json:"etcdHealthCheckTimeout" yaml:"etcdHealthCheckTimeout,omitempty"`
 	KCServerHealthCheckTimeout time.Duration                  `json:"kcServerHealthCheckTimeout" yaml:"kcServerHealthCheckTimeout,omitempty"`
 }
 
@@ -353,6 +356,7 @@ func NewDeployOptions() *DeployConfig {
 		},
 		AuthenticationOpts:         options.NewAuthenticateOptions(),
 		Agents:                     make(Agents),
+		EtcdHealthCheckTimeout:     2 * time.Minute,
 		KCServerHealthCheckTimeout: time.Second * 30,
 	}
 }
@@ -471,6 +475,8 @@ func (c *DeployConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&c.OpLog.Dir, "oplog-dir", c.OpLog.Dir, "kc agent operation log dir")
 	flags.IntVar(&c.OpLog.Threshold, "oplog-threshold", c.OpLog.Threshold, "kc agent operation log single threshold")
 	flags.StringVar(&c.ImageProxy.KcImageRepoMirror, "kc-image-repo-mirror", c.ImageProxy.KcImageRepoMirror, "K8s image repository mirror")
+	flags.DurationVar(&c.EtcdHealthCheckTimeout, "etcd-health-check-timeout", c.EtcdHealthCheckTimeout,
+		"timeout for all KC etcd members to become ready")
 	flags.DurationVar(&c.KCServerHealthCheckTimeout, "kc-server-health-check-timeout", c.KCServerHealthCheckTimeout, "kc server health check timeout, default is 30s")
 
 	AddFlagsToSSH(c.SSHConfig, flags)
@@ -489,7 +495,13 @@ func (c *DeployConfig) GetKcServerConfigTemplateContent(ip string) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("template parse failed: %s", err.Error())
 	}
-	etcdEndpoints := []string{fmt.Sprintf("%s:%d", ip, c.EtcdConfig.ClientPort)}
+	// Prefer the local member but allow the server to survive a local etcd outage.
+	etcdEndpoints := []string{net.JoinHostPort(ip, strconv.Itoa(c.EtcdConfig.ClientPort))}
+	for _, host := range c.ServerIPs {
+		if host != ip {
+			etcdEndpoints = append(etcdEndpoints, net.JoinHostPort(host, strconv.Itoa(c.EtcdConfig.ClientPort)))
+		}
+	}
 	var data = make(map[string]interface{})
 	data["ServerAddress"] = ip
 	data["ServerPort"] = c.ServerPort
