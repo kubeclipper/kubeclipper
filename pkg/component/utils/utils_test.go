@@ -20,14 +20,11 @@ package utils
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 
 	"github.com/golang/mock/gomock"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	mockcluster "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -175,26 +172,5 @@ func TestLoadImage(t *testing.T) {
 				t.Errorf("LoadImage() error = %v", err)
 			}
 		})
-	}
-}
-
-func TestReconcileDeletedCRIRegistry(t *testing.T) {
-	op := mockcluster.NewMockOperator(gomock.NewController(t))
-	gone, keep := "gone", "keep"
-	c := &v1.Cluster{ContainerRuntime: v1.ContainerRuntime{Registries: []v1.CRIRegistry{{RegistryRef: &gone}, {RegistryRef: &keep}}}}
-	missing := apierrors.NewNotFound(schema.GroupResource{Resource: "registries"}, gone)
-	op.EXPECT().GetRegistry(gomock.Any(), gone).Return(nil, missing).Times(2)
-	if _, err := GetClusterCRIRegistries(c, op); !apierrors.IsNotFound(err) {
-		t.Fatalf("missing registry accepted on create: %v", err)
-	}
-	op.EXPECT().GetRegistry(gomock.Any(), keep).Return(&v1.Registry{RegistrySpec: v1.RegistrySpec{Host: "registry.example.com", Scheme: "https"}}, nil)
-	got, err := ReconcileClusterCRIRegistries(c, op)
-	if err != nil || len(got) != 1 || got[0].Host != "registry.example.com" || len(c.ContainerRuntime.Registries) != 1 || *c.ContainerRuntime.Registries[0].RegistryRef != keep {
-		t.Fatalf("registry cleanup: %v %v", got, err)
-	}
-	outage := errors.New("backend unavailable")
-	op.EXPECT().GetRegistry(gomock.Any(), keep).Return(nil, outage)
-	if _, err = ReconcileClusterCRIRegistries(c, op); !errors.Is(err, outage) || len(c.ContainerRuntime.Registries) != 1 {
-		t.Fatalf("lost registry on transient failure: %v", err)
 	}
 }

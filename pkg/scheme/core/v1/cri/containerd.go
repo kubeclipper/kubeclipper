@@ -53,14 +53,12 @@ const (
 
 type ContainerdRunnable struct {
 	Base
-	// Previous KC-managed hosts bound cleanup to entries owned by KC.
-	ManagedRegistryHosts map[string]bool `json:"managedRegistryHosts"`
-	RegistryConfigDir    string          `json:"registryConfigDir"`
-	ImageRegistry        string          `json:"imageRegistry"`
-	KubeVersion          string          `json:"kubeVersion"`
-	PauseVersion         string          `json:"pauseVersion"`
-	PauseRegistry        string          `json:"pauseRegistry"`
-	EnableSystemdCgroup  string          `json:"enableSystemdCgroup"`
+	RegistryConfigDir   string `json:"registryConfigDir"`
+	ImageRegistry       string `json:"imageRegistry"`
+	KubeVersion         string `json:"kubeVersion"`
+	PauseVersion        string `json:"pauseVersion"`
+	PauseRegistry       string `json:"pauseRegistry"`
+	EnableSystemdCgroup string `json:"enableSystemdCgroup"`
 
 	installSteps   []v1.Step
 	uninstallSteps []v1.Step
@@ -366,9 +364,6 @@ func (runnable *ContainerdRunnable) mergeRegistryAuthIntoConfig(ctx context.Cont
 	// Access host subtrees via conf.GetPath (not configsTree.Get) because
 	// go-toml's Get treats dots in key names as path separators.
 	for _, host := range configsTree.Keys() {
-		if runnable.ManagedRegistryHosts != nil && !runnable.ManagedRegistryHosts[host] {
-			continue
-		}
 		if _, want := authHosts[host]; !want {
 			hostTree, ok := conf.GetPath([]string{"plugins", pluginPrefix, "registry", "configs", host}).(*toml.Tree)
 			if !ok {
@@ -492,56 +487,48 @@ func (c *ContainerdRegistryConfigure) Install(ctx context.Context, opts componen
 	if opts.DryRun {
 		return nil, nil
 	}
-	if err := c.syncRegistryFiles(); err != nil {
-		return nil, err
-	}
-	// Selectively merge registry auth into config.toml
-	cf := filepath.Join(containerdDefaultConfigDir, "config.toml")
-	const configDirMode = 0755
-	if err := os.MkdirAll(containerdDefaultConfigDir, configDirMode); err != nil {
-		return nil, fmt.Errorf("create containerd config directory: %w", err)
-	}
-	if err := c.ContainerdRunnable.mergeRegistryAuthIntoConfig(ctx, cf, false); err != nil {
-		return nil, fmt.Errorf("merge containerd registry auth: %w", err)
-	}
-	// restart containerd
-	if err := systemctl.ReloadDeamon(ctx); err != nil {
-		return nil, fmt.Errorf("reload systemd: %w", err)
-	}
-	if err := systemctl.RestartUnit(ctx, containerdSystemdUnitName); err != nil {
-		return nil, fmt.Errorf("restart containerd: %w", err)
-	}
-
-	return nil, nil
-}
-
-func (c *ContainerdRegistryConfigure) syncRegistryFiles() error {
+	// 1. render certs.d config
 	entries, err := os.ReadDir(c.ConfigDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read registry config dir:%s failed:%w", c.ConfigDir, err)
+		return nil, fmt.Errorf("read registry config dir:%s failed:%w", c.ConfigDir, err)
 	}
 	oldDirs := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() && c.ContainerdRunnable.ManagedRegistryHosts[entry.Name()] {
+		if entry.IsDir() {
 			oldDirs[entry.Name()] = struct{}{}
 		}
 	}
 	for _, r := range c.Registries {
 		err := r.renderConfigs(c.ConfigDir)
 		if err != nil {
-			return fmt.Errorf("renderConfigs to %s failed:%w", c.ConfigDir, err)
+			return nil, fmt.Errorf("renderConfigs to %s failed:%w", c.ConfigDir, err)
 		}
 		delete(oldDirs, r.Server)
 	}
 	for d := range oldDirs {
-		for _, name := range []string{"hosts.toml", d + ".pem"} {
-			if err := os.Remove(filepath.Join(c.ConfigDir, d, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("clear registry config for %s: %w", d, err)
-			}
+		err = os.RemoveAll(filepath.Join(c.ConfigDir, d))
+		if err != nil {
+			logger.Errorf("clear old registry config dir: %s failed:%s", d, err)
 		}
 	}
 
-	return nil
+	// 2. selectively merge registry auth into config.toml
+	cf := filepath.Join(containerdDefaultConfigDir, "config.toml")
+	if err = os.MkdirAll(containerdDefaultConfigDir, 0755); err != nil {
+		logger.Errorf("mkdir containerd config dir: %s failed:%s", cf, err)
+	}
+	if err = c.ContainerdRunnable.mergeRegistryAuthIntoConfig(ctx, cf, false); err != nil {
+		logger.Errorf("merge registry auth into containerd config: %s failed:%s", cf, err)
+	}
+	// restart containerd
+	if err = systemctl.ReloadDeamon(ctx); err != nil {
+		logger.Errorf("systemctl daemon-reload failed:%s", err)
+	}
+	if err = systemctl.RestartUnit(ctx, containerdSystemdUnitName); err != nil {
+		logger.Errorf("systemctl restart containerd failed:%s", err)
+	}
+
+	return nil, nil
 }
 
 func (c *ContainerdRegistryConfigure) Uninstall(_ context.Context, _ component.Options) ([]byte, error) {

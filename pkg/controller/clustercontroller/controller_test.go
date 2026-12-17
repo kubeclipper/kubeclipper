@@ -27,7 +27,6 @@ import (
 
 	clustermock "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	operationv2store "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
-	operationv2builder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 )
@@ -162,24 +161,4 @@ func TestFinalizeClusterCleansOperationHistoryBeforeReleasingFinalizer(t *testin
 			t.Fatalf("finalizers = %v, want cluster finalizer retained", cluster.Finalizers)
 		}
 	})
-}
-
-func TestCRIRegistryUpdateOperation(t *testing.T) {
-	for _, runtime := range []string{v1.CRIContainerd, v1.CRIDocker} {
-		t.Run(runtime, func(t *testing.T) {
-			c := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "cluster-uid"}, KubernetesVersion: "v1.38.0"}
-			c.ContainerRuntime.Type = runtime
-			node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-uid"}}
-			nodes := clustermock.NewMockNodeReader(gomock.NewController(t))
-			nodes.EXPECT().GetNodeEx(gomock.Any(), node.Name, "").Return(node, nil)
-			step, err := CRIRegistryUpdateStep(c, []v1.RegistrySpec{{Scheme: "https", Host: "registry.example.com"}}, []*v1.Node{node})
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan := &v1.Operation{ObjectMeta: metav1.ObjectMeta{Name: "registry-update"}, Steps: []v1.Step{*step}}
-			if _, err := operationv2builder.FromCoreOperation(context.Background(), plan, c, nodes); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
 }

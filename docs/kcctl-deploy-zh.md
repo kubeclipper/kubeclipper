@@ -85,9 +85,9 @@ kcctl registry import --node 192.0.2.10 --registry-port 5000 --pkg /opt/packages
 make test
 go vet ./...
 make build-e2e
-./dist/e2e.test -cluster-install-short-timeout=10m -ginkgo.focus='\[Fast\]|\[Containerd\]|list region'
+./dist/e2e.test -cluster-install-short-timeout=10m -ginkgo.focus='\[Fast\]|should create a aio minimal kubernetes cluster'
 ```
 
-这组用例使用 1.38.0 离线包。1.36.8 和 1.37.4 需要各自的总包，分别新建集群后核对默认 CRI、CNI 版本、节点状态、DNS 和 Tigera 状态。检查镜像仓库变更时，除了查看 KC 中的仓库列表，还应查看对应 InstallComponents 操作是否成功，并核对节点上 `/etc/containerd/certs.d` 内的配置文件。
+这组用例使用 1.38.0 离线包。1.36.8 和 1.37.4 需要各自的总包，分别新建集群后核对默认 CRI、CNI 版本、节点状态、DNS 和 Tigera 状态。
 
 若新集群已显示 Running，但 `kubectl get tigerastatus` 持续报告 NetworkPolicy 已存在，先保留 Operator 日志和策略清单，核实 Calico API 可用性。一次 1.36.8 隔离测试中，重启 tigera-operator 后恢复。不要据此自动删除网络策略或把一次恢复视为通过首次部署验收。

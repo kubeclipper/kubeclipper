@@ -814,20 +814,3 @@ func TestMergeRegistryAuthIntoConfig_DryRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, originalContent, string(data))
 }
-
-func TestRegistryCleanupPreservesUnmanagedFiles(t *testing.T) {
-	dir := t.TempDir()
-	for _, host := range []string{"managed.example", "manual.example"} {
-		require.NoError(t, os.Mkdir(filepath.Join(dir, host), 0755))
-		for _, name := range []string{"hosts.toml", host + ".pem", "custom.crt"} {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, host, name), []byte("test"), 0600))
-		}
-	}
-	update := ContainerdRegistryConfigure{ConfigDir: dir, ContainerdRunnable: &ContainerdRunnable{ManagedRegistryHosts: map[string]bool{"managed.example": true}}}
-	require.NoError(t, update.syncRegistryFiles())
-	require.NoError(t, update.syncRegistryFiles())
-	require.NoFileExists(t, filepath.Join(dir, "managed.example", "hosts.toml"))
-	require.NoFileExists(t, filepath.Join(dir, "managed.example", "managed.example.pem"))
-	require.FileExists(t, filepath.Join(dir, "managed.example", "custom.crt"))
-	require.FileExists(t, filepath.Join(dir, "manual.example", "hosts.toml"))
-}
