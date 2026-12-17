@@ -134,6 +134,9 @@ type ClusterStatus struct {
 	Certifications []Certification `json:"certifications,omitempty"`
 	// Registries all CRI registry
 	Registries []RegistrySpec `json:"registries,omitempty"`
+	// Track an in-flight registry sync separately from the last applied configuration.
+	RegistryOperation  string `json:"registryOperation,omitempty"`
+	RegistryTargetHash string `json:"registryTargetHash,omitempty"`
 	// ControlPlane Health
 	ControlPlaneHealth []ControlPlaneHealth `json:"controlPlaneHealth,omitempty"`
 }

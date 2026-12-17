@@ -28,6 +28,7 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -150,6 +151,17 @@ func GetClusterCRIRegistriesWithContext(ctx context.Context, c *v1.Cluster, op c
 
 // GetClusterCRIRegistriesForMode returns the CRI registry configuration for an image source mode.
 func GetClusterCRIRegistriesForMode(ctx context.Context, c *v1.Cluster, offline bool, op cluster.Operator) ([]v1.RegistrySpec, error) {
+	return resolveCRIRegistries(ctx, c, offline, op, false)
+}
+
+// ReconcileClusterCRIRegistries prunes deleted optional references on a writable
+// cluster copy. Creation and explicit updates still require every registry.
+func ReconcileClusterCRIRegistries(ctx context.Context, c *v1.Cluster, op cluster.Operator) ([]v1.RegistrySpec, error) {
+	return resolveCRIRegistries(ctx, c, c.Offline(), op, true)
+}
+
+func resolveCRIRegistries(ctx context.Context, c *v1.Cluster, offline bool,
+	op cluster.Operator, allowDeleted bool) ([]v1.RegistrySpec, error) {
 	imageRegistry, err := ResolveImageRegistryForMode(ctx, offline, c.ImageRegistry, op)
 	if err != nil {
 		return nil, err
@@ -159,14 +171,21 @@ func GetClusterCRIRegistriesForMode(ctx context.Context, c *v1.Cluster, offline 
 	if imageRegistry.Host != "" {
 		registries = append(registries, imageRegistry)
 	}
+	var retained []v1.CRIRegistry
 	explicitHosts := make(map[string]v1.RegistrySpec)
 	for _, ref := range c.ContainerRuntime.Registries {
 		if ref.RegistryRef == nil || strings.TrimSpace(*ref.RegistryRef) == "" {
 			return nil, fmt.Errorf("container runtime registryRef must not be empty")
 		}
 		registry, err := op.GetRegistry(ctx, *ref.RegistryRef)
+		if allowDeleted && apierrors.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("get cri registry %s: %w", *ref.RegistryRef, err)
+		}
+		if allowDeleted {
+			retained = append(retained, ref)
 		}
 		spec, err := normalizeRegistrySpec(registry.RegistrySpec)
 		if err != nil {
@@ -180,18 +199,27 @@ func GetClusterCRIRegistriesForMode(ctx context.Context, c *v1.Cluster, offline 
 		}
 		explicitHosts[spec.Host] = spec
 	}
-	explicitHostOrder := make([]string, 0, len(explicitHosts))
-	for explicitHost := range explicitHosts {
-		explicitHostOrder = append(explicitHostOrder, explicitHost)
+	registries = mergeCRIRegistries(registries, explicitHosts)
+	if allowDeleted && len(retained) != len(c.ContainerRuntime.Registries) {
+		c.ContainerRuntime.Registries = retained
 	}
-	sort.Strings(explicitHostOrder)
-	for _, host := range explicitHostOrder {
-		registries = replaceRegistryByHost(registries, explicitHosts[host])
+	return registries, nil
+}
+
+func mergeCRIRegistries(registries []v1.RegistrySpec, explicitHosts map[string]v1.RegistrySpec) []v1.RegistrySpec {
+	for _, reg := range registries {
+		if _, overridden := explicitHosts[reg.Host]; !overridden {
+			explicitHosts[reg.Host] = reg
+		}
+	}
+	registries = registries[:0]
+	for _, reg := range explicitHosts {
+		registries = append(registries, reg)
 	}
 	sort.Slice(registries, func(i, j int) bool {
 		return registries[i].Host < registries[j].Host
 	})
-	return registries, nil
+	return registries
 }
 
 // ResolveClusterImageRegistry resolves only an explicitly selected registry.
@@ -241,12 +269,15 @@ func normalizeRegistrySpec(item v1.RegistrySpec) (v1.RegistrySpec, error) {
 	return item, nil
 }
 
-func replaceRegistryByHost(registries []v1.RegistrySpec, item v1.RegistrySpec) []v1.RegistrySpec {
-	result := registries[:0]
-	for i := range registries {
-		if registries[i].Host != item.Host {
-			result = append(result, registries[i])
+// RegistriesEqual compares sorted registries by value, treating nil and empty lists alike.
+func RegistriesEqual(a, b []v1.RegistrySpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !reflect.DeepEqual(a[i], b[i]) {
+			return false
 		}
 	}
-	return append(result, item)
+	return true
 }

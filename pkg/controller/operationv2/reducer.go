@@ -349,7 +349,8 @@ func isEarliestRunnable(op *operations.Operation, operationsList []operations.Op
 	return true
 }
 
-func isLatestOperation(op *operations.Operation, operationsList []operations.Operation) bool {
+// IsLatestOperation reports whether the target has no newer operation.
+func IsLatestOperation(op *operations.Operation, operationsList []operations.Operation) bool {
 	for index := range operationsList {
 		candidate := &operationsList[index]
 		if candidate.UID != op.UID && operationBefore(op, candidate) {

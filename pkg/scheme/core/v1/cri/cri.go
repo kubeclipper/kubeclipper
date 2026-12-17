@@ -38,6 +38,11 @@ func init() {
 		panic(err)
 	}
 
+	// Legacy agents must reject managed updates instead of deleting all other hosts.
+	if err := component.RegisterAgentStep(ManagedRegistryConfigureIdentity, &ContainerdRegistryConfigure{}); err != nil {
+		panic(err)
+	}
+
 	if err := component.RegisterAgentStep(
 		ContainerdRegistryConfigureIdentity,
 		&ContainerdRegistryConfigure{}); err != nil {
@@ -74,6 +79,8 @@ const (
 var (
 	DockerInsecureRegistryConfigureIdentity = fmt.Sprintf(
 		component.RegisterStepKeyFormat, criDocker, criVersion, component.TypeRegistryConfigure)
+	ManagedRegistryConfigureIdentity = fmt.Sprintf(
+		component.RegisterStepKeyFormat, criContainerd, "v2", component.TypeRegistryConfigure)
 	ContainerdRegistryConfigureIdentity = fmt.Sprintf(
 		component.RegisterStepKeyFormat, criContainerd, criVersion, component.TypeRegistryConfigure)
 )
