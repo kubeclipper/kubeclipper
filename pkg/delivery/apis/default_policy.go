@@ -36,7 +36,7 @@ func defaultKubernetesSupportPolicy(name, kubernetesVersion, containerdVersion, 
 			defaultSupportComponentSlot("cri", "cri", "containerd", containerdVersion),
 			defaultSupportComponentSlot("cni", "cni", "calico", calicoVersion),
 			defaultSupportComponentSlot("k8s-extension", "k8s-extension", "k8s-extension", "v2"),
-			defaultSupportComponentSlot("bootstrap-kubeclipper", "bootstrap", "kubeclipper", "v2.0.12"),
+			defaultSupportComponentSlot("bootstrap-kubeclipper", "bootstrap", "kubeclipper", "v2.0.0"),
 			defaultSupportComponentSlot("bootstrap-etcd", "bootstrap", "etcd", "3.6.18"),
 		},
 	}

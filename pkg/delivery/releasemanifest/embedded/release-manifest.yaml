@@ -2,7 +2,7 @@ apiVersion: delivery.kubeclipper.io/v1alpha1
 kind: ReleaseManifest
 metadata:
   name: kubeclipper-resources
-  version: v2.0.12
+  version: v2.0.0
   lockRequired: true
 registries:
   package: ghcr.io/kubeclipper/kubeclipper
@@ -32,9 +32,9 @@ artifacts:
   component:
     kind: bootstrap
     name: kubeclipper
-    version: v2.0.12
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-kubeclipper:v2.0.12
-  target: package-v2-bootstrap-kubeclipper:v2.0.12
+    version: v2.0.0
+  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-kubeclipper:v2.0.0
+  target: package-v2-bootstrap-kubeclipper:v2.0.0
   platforms:
   - linux/amd64
   - linux/arm64

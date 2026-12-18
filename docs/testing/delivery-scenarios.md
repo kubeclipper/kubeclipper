@@ -25,7 +25,7 @@
 
 ```bash
 set -euo pipefail
-export KC_VERSION=v2.0.12
+export KC_VERSION=v2.0.0
 export KC_TEST_SERVER=172.16.131.146
 export KC_TEST_WORKER=172.16.131.230
 export KC_TEST_SSH_KEY=/root/test-private/id_ed25519
@@ -210,7 +210,7 @@ ls -lh offline
 ```text
 offline/
   registry-3.1.1.tar.gz
-  kubeclipper-offline-v2.0.12.tar.gz
+  kubeclipper-offline-v2.0.0.tar.gz
 ```
 
 2. 核对导出日志覆盖所有发行清单中的仓库/tag，并保留源索引的所有架构。

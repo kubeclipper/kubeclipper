@@ -73,9 +73,10 @@ func TestVerifyPolicyCoverageAcceptsReleaseManifest(t *testing.T) {
 
 func TestVerifyPolicyCoverageRejectsMismatchedReleaseAndBootstrapVersions(t *testing.T) {
 	manifest := supportedManifest()
-	manifest.Bootstrap.KubeClipperVersion = "v2.0.0"
+	mismatchedVersion := manifest.Release + "-test"
+	manifest.Bootstrap.KubeClipperVersion = mismatchedVersion
 	err := verifyPolicyCoverage(&manifest, deliveryapis.DefaultSupportPolicy())
-	if err == nil || !strings.Contains(err.Error(), "release version "+manifest.Release+" does not match bootstrap/kubeclipper version v2.0.0") {
+	if err == nil || !strings.Contains(err.Error(), "release version "+manifest.Release+" does not match bootstrap/kubeclipper version "+mismatchedVersion) {
 		t.Fatalf("verifyPolicyCoverage() error = %v", err)
 	}
 }

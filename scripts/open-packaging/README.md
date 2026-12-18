@@ -562,7 +562,7 @@ Export and import can be chained when the target Registry is already available.
 
 ```bash
 kcctl registry export --output ./offline --release-lock release-lock.yaml && \
-  kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.12.tar.gz \
+  kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.0.tar.gz \
     --release-lock release-lock.yaml --target registry.example.com/kubeclipper
 ```
 
@@ -580,7 +580,7 @@ kcctl registry deploy --node 10.0.0.10 --pk-file ~/.ssh/id_ed25519 \
   --bundle ./offline/registry-3.1.1.tar.gz --release-lock release-lock.yaml
 
 # Seed the Registry from the complete release archive.
-BUNDLE=./offline/kubeclipper-offline-v2.0.12.tar.gz
+BUNDLE=./offline/kubeclipper-offline-v2.0.0.tar.gz
 kcctl registry import --bundle "$BUNDLE" --release-lock release-lock.yaml \
   --target 10.0.0.10:5000/kubeclipper-release --target-scheme http
 kcctl registry verify --bundle "$BUNDLE" --release-lock release-lock.yaml --deep \
