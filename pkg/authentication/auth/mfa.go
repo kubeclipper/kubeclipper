@@ -149,6 +149,9 @@ func (m *mfaAuthenticator) Authenticate(provider string, token string, values ur
 		}
 		return nil, err
 	}
+	if err := m.cache.Remove(tokenKey); err != nil {
+		return nil, fmt.Errorf("consume MFA challenge: %w", err)
+	}
 	return info, nil
 }
 
