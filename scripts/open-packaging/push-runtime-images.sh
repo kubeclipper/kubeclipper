@@ -34,6 +34,7 @@ Notes:
   Standard OCI images are copied as-is. When an upstream image is a
   multi-architecture index, the target retains that index instead of replacing
   an already-published architecture with the next selected architecture.
+  For KC kubectl, publish only the two runtime platforms before locking.
 EOF
 }
 
@@ -136,22 +137,12 @@ trap 'rm -f "$seen_targets" "$digest_error"' EXIT
     fi
     printf '%s\n' "$target" >> "$seen_targets"
 
-    case "$copy_tool" in
-    crane)
-      cmd=(crane copy "$source" "$target")
-      ;;
-    skopeo)
-      cmd=(skopeo copy --multi-arch all "docker://$source" "docker://$target")
-      ;;
-    *)
-      die "unsupported tool: $copy_tool"
-      ;;
-    esac
-    if [[ "$dry_run" == true ]]; then
-      printf 'dry-run:'
-      printf ' %q' "${cmd[@]}"
-      printf '\n'
-    else
+    filter_kubectl=false
+    copy_source="$source"
+    if [[ "$_resource" == kc-runtime && "${source#docker.io/}" == kubeclipper/kubectl:* ]]; then
+      filter_kubectl=true
+    fi
+    if [[ "$dry_run" == false ]]; then
       source_digest="$(image_digest "$source")" || die "cannot resolve source image digest: $source"
       if ! target_digest="$(image_digest "$target" 2>"$digest_error")"; then
         if grep -Eqi 'MANIFEST[_ ]UNKNOWN|NAME[_ ]UNKNOWN|404[[:space:]]+Not Found|status( code)?:?[[:space:]]*404|unexpected status.*404' "$digest_error"; then
@@ -160,11 +151,35 @@ trap 'rm -f "$seen_targets" "$digest_error"' EXIT
           die "cannot inspect target image $target: $(tr '\n' ' ' < "$digest_error")"
         fi
       fi
-      if [[ -n "$target_digest" && "$source_digest" == "$target_digest" ]]; then
+      if [[ "$filter_kubectl" == true ]]; then
+        copy_source="${source%:*}@$source_digest"
+      elif [[ -n "$target_digest" && "$source_digest" == "$target_digest" ]]; then
         echo "==> target image already matches source, skip: $target"
         published=$((published + 1))
         continue
       fi
+    fi
+
+    if [[ "$filter_kubectl" == true ]]; then
+      cmd=(python3 "$(dirname "${BASH_SOURCE[0]}")/runtime_index.py" "$copy_tool" "$copy_source" "$target")
+    else
+      case "$copy_tool" in
+      crane)
+        cmd=(crane copy "$source" "$target")
+        ;;
+      skopeo)
+        cmd=(skopeo copy --all "docker://$source" "docker://$target")
+        ;;
+      *)
+        die "unsupported tool: $copy_tool"
+        ;;
+      esac
+    fi
+    if [[ "$dry_run" == true ]]; then
+      printf 'dry-run:'
+      printf ' %q' "${cmd[@]}"
+      printf '\n'
+    else
       echo "==> ${cmd[*]}"
       ok=false
       for ((attempt = 1; attempt <= copy_retries; attempt++)); do
@@ -178,8 +193,10 @@ trap 'rm -f "$seen_targets" "$digest_error"' EXIT
         fi
       done
       [[ "$ok" == true ]] || die "copy image failed after $copy_retries attempts: $source"
-      actual="$(image_digest "$target")" || die "cannot verify target image: $target"
-      [[ "$actual" == "$source_digest" ]] || die "target digest mismatch after copy: $target expected=$source_digest actual=$actual"
+      if [[ "$filter_kubectl" == false ]]; then
+        actual="$(image_digest "$target")" || die "cannot verify target image: $target"
+        [[ "$actual" == "$source_digest" ]] || die "target digest mismatch after copy: $target expected=$source_digest actual=$actual"
+      fi
     fi
     published=$((published + 1))
   done

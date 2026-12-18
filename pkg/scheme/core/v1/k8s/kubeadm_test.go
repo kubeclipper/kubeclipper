@@ -211,16 +211,19 @@ func TestRemoveDummyInterfaceIsSafeWhenInterfaceIsAbsent(t *testing.T) {
 }
 
 func Test_kubectlTerminal_renderTo(t *testing.T) {
-	c := &KubectlTerminal{
-		// ImageRegistryAddr: "192.168.234.130:5000",
-		ImageRegistryAddr: "",
+	for registry, image := range map[string]string{
+		"":                    "docker.io/kubeclipper/kubectl:v1.37.4",
+		"registry.example/kc": "registry.example/kc/kubectl:v1.37.4",
+	} {
+		c := &KubectlTerminal{ImageRegistryAddr: registry}
+		w := &bytes.Buffer{}
+		if err := c.renderTo(w); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(w.String(), "image: "+image+"\n") {
+			t.Errorf("expected terminal image %q in %s", image, w.String())
+		}
 	}
-	w := &bytes.Buffer{}
-	err := c.renderTo(w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Log(w.String())
 }
 
 func TestKubeadmConfig_renderTo(t *testing.T) {

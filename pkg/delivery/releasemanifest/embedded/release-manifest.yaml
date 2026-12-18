@@ -693,21 +693,21 @@ artifacts:
     kind: kc-runtime
     name: kc-runtime
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/kubectl:latest
-  target: kubectl:latest
+  source: ghcr.io/kubeclipper/kubeclipper/kubectl:v1.37.4
+  target: kubectl:v1.37.4
   platforms:
   - linux/amd64
-  upstream: kubeclipper/kubectl:latest
+  upstream: kubeclipper/kubectl:v1.37.4
 - type: runtime-image
   component:
     kind: kc-runtime
     name: kc-runtime
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/kubectl:latest
-  target: kubectl:latest
+  source: ghcr.io/kubeclipper/kubeclipper/kubectl:v1.37.4
+  target: kubectl:v1.37.4
   platforms:
   - linux/arm64
-  upstream: kubeclipper/kubectl:latest
+  upstream: kubeclipper/kubectl:v1.37.4
 - type: runtime-image
   component:
     kind: kc-runtime

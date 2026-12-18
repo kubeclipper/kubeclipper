@@ -304,7 +304,7 @@ spec:
                 - ""
       serviceAccountName: kc-kubectl
       containers:
-        - image: {{runtimeImage "docker.io/kubeclipper/kubectl" .ImageRegistryAddr}}
+        - image: {{runtimeImage "docker.io/kubeclipper/kubectl" .ImageRegistryAddr}}:v1.37.4
           imagePullPolicy: IfNotPresent
           name: kc-kubectl
           resources:

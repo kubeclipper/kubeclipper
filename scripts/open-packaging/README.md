@@ -440,9 +440,12 @@ The publisher deliberately separates the old static-server payloads:
   to support ordinary OCI image config and layer media types.
 - The old `kc-extension` and `kubectl-terminal` resource packages are replaced
   by the `kc-runtime` image list. It keeps `fanux/lvscare:v1.1.1` and
-  `kubeclipper/kubectl:latest` separate from native Kubernetes images while
+  `kubeclipper/kubectl:v1.37.4` separate from native Kubernetes images while
   still mirroring them as normal runtime images. No `kc-runtime` package image
-  is published.
+  is published. Before generating the release lock, the publisher drops
+  BuildKit attestation manifests from the kubectl index. It verifies that
+  the linux/amd64 and linux/arm64 descriptors still match the source.
+  The release lock records the resulting index digest for all mirrors.
 - NFS manifests remain embedded in KubeClipper. Its Actions mirror
   only the standard runtime images referenced by those manifests, so the
   offline Registry bundle supports installing NFS without restoring static-server image archives.

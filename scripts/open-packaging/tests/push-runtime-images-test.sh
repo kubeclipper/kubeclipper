@@ -70,3 +70,36 @@ grep -Fq 'cannot inspect target image' "$workdir/errors"
 [[ ! -s "$COPY_LOG" ]]
 
 echo "runtime image tag update and verification tests passed"
+
+# BuildKit's attestation descriptors must not be copied into the ACR-bound index.
+printf 'kc-runtime\tv2.0.0\tamd64\tkubeclipper/kubectl:v1.37.4\tunused\n' > "$workdir/row"
+sed -i '2,$d' "$workdir/images.lock"
+cat "$workdir/row" >> "$workdir/images.lock"
+cat > "$workdir/crane" <<'EOF2'
+#!/usr/bin/env bash
+set -eu
+case "$1" in
+  digest)
+    if [[ "$2" == kubeclipper/* ]]; then echo "$SOURCE_DIGEST"
+    elif [[ -s "$COPY_LOG" ]]; then echo "$SOURCE_DIGEST"
+    else echo MANIFEST_UNKNOWN >&2; exit 1; fi ;;
+  manifest)
+    arm=arm
+    extra=""
+    if [[ "$2" == kubeclipper/* || "${KEEP_PROOF:-}" == true ]]; then
+      extra=',{"platform":{"os":"unknown","architecture":"unknown"},"annotations":{"vnd.docker.reference.type":"attestation-manifest"}}'
+    elif [[ "${BAD_ARM:-}" == true ]]; then arm=changed; fi
+    printf '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"},"digest":"amd"},{"platform":{"os":"linux","architecture":"arm64"},"digest":"%s"}%s]}\n' "$arm" "$extra" ;;
+  index|copy) echo "$*" > "$COPY_LOG" ;;
+  *) exit 2 ;;
+esac
+EOF2
+export KC_IMAGE_COPY_RETRIES=1
+publish
+grep -Fq 'index filter kubeclipper/kubectl@sha256:' "$COPY_LOG"
+grep -Fq -- '--platform linux/amd64 --platform linux/arm64' "$COPY_LOG"
+if BAD_ARM=true publish || KEEP_PROOF=true publish; then
+  echo "expected changed platform digests or retained attestations to fail" >&2
+  exit 1
+fi
+echo "kubectl runtime index test passed"
