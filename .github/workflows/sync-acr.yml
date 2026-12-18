@@ -1,0 +1,207 @@
+name: sync-acr
+
+on:
+  workflow_dispatch:
+    inputs:
+      qualification_run_id:
+        description: Successful publish-oci-qualification run ID in this fork
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      stable:
+        type: boolean
+        default: false
+    secrets:
+      ACR_USERNAME:
+        required: true
+      ACR_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+  actions: read
+
+concurrency:
+  group: acr-${{ vars.ACR_REGISTRY }}-${{ vars.ACR_NAMESPACE }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    env:
+      ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
+      ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+    steps:
+      - name: Validate ACR destination
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          STABLE: ${{ inputs.stable || false }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" == kubeclipper/kubeclipper || "$STABLE" == true ]]; then
+            [[ "$GITHUB_REPOSITORY" == kubeclipper/kubeclipper && "$STABLE" == true &&
+               "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "Use the gated release workflow to publish to production ACR" >&2
+              exit 1
+            }
+          fi
+          : "${ACR_USERNAME:?ACR_USERNAME is required}" "${ACR_PASSWORD:?ACR_PASSWORD is required}"
+          [[ "$ACR_REGISTRY" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || {
+            echo "ACR_REGISTRY must be a hostname without scheme or path" >&2
+            exit 1
+          }
+          [[ "$ACR_NAMESPACE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || {
+            echo "ACR_NAMESPACE must be a single repository namespace" >&2
+            exit 1
+          }
+          echo "CN_PACKAGE_REGISTRY=$ACR_REGISTRY/$ACR_NAMESPACE" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: imjasonh/setup-crane@v0.4
+      - name: Install manifest dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+
+      - name: Download approved release CLI
+        if: inputs.stable
+        uses: actions/download-artifact@v7
+        with:
+          name: kcctl-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/cn-cli
+      - name: Download approved release inventory
+        if: inputs.stable
+        uses: actions/download-artifact@v7
+        with:
+          name: release-manifest-${{ github.run_id }}
+          path: ${{ runner.temp }}/cn-manifest
+      - name: Download current qualification inventory
+        if: ${{ !inputs.stable && github.event_name == 'push' }}
+        uses: actions/download-artifact@v7
+        with:
+          name: oci-release-manifest-${{ github.run_id }}
+          path: ${{ runner.temp }}/cn-manifest
+      - name: Download successful qualification inventory
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.qualification_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid qualification run ID" >&2; exit 1; }
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '
+            select(.path == ".github/workflows/publish-oci-qualification.yml" and
+                   .event == "push" and .conclusion == "success" and
+                   (.head_branch | startswith("oci-qualification-"))) | .head_sha')"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a successful qualification tag run" >&2; exit 1; }
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "oci-release-manifest-$RUN_ID" --dir "$RUNNER_TEMP/cn-manifest"
+          echo "QUALIFICATION_SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: Prepare locked sync
+        env:
+          STABLE: ${{ inputs.stable || false }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cn-manifest"
+          if [[ "$STABLE" == true ]]; then
+            (cd "$RUNNER_TEMP/cn-cli" && sha256sum --check kcctl-checksums.txt)
+            chmod +x "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
+          else
+            mv "$dir/qualification-lock.yaml" "$dir/release-lock.yaml"
+            go build -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
+          fi
+          go run ./tools/release-lock --manifest "$dir/release-manifest.yaml" --verify-lock "$dir/release-lock.yaml"
+          echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeclipper/qualification-${QUALIFICATION_SHA:-$GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - name: Probe ACR with the locked core package before syncing release tags
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$CN_PACKAGE_REGISTRY/qualification-kubeclipper"
+          ref="$repo:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          root="$(python3 - "$RUNNER_TEMP/cn-manifest/release-lock.yaml" <<'PY'
+          import sys, yaml
+          with open(sys.argv[1]) as stream:
+              lock = yaml.safe_load(stream)
+          target = "package-v2-bootstrap-kubeclipper:" + lock["release"]
+          entry, = [a for a in lock["artifacts"] if a["target"] == target and a["type"] == "package-image"]
+          if sorted(p["platform"] for p in entry["platforms"]) != ["linux/amd64", "linux/arm64"]:
+              raise SystemExit("core package requires both locked platforms")
+          print(entry["rootDigest"])
+          PY
+          )"
+          source="$GHCR_PREFIX/package-v2-bootstrap-kubeclipper"
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/probe.XXXXXXXX")"
+          export DOCKER_CONFIG
+          (
+            export DOCKER_CONFIG="$DOCKER_CONFIG/writer"
+            mkdir -m 700 "$DOCKER_CONFIG"
+            trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
+            printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            printf '%s' "$ACR_PASSWORD" | crane auth login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+            crane copy "$source@$root" "$ref"
+          )
+          [[ "$(crane digest "$ref")" == "$root" ]]
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$ref"
+            id="$(docker create --platform "linux/$arch" "$ref" /bin/true)"
+            docker cp "$id:/opt/kubeclipper/resource/kubeclipper-agent" "$RUNNER_TEMP/agent-$arch"
+            docker rm "$id"
+            digest="$(crane config --platform "linux/$arch" "$repo@$root" | jq -er \
+              '.config.Labels["io.kubeclipper.package.manifest"] | fromjson | .contents[] | select(.name == "kubeclipper-agent") | .digest')"
+            printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/agent-$arch" | sha256sum --check
+          done
+
+      - name: Sync locked inventory to ACR
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          credentials="$(mktemp -d "$RUNNER_TEMP/acr-credentials.XXXXXXXX")"
+          trap 'rm -f "$credentials/password"; rmdir "$credentials"' EXIT
+          printf '%s' "$ACR_PASSWORD" > "$credentials/password"
+          "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" registry sync \
+            --package-registry "$GHCR_PREFIX" \
+            --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
+            --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml" \
+            --source-username "$GITHUB_ACTOR" --source-password "$GITHUB_TOKEN" \
+            --target "$CN_PACKAGE_REGISTRY" --arch all \
+            --target-username "$ACR_USERNAME" --target-password-file "$credentials/password"
+
+      - name: Verify anonymous ACR reads
+        run: |
+          set -euo pipefail
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/anonymous.XXXXXXXX")"
+          export DOCKER_CONFIG
+          scripts/open-packaging/verify-release-manifest.sh \
+            --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
+            --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml" \
+            --registry "$CN_PACKAGE_REGISTRY"
+
+      - name: Verify offline recovery from ACR and its local mirror
+        run: |
+          set -euo pipefail
+          cli="$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
+          args=(--manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml"
+                --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml"
+                --package-registry "$CN_PACKAGE_REGISTRY")
+          "$cli" registry export "${args[@]}" --output "$RUNNER_TEMP/direct"
+          docker run -d --name kc-acr-mirror -p 127.0.0.1:5000:5000 registry:2
+          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:5000/v2/
+          "$cli" registry sync "${args[@]}" --target 127.0.0.1:5000/kc --target-scheme http --arch all
+          bash test/e2e/oci/registry-roundtrip.sh "$cli" \
+            "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
+            "$RUNNER_TEMP/cn-manifest/release-lock.yaml" kc-acr-mirror 127.0.0.1:5000/kc "$RUNNER_TEMP/direct"

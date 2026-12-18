@@ -36,3 +36,5 @@ openspec/
 
 # Claude Code
 .claude/
+.gocache/
+.gomodcache/
