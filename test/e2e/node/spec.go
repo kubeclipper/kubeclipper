@@ -89,6 +89,12 @@ var _ = SIGDescribe("[Serial]", func() {
 		ginkgo.By("Get msg")
 		pubkey, _ := base64.StdEncoding.DecodeString(pub.PublicKey)
 		user, password := os.Getenv("KC_E2E_SSH_USER"), os.Getenv("KC_E2E_SSH_PASSWORD")
+		if user == "" {
+			user = os.Getenv("KUBECLIPPER_E2E_SSH_USERNAME")
+		}
+		if password == "" {
+			password = os.Getenv("KUBECLIPPER_E2E_SSH_PASSWORD")
+		}
 		if user == "" || password == "" {
 			framework.Failf("Terminal test requires KC_E2E_SSH_USER and KC_E2E_SSH_PASSWORD")
 		}

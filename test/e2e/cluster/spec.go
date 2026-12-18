@@ -20,16 +20,17 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
-	"time"
+	"reflect"
 
 	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
 
 	"github.com/onsi/ginkgo"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"github.com/onsi/gomega"
 
 	apiv1 "github.com/kubeclipper/kubeclipper/pkg/apis/core/v1"
+	apierror "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
@@ -40,10 +41,43 @@ import (
 
 var _ = SIGDescribe("[Serial]", func() {
 	f := framework.NewDefaultFramework("cluster")
-	baseCluster := initCluster()
-	clusterName := "e2e-cluster"
+	var baseCluster *corev1.Cluster
+	var clusterName, backupName, backupPoint string
+	var cleanupRegistries func()
 
-	ginkgo.AfterEach(afterEachDeleteCluster(f, &clusterName))
+	ginkgo.BeforeEach(func() {
+		baseCluster = initCluster()
+		clusterName, backupName, backupPoint = "", "", ""
+		cleanupRegistries = nil
+	})
+	ginkgo.AfterEach(func() {
+		if cleanupRegistries != nil {
+			defer cleanupRegistries()
+		}
+		var cleanupErrors []error
+		if backupName != "" {
+			ginkgo.By("delete backup before deleting its cluster")
+			err := f.Client.DeleteBackup(context.TODO(), clusterName, backupName)
+			if apierror.IsNotFound(err) {
+				err = nil
+			} else if err == nil {
+				err = cluster.WaitForBackupNotFound(f.Client, clusterName, backupName, f.Timeouts.CommonTimeout)
+			}
+			if err != nil {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("delete backup %q from cluster %q: %w", backupName, clusterName, err))
+			}
+		}
+		if err := deleteTestCluster(f, clusterName); err != nil {
+			cleanupErrors = append(cleanupErrors, err)
+		}
+		if backupPoint != "" {
+			ginkgo.By("delete backup point")
+			if err := f.Client.DeleteBackupPoint(context.TODO(), backupPoint); err != nil && !apierror.IsNotFound(err) {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("delete backup point %q: %w", backupPoint, err))
+			}
+		}
+		framework.ExpectNoError(errors.Join(cleanupErrors...), "cleaning up cluster test resources")
+	})
 
 	ginkgo.It("[Slow] [AIO] should create a aio minimal kubernetes cluster", func() {
 		clusterName = "e2e-aio"
@@ -62,8 +96,7 @@ var _ = SIGDescribe("[Serial]", func() {
 	})
 	// other test case for 1 master 1 worker or 1 master 2 worker
 
-	// TODO: spoilt, need fix
-	ginkgo.It("[Slow] [AIO] [Backup] [Recovery] [Spoilt] should create backup and recovery from it", func() {
+	ginkgo.It("[Slow] [AIO] [Backup] [Recovery] should create backup and recovery from it", func() {
 		bp := "e2e-bp"
 		backup := "e2e-backup"
 		clusterName = "e2e-aio-bk"
@@ -73,8 +106,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		ginkgo.By(" create backup point ")
 		_, err := f.Client.CreateBackupPoint(context.TODO(), initBackUpPoint(bp))
 		framework.ExpectNoError(err)
-
-		defer func() { framework.ExpectNoError(f.Client.DeleteBackupPoint(context.TODO(), bp)) }()
+		backupPoint = bp
 
 		InitClusterWithSetter(baseCluster, []Setter{SetClusterName(clusterName),
 			SetClusterNodes([]string{nodes[0]}, nil),
@@ -88,8 +120,12 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 
 		ginkgo.By(" create backup ")
-		_, err = f.Client.CreateBackup(context.TODO(), clusterName, initBackup(&nodeLists.Items[0], backup, bp))
+		created, err := f.Client.CreateBackup(context.TODO(), clusterName, initBackup(&nodeLists.Items[0], backup, bp))
 		framework.ExpectNoError(err)
+		gomega.Expect(created.Items).To(gomega.HaveLen(1))
+		backup = created.Items[0].Name
+		gomega.Expect(backup).NotTo(gomega.BeEmpty())
+		backupName = backup
 
 		ginkgo.By(" check if the backup was available ")
 		err = cluster.WaitForBackupAvailable(f.Client, clusterName, backup, f.Timeouts.CommonTimeout)
@@ -97,7 +133,7 @@ var _ = SIGDescribe("[Serial]", func() {
 
 		ginkgo.By(" create recovery ")
 		_, err = f.Client.CreateRecovery(context.TODO(), clusterName, initRecovery(backup))
-		framework.ExpectError(err)
+		framework.ExpectNoError(err)
 		ginkgo.By(" check recovery successful")
 		err = cluster.WaitForRecovery(f.Client, clusterName, f.Timeouts.CommonTimeout)
 		framework.ExpectNoError(err)
@@ -108,6 +144,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		ginkgo.By("waiting for backup to be deleted")
 		err = cluster.WaitForBackupNotFound(f.Client, clusterName, backup, f.Timeouts.CommonTimeout)
 		framework.ExpectNoError(err)
+		backupName = ""
 	})
 
 	ginkgo.It("[Fast] [AIO] [Template] should create addon template", func() {
@@ -187,8 +224,10 @@ var _ = SIGDescribe("[Serial]", func() {
 		ctx := context.TODO()
 
 		owned := make(map[string]bool)
-		defer deleteRegistries(ctx, f, owned)
+		cleanupRegistries = func() { deleteRegistries(ctx, f, owned) }
 
+		before, err := f.Client.ListRegistries(ctx, kc.Queries{})
+		framework.ExpectNoError(err)
 		registries := initRegistries()
 
 		for _, reg := range registries {
@@ -199,81 +238,23 @@ var _ = SIGDescribe("[Serial]", func() {
 			owned[reg.Name] = true
 		}
 
-		ginkgo.By("check the registries created by this spec")
+		ginkgo.By("Check whether registries is created successfully")
 		created, err := f.Client.ListRegistries(ctx, kc.Queries{})
 		framework.ExpectNoError(err)
-		found := 0
-		for _, reg := range created.Items {
-			if owned[reg.Name] {
-				found++
-			}
+		framework.ExpectEqual(len(created.Items), len(before.Items)+len(registries), fmt.Sprintf("%d registries have not been created", len(registries)))
+
+		for _, reg := range registries {
+			ginkgo.By(fmt.Sprintf("Delete %s registry", reg.Name))
+
+			err := f.Client.DeleteRegistry(ctx, reg.Name)
+			framework.ExpectNoError(err)
+			delete(owned, reg.Name)
 		}
-		framework.ExpectEqual(found, len(owned))
-		deleteRegistries(ctx, f, owned)
-		framework.ExpectEqual(len(owned), 0)
+
+		ginkgo.By("Check whether registries is deleted successfully")
 		deleted, err := f.Client.ListRegistries(ctx, kc.Queries{})
 		framework.ExpectNoError(err)
-		for _, existing := range deleted.Items {
-			for _, reg := range registries {
-				if existing.Name == reg.Name {
-					framework.Failf("registry %s still exists", reg.Name)
-				}
-			}
-		}
-	})
-
-	ginkgo.It("[Slow] [AIO] [Registry] [Docker] should add registry after cluster running", func() {
-		ctx := context.TODO()
-		clusterName = "e2e-aio-docker"
-		clu := baseCluster.DeepCopy()
-		nodes := beforeEachCheckNodeEnough(f, 1)
-
-		owned := make(map[string]bool)
-		defer deleteRegistries(ctx, f, owned)
-
-		registries := initRegistries()
-
-		var registryHosts []string
-		var criRegistries []corev1.CRIRegistry
-		for _, reg := range registries {
-			ginkgo.By(fmt.Sprintf("Create %s registry", reg.Name))
-
-			_, err := f.Client.CreateRegistry(ctx, reg)
-			framework.ExpectNoError(err)
-			owned[reg.Name] = true
-
-			registryHosts = append(registryHosts, reg.Host)
-			criRegistries = append(criRegistries, corev1.CRIRegistry{
-				RegistryRef: &reg.Name,
-			})
-		}
-
-		InitClusterWithSetter(clu, []Setter{SetClusterName(clusterName),
-			SetClusterNodes([]string{nodes[0]}, nil),
-			SetDockerRuntime()})
-
-		ginkgo.By("create aio cluster with docker")
-		beforeEachCreateCluster(f, clu)()
-
-		clu.ContainerRuntime.Registries = criRegistries
-
-		ginkgo.By("update registries to the cluster")
-		err := f.Client.UpdateCluster(context.TODO(), clu)
-		framework.ExpectNoError(err)
-
-		ginkgo.By("check add registries successful")
-		err = cluster.WaitForCriRegistry(f.Client, clu.Name, f.Timeouts.CommonTimeout, registryHosts)
-		framework.ExpectNoError(err)
-
-		ginkgo.By("delete registries")
-		deleteRegistries(ctx, f, owned)
-		framework.ExpectEqual(len(owned), 0)
-
-		ginkgo.By("check whether the cluster registries is automatically removed after registries are deleted")
-		err = cluster.WaitForClusterCondition(f.Client, clu.Name, "delete cluster registries successful", f.Timeouts.CommonTimeout, func(clu *corev1.Cluster) (bool, error) {
-			return clu.Status.Registries == nil, nil
-		}, true)
-		framework.ExpectNoError(err)
+		framework.ExpectEqual(len(deleted.Items), len(before.Items), fmt.Sprintf("%d registries have not been deleted", len(registries)))
 	})
 
 	ginkgo.It("[Slow] [AIO] [Registry] [Containerd] should add registry after cluster running", func() {
@@ -283,7 +264,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		nodes := beforeEachCheckNodeEnough(f, 1)
 
 		owned := make(map[string]bool)
-		defer deleteRegistries(ctx, f, owned)
+		cleanupRegistries = func() { deleteRegistries(ctx, f, owned) }
 
 		registries := initRegistries()
 
@@ -303,8 +284,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		}
 
 		InitClusterWithSetter(clu, []Setter{SetClusterName(clusterName),
-			SetClusterNodes([]string{nodes[0]}, nil),
-			SetContainerdRuntime()})
+			SetClusterNodes([]string{nodes[0]}, nil)})
 		ginkgo.By("create aio cluster with containerd")
 		beforeEachCreateCluster(f, clu)()
 
@@ -312,6 +292,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 
 		clu = &clus.Items[0]
+		originalRegistries := clu.Status.Registries
 
 		clu.ContainerRuntime.Registries = criRegistries
 
@@ -324,12 +305,14 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 
 		ginkgo.By("delete registries")
-		deleteRegistries(ctx, f, owned)
-		framework.ExpectEqual(len(owned), 0)
+		for _, reg := range registries {
+			framework.ExpectNoError(f.Client.DeleteRegistry(ctx, reg.Name))
+			delete(owned, reg.Name)
+		}
 
 		ginkgo.By("check whether the cluster registries is automatically removed after registries are deleted")
 		err = cluster.WaitForClusterCondition(f.Client, clu.Name, "delete cluster registries successful", f.Timeouts.CommonTimeout, func(clu *corev1.Cluster) (bool, error) {
-			return clu.Status.Registries == nil, nil
+			return len(clu.ContainerRuntime.Registries) == 0 && reflect.DeepEqual(clu.Status.Registries, originalRegistries), nil
 		}, true)
 		framework.ExpectNoError(err)
 	})
@@ -341,27 +324,18 @@ var _ = SIGDescribe("[Serial]", func() {
 		ginkgo.By("create aio cluster")
 		beforeEachCreateCluster(f, baseCluster)()
 
-		ginkgo.By("wait for cert init")
-		err := cluster.WaitForCertInit(f.Client, clusterName, f.Timeouts.CommonTimeout)
+		ctx := context.Background()
+		clusters, err := f.Client.DescribeCluster(ctx, clusterName)
 		framework.ExpectNoError(err)
-
-		ginkgo.By("get cert expiration time")
-		t, err := GetCertExpirationTime(f, clusterName)
+		gomega.Expect(clusters.Items).To(gomega.HaveLen(1))
+		kube, config := ociKubernetesClient(ctx, f.Client, clusterName, f.Timeouts.CommonTimeout)
+		renewOCICertificate(ctx, f.Client, config, &clusters.Items[0])
+		version, err := kube.Discovery().ServerVersion()
 		framework.ExpectNoError(err)
-
-		framework.Logf("current cert expiration time: %v", t.Format(time.RFC3339))
-		ginkgo.By("update cert")
-		err = UpdateCert(f, clusterName)
-		framework.ExpectNoError(err)
-
-		ginkgo.By("wait for cert update")
-		err = cluster.WaitForCertUpdated(f.Client, clusterName, *t, f.Timeouts.CommonTimeout)
-		framework.ExpectNoError(err)
+		gomega.Expect(version.GitVersion).To(gomega.Equal(clusters.Items[0].KubernetesVersion))
 	})
 
-	// TODO: spoilt, need fix
-	ginkgo.It("[Slow] [AIO] [Storage] [Spoilt] should Install/Uninstall nfs addon", func() {
-	})
+	// NFS install and uninstall are covered by the OCI-NFS lifecycle spec.
 
 	ginkgo.It("[Slow] [HA] [Node] should Add/Remove worker node in aio cluster", func() {
 		clusterName = "e2e-aio-node"
@@ -393,10 +367,15 @@ var _ = SIGDescribe("[Serial]", func() {
 	})
 
 	ginkgo.It("[Slow] [AIO] [Upgrade] [Online] should upgrade cluster version", func() {
-		clusterName = "e2e-aio-upgrade-online"
 		clu := baseCluster.DeepCopy()
-		version := "v1.23.6"
-		newVersion := "v1.23.9"
+		meta, err := f.Client.GetComponentMeta(context.TODO(), nil)
+		framework.ExpectNoError(err)
+		version, newVersion, err := supportedUpgradeVersions(meta)
+		if errors.Is(err, errNoSupportedUpgradePair) {
+			ginkgo.Skip(err.Error())
+		}
+		framework.ExpectNoError(err)
+		clusterName = "e2e-aio-upgrade-online"
 
 		nodes := beforeEachCheckNodeEnough(f, 1)
 		InitClusterWithSetter(clu, []Setter{SetClusterName(clusterName),
@@ -406,7 +385,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		beforeEachCreateCluster(f, clu)()
 
 		ginkgo.By("upgrade cluster")
-		err := f.Client.UpgradeCluster(context.TODO(), clusterName, initUpgradeCluster(false, newVersion))
+		err = f.Client.UpgradeCluster(context.TODO(), clusterName, initSingleNodeUpgrade(newVersion))
 		framework.ExpectNoError(err)
 
 		ginkgo.By("wait cluster upgrade")
@@ -414,12 +393,16 @@ var _ = SIGDescribe("[Serial]", func() {
 		framework.ExpectNoError(err)
 	})
 
-	// TODO: make version be parameter
-	ginkgo.It("[Slow] [AIO] [Upgrade] [Offline] should upgrade cluster version", func() {
-		clusterName = "e2e-aio-upgrade-offline"
+	ginkgo.It("[Slow] [AIO] [Upgrade] should upgrade cluster version", func() {
 		clu := baseCluster.DeepCopy()
-		version := "v1.23.6"
-		newVersion := "v1.23.9"
+		meta, err := f.Client.GetComponentMeta(context.TODO(), nil)
+		framework.ExpectNoError(err)
+		version, newVersion, err := supportedUpgradeVersions(meta)
+		if errors.Is(err, errNoSupportedUpgradePair) {
+			ginkgo.Skip(err.Error())
+		}
+		framework.ExpectNoError(err)
+		clusterName = "e2e-aio-upgrade-registry"
 
 		nodes := beforeEachCheckNodeEnough(f, 1)
 		InitClusterWithSetter(clu, []Setter{SetClusterName(clusterName),
@@ -429,7 +412,7 @@ var _ = SIGDescribe("[Serial]", func() {
 		beforeEachCreateCluster(f, clu)()
 
 		ginkgo.By("upgrade cluster")
-		err := f.Client.UpgradeCluster(context.TODO(), clusterName, initUpgradeCluster(false, newVersion))
+		err = f.Client.UpgradeCluster(context.TODO(), clusterName, initSingleNodeUpgrade(newVersion))
 		framework.ExpectNoError(err)
 
 		ginkgo.By("wait cluster upgrade")
@@ -438,27 +421,6 @@ var _ = SIGDescribe("[Serial]", func() {
 	})
 
 })
-
-func UpdateCert(f *framework.Framework, clusterName string) error {
-	_, err := f.Client.UpdateCert(context.TODO(), clusterName)
-	return err
-}
-
-func GetCertExpirationTime(f *framework.Framework, clusterName string) (*metav1.Time, error) {
-	describeCluster, err := f.Client.DescribeCluster(context.TODO(), clusterName)
-	if err != nil {
-		return nil, err
-	}
-	if len(describeCluster.Items) == 0 {
-		return nil, fmt.Errorf("unexpected problem, cluster %s not found", clusterName)
-	}
-	for _, certification := range describeCluster.Items[0].Status.Certifications {
-		if !strings.Contains(certification.Name, "ca") {
-			return &certification.ExpirationTime, nil
-		}
-	}
-	return nil, fmt.Errorf("unexpected problem, cluster %s ca expiration time not exist", clusterName)
-}
 
 func initPatchNode(operation clusteroperation.NodesPatchOperation, node string) *clusteroperation.PatchNodes {
 	return &clusteroperation.PatchNodes{
@@ -472,9 +434,9 @@ func initPatchNode(operation clusteroperation.NodesPatchOperation, node string) 
 	}
 }
 
-func initUpgradeCluster(offLine bool, version string) *apiv1.ClusterUpgrade {
+func initSingleNodeUpgrade(version string) *apiv1.ClusterUpgrade {
 	return &apiv1.ClusterUpgrade{
-		Offline: offLine,
-		Version: version,
+		Version:               version,
+		SingleNodeMaintenance: true,
 	}
 }

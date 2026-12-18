@@ -68,6 +68,8 @@ func RegisterCommonFlags(flags *flag.FlagSet) {
 		"cri image registry addr, default 127.0.0.1:5000")
 	flag.StringVar(&TestContext.WorkerNodeVip, "vip", defaultWorkerNodeVip,
 		"cluster worker node loadblance vip, default 169.254.169.100")
+	flag.DurationVar(&clusterInstall, "cluster-install-timeout", clusterInstall,
+		"maximum wait for a cluster install operation")
 	flag.DurationVar(&clusterInstallShort, "cluster-install-short-timeout", clusterInstallShort,
 		"cluster install short timeout interval")
 }
