@@ -158,7 +158,7 @@ func fetchPackage(location, dir, name, expected string) (string, error) {
 	return target, os.Rename(tmp.Name(), target)
 }
 
-func downloadFile(location, tempDir string) (localPath, transferDigest string, downloadErr error) {
+func downloadLegacyPackageFile(location, tempDir string) (localPath, transferDigest string, downloadErr error) {
 	name := PackageName(location)
 	if !SafePackagePath(name) || name == "/" {
 		return "", "", fmt.Errorf("invalid package filename %q", name)

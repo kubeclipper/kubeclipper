@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -115,4 +116,10 @@ head -c 4096 <&3'`, port, path)
 		}
 	}
 	return nil
+}
+
+var packagePath = regexp.MustCompile(`^[-a-zA-Z0-9_./+@]+$`)
+
+func SafePackagePath(name string) bool {
+	return name != "." && name != ".." && packagePath.MatchString(name)
 }

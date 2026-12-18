@@ -26,7 +26,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -70,8 +69,8 @@ type ContainerdRunnable struct {
 func (runnable *ContainerdRunnable) InitStep(ctx context.Context, cluster *v1.Cluster, nodes []v1.StepNode, registries []v1.RegistrySpec) error {
 	metadata := component.GetExtraMetadata(ctx)
 	runnable.Version = cluster.ContainerRuntime.Version
-	runnable.Offline = metadata.Offline
 	runnable.DataRootDir = ContainerdDataRootDir(cluster.ContainerRuntime.DataRootDir)
+	applyResolvedRuntime(ctx, &runnable.Base, criContainerd)
 	runnable.ImageRegistry = metadata.ImageRegistry
 	runnable.Registies = registries
 	runnable.RegistryWithAuth = FilterRegistryWithAuth(runnable.Registies)
@@ -159,11 +158,13 @@ func (runnable *ContainerdRunnable) NewInstance() component.ObjectMeta {
 }
 
 func (runnable ContainerdRunnable) Install(ctx context.Context, opts component.Options) ([]byte, error) {
-	instance, err := downloader.NewInstance(ctx, criContainerd, runnable.Version, runtime.GOARCH, !runnable.Offline, opts.DryRun)
-	if err != nil {
-		return nil, err
+	var err error
+	if runnable.Transport.Type != "" {
+		err = downloadAndUnpackResolvedRuntimeConfigs(ctx, runnable.Base, criContainerd, opts.DryRun)
+	} else {
+		err = fmt.Errorf("install containerd %s requires resolved OCI artifact transport", runnable.Version)
 	}
-	if _, err = instance.DownloadAndUnpackConfigs(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	// When systemd is the init system of Linux,
@@ -183,19 +184,16 @@ func (runnable ContainerdRunnable) Install(ctx context.Context, opts component.O
 	if err != nil {
 		return nil, err
 	}
-	logger.Debugf("install containerd successfully, online: %b", !runnable.Offline)
+	logger.Debug("install containerd successfully")
 	return nil, nil
 }
 
 func (runnable ContainerdRunnable) Uninstall(ctx context.Context, opts component.Options) ([]byte, error) {
 	runnable.disableContainerdService(ctx, opts.DryRun)
+	var err error
 
 	// remove related binary configuration files
-	instance, err := downloader.NewInstance(ctx, criContainerd, runnable.Version, runtime.GOARCH, !runnable.Offline, opts.DryRun)
-	if err != nil {
-		return nil, err
-	}
-	if err = instance.RemoveConfigs(); err != nil {
+	if err := downloader.CleanupPackage("cri", criContainerd, runnable.Version, archOrRuntime(runnable.Arch), opts.DryRun); err != nil {
 		logger.Error("remove contanierd configs compressed file failed", zap.Error(err))
 	}
 	// remove containerd run dir
@@ -220,14 +218,6 @@ func (runnable ContainerdRunnable) Uninstall(ctx context.Context, opts component
 	}
 	logger.Debug("uninstall containerd successfully")
 	return nil, nil
-}
-
-func (runnable *ContainerdRunnable) OfflineUpgrade(ctx context.Context, dryRun bool) ([]byte, error) {
-	return nil, fmt.Errorf("ContainerdRunnable does not support offlineUpgrade")
-}
-
-func (runnable *ContainerdRunnable) OnlineUpgrade(ctx context.Context, dryRun bool) ([]byte, error) {
-	return nil, fmt.Errorf("ContainerdRunnable not supported onlineUpgrade")
 }
 
 func (runnable *ContainerdRunnable) matchPauseVersion(kubeVersion string) (string, string) {
@@ -275,12 +265,7 @@ func containerdConfigVersion(configPath string) int {
 }
 
 func (runnable *ContainerdRunnable) setupContainerdConfig(ctx context.Context, dryRun bool) error {
-	// Use the configured online mirror when no image repository is provided.
-	if !runnable.Offline && runnable.ImageRegistry == "" {
-		runnable.ImageRegistry = component.GetRepoMirror(ctx)
-		logger.Info("render containerd config, the default repo mirror proxy will be used",
-			zap.String("image_repository", runnable.ImageRegistry))
-	}
+
 	if runnable.RegistryConfigDir == "" {
 		runnable.RegistryConfigDir = ContainerdDefaultRegistryConfigDir
 	}
@@ -289,12 +274,24 @@ func (runnable *ContainerdRunnable) setupContainerdConfig(ctx context.Context, d
 		return err
 	}
 	// First-time install: full template rendering to generate complete config.toml
-	if err := fileutil.WriteFileWithContext(ctx, cf, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644, runnable.renderTo, dryRun); err != nil {
+	if err := fileutil.WriteFileWithContext(ctx, cf, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, runnable.configFileMode(), runnable.renderTo, dryRun); err != nil {
 		return err
+	}
+	if !dryRun && len(runnable.RegistryWithAuth) > 0 {
+		if err := os.Chmod(cf, 0600); err != nil {
+			return err
+		}
 	}
 
 	// render certs.d
 	return runnable.renderRegistryConfig(dryRun)
+}
+
+func (runnable *ContainerdRunnable) configFileMode() os.FileMode {
+	if len(runnable.RegistryWithAuth) > 0 {
+		return 0600
+	}
+	return 0644
 }
 
 // mergeRegistryAuthIntoConfig selectively updates only the registry.configs.auth section
@@ -318,7 +315,7 @@ func (runnable *ContainerdRunnable) mergeRegistryAuthIntoConfig(ctx context.Cont
 		if os.IsNotExist(err) {
 			// File doesn't exist: fallback to full template rendering
 			logger.Infof("containerd config not found, generating full config")
-			return fileutil.WriteFileWithContext(ctx, configPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644, runnable.renderTo, dryRun)
+			return fileutil.WriteFileWithContext(ctx, configPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, runnable.configFileMode(), runnable.renderTo, dryRun)
 		}
 		return fmt.Errorf("failed to load containerd config: %w", err)
 	}
@@ -409,6 +406,11 @@ func (runnable *ContainerdRunnable) mergeRegistryAuthIntoConfig(ctx context.Cont
 	info, err := os.Stat(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to stat containerd config: %w", err)
+	}
+	if len(runnable.RegistryWithAuth) > 0 {
+		if err := os.Chmod(configPath, 0600); err != nil {
+			return fmt.Errorf("protect containerd registry credentials: %w", err)
+		}
 	}
 
 	if err = os.WriteFile(configPath, []byte(data), info.Mode()); err != nil {

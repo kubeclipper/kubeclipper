@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
@@ -33,56 +34,33 @@ func init() {
 	}
 
 	if err := component.RegisterAgentStep(
-		fmt.Sprintf(component.RegisterStepKeyFormat, criDocker, criVersion, component.TypeStep),
-		&DockerRunnable{}); err != nil {
-		panic(err)
-	}
-
-	// Legacy agents must reject managed updates instead of deleting all other hosts.
-	if err := component.RegisterAgentStep(ManagedRegistryConfigureIdentity, &ContainerdRegistryConfigure{}); err != nil {
-		panic(err)
-	}
-
-	if err := component.RegisterAgentStep(
 		ContainerdRegistryConfigureIdentity,
 		&ContainerdRegistryConfigure{}); err != nil {
 		panic(err)
 	}
-
 	if err := component.RegisterAgentStep(
-		DockerInsecureRegistryConfigureIdentity,
-		&DockerInsecureRegistryConfigure{}); err != nil {
+		ManagedRegistryConfigureIdentity,
+		&ContainerdRegistryConfigure{}); err != nil {
 		panic(err)
 	}
 }
 
 const (
-	criDocker     = "docker"
 	criContainerd = "containerd"
 	criVersion    = "v1"
 )
 
 const (
-	// dockerDefaultVersion    = "20.10.13"
-	dockerDefaultConfigDir = "/etc/docker"
-	DefaultDockerDataDir   = "/var/lib/docker"
-	// dockerDefaultSystemdDir = "/etc/systemd/system"
-	dockerDefaultCriDir = "/etc/containerd"
-
-	// containerdDefaultVersion    = "1.6.4"
 	containerdDefaultConfigDir         = "/etc/containerd"
 	ContainerdDefaultRegistryConfigDir = "/etc/containerd/certs.d"
-	// containerdDefaultSystemdDir = "/etc/systemd/system"
-	containerdDefaultDataDir = "/var/lib/containerd"
+	containerdDefaultDataDir           = "/var/lib/containerd"
 )
 
 var (
-	DockerInsecureRegistryConfigureIdentity = fmt.Sprintf(
-		component.RegisterStepKeyFormat, criDocker, criVersion, component.TypeRegistryConfigure)
-	ManagedRegistryConfigureIdentity = fmt.Sprintf(
-		component.RegisterStepKeyFormat, criContainerd, "v2", component.TypeRegistryConfigure)
 	ContainerdRegistryConfigureIdentity = fmt.Sprintf(
 		component.RegisterStepKeyFormat, criContainerd, criVersion, component.TypeRegistryConfigure)
+	ManagedRegistryConfigureIdentity = fmt.Sprintf(
+		component.RegisterStepKeyFormat, criContainerd, "v2", component.TypeRegistryConfigure)
 )
 
 var k8sMatchPauseVersion = map[string]string{
@@ -110,12 +88,13 @@ var k8sMatchPauseVersion = map[string]string{
 }
 
 var _ component.StepRunnable = (*ContainerdRunnable)(nil)
-var _ component.StepRunnable = (*DockerRunnable)(nil)
 
 type Base struct {
-	Version          string            `json:"version,omitempty"`
-	Offline          bool              `json:"offline"`
-	DataRootDir      string            `json:"rootDir"`
-	Registies        []v1.RegistrySpec `json:"registry,omitempty"`
-	RegistryWithAuth []v1.RegistrySpec `json:"registryWithAUth,omitempty"`
+	Version          string                         `json:"version,omitempty"`
+	Arch             string                         `json:"arch,omitempty"`
+	DataRootDir      string                         `json:"rootDir"`
+	Registies        []v1.RegistrySpec              `json:"registry,omitempty"`
+	RegistryWithAuth []v1.RegistrySpec              `json:"registryWithAUth,omitempty"`
+	Transport        deliveryapis.TransportRef      `json:"transport,omitempty"`
+	Contents         []deliveryapis.ArtifactContent `json:"contents,omitempty"`
 }

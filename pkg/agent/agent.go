@@ -130,7 +130,7 @@ func (s *Server) PrepareRun(stopCh <-chan struct{}) error {
 		return registerErr
 	}
 	if registerErr := registry.Register(operationv2.CommandStepExecutorName, operationv2.CommandStepExecutor{
-		OpLog: opLog, RepoMirror: s.Config.ImageProxyOptions.KcImageRepoMirror,
+		OpLog: opLog,
 	}); registerErr != nil {
 		return registerErr
 	}
@@ -176,10 +176,21 @@ func (s *Server) initialNode() *corev1.Node {
 			NodeInfo:     corev1.NodeSystemInfo{Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH},
 		},
 	}
+	if s.Config.Metadata.FloatIP != "" {
+		node.Annotations = map[string]string{common.AnnotationMetadataFloatIP: s.Config.Metadata.FloatIP}
+	}
 	if ip, err := netutil.GetDefaultIP(true, s.Config.IPDetect); err == nil {
 		node.Status.Ipv4DefaultIP = ip.String()
-		node.Status.NodeIpv4DefaultIP = ip.String()
 		node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip.String()}}
+	}
+	if s.Config.NodeIPDetect == "" {
+		node.Status.NodeIpv4DefaultIP = node.Status.Ipv4DefaultIP
+	} else if ip, err := netutil.GetDefaultIP(true, s.Config.NodeIPDetect); err != nil {
+		logger.Errorf("detect Kubernetes node IP: %v", err)
+	} else if ip == nil || ip.IsUnspecified() {
+		logger.Error("detect Kubernetes node IP: no usable address")
+	} else {
+		node.Status.NodeIpv4DefaultIP = ip.String()
 	}
 	if gateway, err := netutil.GetDefaultGateway(true); err == nil {
 		node.Status.Ipv4DefaultGw = gateway.String()

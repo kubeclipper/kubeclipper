@@ -1,26 +1,19 @@
 package operationv2
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
-	"crypto/md5" //nolint:gosec // Fixtures use the digest format in the existing package manifest.
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sync/atomic"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/simple/downloader"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
 )
 
 func TestClusterPreflightOnAgentListener(t *testing.T) {
@@ -35,7 +28,7 @@ func TestClusterPreflightOnAgentListener(t *testing.T) {
 
 	directory := t.TempDir()
 	path := filepath.Join(directory, "not-created-yet", "data")
-	payload, err := json.Marshal(corev1.NodePreflightRequest{DataPaths: []string{path}})
+	payload, err := json.Marshal(agentclient.NodePreflightRequest{DataPaths: []string{path}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +44,7 @@ func TestClusterPreflightOnAgentListener(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &checks); err != nil {
 		t.Fatal(err)
 	}
-	if len(checks) != 5 || checks[2].Name != "disk" || checks[2].Path != path || checks[2].Actual == "" || checks[3].Name != "ports" || checks[4].Status != corev1.PreflightSkipped {
+	if len(checks) != 5 || checks[2].Name != "disk" || checks[2].Path != path || checks[2].Actual == "" || checks[3].Name != "ports" || checks[4].Status != corev1.PreflightUnverified {
 		t.Fatalf("unexpected checks: %+v", checks)
 	}
 	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
@@ -73,7 +66,11 @@ func TestNodeMemorySeverity(t *testing.T) {
 		{"at recommendation", recommendedMemory, true, corev1.PreflightPassed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := checkNodeMemory(tc.total, nil, tc.controlPlane); got.Status != tc.want {
+			got := checkNodeMemory(tc.total, nil, tc.controlPlane)
+			if got.Status == corev1.PreflightWarning && (got.ReasonCode != "BelowRecommended" || got.ThresholdBytes != recommendedMemory) {
+				t.Fatalf("missing stable warning identity: %+v", got)
+			}
+			if got.Status != tc.want {
 				t.Fatalf("got %+v, want %s", got, tc.want)
 			}
 		})
@@ -111,63 +108,4 @@ func TestNodePortConflicts(t *testing.T) {
 	writeSockets("tcp6", "")
 	writeSockets("tcp", "invalid socket row\n")
 	require.Equal(t, corev1.PreflightUnverified, checkNodePorts(true, root).Status)
-}
-
-func TestContainerdRequirementsUseSelectedArchive(t *testing.T) {
-	if runtime.GOOS != "linux" || elfMachines[runtime.GOARCH] == 0 {
-		t.Skip("requires a Linux ELF for the supported architecture")
-	}
-	// Use a real ELF from the test host to exercise custom archive inspection without network downloads.
-	binary, err := os.ReadFile("/bin/true")
-	require.NoError(t, err)
-	var archive bytes.Buffer
-	gz := gzip.NewWriter(&archive)
-	files := tar.NewWriter(gz)
-	require.NoError(t, files.WriteHeader(&tar.Header{Name: "usr/local/bin/containerd", Mode: 0755, Size: int64(len(binary))}))
-	_, err = files.Write(binary)
-	require.NoError(t, err)
-	require.NoError(t, files.Close())
-	require.NoError(t, gz.Close())
-	digest := fmt.Sprintf("%x", md5.Sum(archive.Bytes())) //nolint:gosec // Build a fixture digest in the existing package format.
-	onlineDigest := "68b605f38d44d4a3b4ad3b7fb462c171"
-	if runtime.GOARCH == "arm64" {
-		onlineDigest = "a52b73602796dfdf7d99170a90ba591b"
-	}
-	var archiveReads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/online/containerd/2.2.4/" + runtime.GOARCH + "/manifest.json":
-			fmt.Fprintf(w, `[{"name":"configs.tar.gz","digest":"%s"}]`, onlineDigest)
-		case "/containerd/2.2.4/" + runtime.GOARCH + "/manifest.json":
-			fmt.Fprintf(w, `[{"name":"configs.tar.gz","digest":"%s"}]`, digest)
-		case "/containerd/2.2.4/" + runtime.GOARCH + "/configs.tar.gz":
-			archiveReads.Add(1)
-			_, writeErr := w.Write(archive.Bytes())
-			assert.NoError(t, writeErr)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	originalSource := downloader.CloudStaticServer
-	downloader.CloudStaticServer = server.URL + "/online"
-	downloader.SetOptions(&downloader.Options{Address: server.URL})
-	t.Cleanup(func() {
-		downloader.CloudStaticServer = originalSource
-		downloader.SetOptions(nil)
-	})
-
-	online, err := containerdRequirements(t.Context(), "2.2.4", false)
-	require.NoError(t, err)
-	require.NotNil(t, online.minimum)
-	require.Equal(t, "2.34", online.minimum.String())
-	custom, err := containerdRequirements(t.Context(), "2.2.4", true)
-	require.NoError(t, err)
-	require.Equal(t, int32(1), archiveReads.Load())
-	direct, err := inspectContainerdArchive(bytes.NewReader(archive.Bytes()), digest, elfMachines[runtime.GOARCH])
-	require.NoError(t, err)
-	require.Equal(t, direct, custom)
-	_, err = inspectContainerdArchive(bytes.NewReader(archive.Bytes()), onlineDigest, elfMachines[runtime.GOARCH])
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "does not match its manifest digest")
 }

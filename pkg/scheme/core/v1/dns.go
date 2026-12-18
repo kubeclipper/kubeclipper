@@ -19,6 +19,8 @@
 package v1
 
 import (
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -42,11 +44,52 @@ type DomainSpec struct {
 	// +optional
 	Records map[string]Record `json:"records,omitempty"` // key: rr.domain value: record
 	// +optional
-	SyncCluster []string `json:"syncCluster,omitempty"`
+	ClusterUIDs     []string `json:"clusterUIDs,omitempty"`
+	Intent          int64    `json:"intent,omitempty"`
+	DeleteRequested bool     `json:"deleteRequested,omitempty"`
 }
 
 type DomainStatus struct {
-	Count int64 `json:"count"` // update by informer
+	TargetsRestricted bool        `json:"targetsRestricted,omitempty"`
+	Count             int64       `json:"count"`
+	SyncTargets       []DNSTarget `json:"syncTargets,omitempty"`
+}
+
+const DNSFinalizer = "dns.kubeclipper.io/cleanup"
+
+type DNSTarget struct {
+	ClusterUID      string      `json:"clusterUID"`
+	ClusterName     string      `json:"clusterName"`
+	ConfigMapUID    string      `json:"configMapUID,omitempty"`
+	WriteDigest     string      `json:"writeDigest,omitempty"`
+	WriteRevision   string      `json:"writeRevision,omitempty"`
+	ReceiptRevision string      `json:"receiptRevision,omitempty"`
+	ReceiptDigest   string      `json:"receiptDigest,omitempty"`
+	NamespaceUID    string      `json:"namespaceUID,omitempty"`
+	Removing        bool        `json:"removing,omitempty"`
+	Phase           string      `json:"phase"`
+	DesiredRevision int64       `json:"desiredRevision"`
+	AppliedRevision int64       `json:"appliedRevision,omitempty"`
+	LastAttemptAt   metav1.Time `json:"lastAttemptAt,omitempty"`
+	Reason          string      `json:"reason,omitempty"`
+	Message         string      `json:"message,omitempty"`
+}
+
+func (d *Domain) AdvanceDNSIntent(affected []string) {
+	d.Spec.Intent++
+	for i := range d.Status.SyncTargets {
+		target := &d.Status.SyncTargets[i]
+		if !slices.Contains(affected, target.ClusterUID) {
+			continue
+		}
+		target.DesiredRevision = d.Spec.Intent
+		target.Phase = "Pending"
+		if target.Removing {
+			target.Phase = "PendingRemoval"
+		}
+		target.Reason, target.Message = "", ""
+		target.LastAttemptAt = metav1.Time{}
+	}
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

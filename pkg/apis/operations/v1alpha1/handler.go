@@ -95,6 +95,9 @@ func (h *handler) validateTargetRefs(req *restful.Request, op *operations.Operat
 	if err != nil {
 		return err
 	}
+	if op.Spec.Action == corev1.OperationUpgradeCluster || clusterObj.Status.Upgrade != nil {
+		return conflictOperation(op.Name, "cluster upgrade requires an exclusive reservation")
+	}
 	if clusterObj.UID != op.Spec.TargetRef.UID {
 		return apierrors.NewConflict(corev1.Resource("clusters"), clusterObj.Name, fmt.Errorf("cluster UID does not match"))
 	}
@@ -219,6 +222,15 @@ func (h *handler) retryOperation(req *restful.Request, resp *restful.Response) {
 		writeError(resp, err)
 		return
 	}
+	if op.Spec.Action == corev1.OperationUpgradeCluster {
+		updated, retryErr := h.retryUpgrade(req.Request.Context(), op, preconditions)
+		if retryErr != nil {
+			writeError(resp, retryErr)
+			return
+		}
+		_ = resp.WriteHeaderAndEntity(http.StatusOK, updated)
+		return
+	}
 	updated, err := h.store.UpdateOperationControl(
 		req.Request.Context(),
 		op.Name,
@@ -249,6 +261,9 @@ func (h *handler) loadRetryableOperation(
 	}
 	if op.UID != preconditions.UID {
 		return nil, conflictOperation(op.Name, "operation UID does not match")
+	}
+	if op.Spec.Action == corev1.OperationUpgradeCluster && op.ResourceVersion != preconditions.ResourceVersion {
+		return op, nil
 	}
 	if !retryablePhase(op.Status.Phase) {
 		return nil, apierrors.NewBadRequest("only Failed, TimedOut or Canceled operations may be retried")

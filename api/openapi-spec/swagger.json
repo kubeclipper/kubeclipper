@@ -126,17 +126,8 @@
         "tags": [
           "Core-Config"
         ],
-        "summary": "List offline resource metadata info.",
-        "operationId": "ListOfflineResource",
-        "parameters": [
-          {
-            "type": "string",
-            "default": false,
-            "description": "online or offline resource",
-            "name": "online",
-            "in": "query"
-          }
-        ],
+        "summary": "List available component metadata.",
+        "operationId": "ListComponentMetadata",
         "responses": {
           "200": {
             "description": "OK",
@@ -1013,16 +1004,44 @@
           },
           {
             "type": "boolean",
-            "description": "dry run create clusters",
+            "description": "Preview OCI artifacts and node preflight without creating the cluster",
             "name": "dryRun",
             "in": "query"
+          },
+          {
+            "name": "acceptPreflightWarnings",
+            "type": "boolean",
+            "description": "Accept warnings with a matching confirmation header",
+            "in": "query"
+          },
+          {
+            "name": "X-KC-Preflight-Confirmation",
+            "type": "string",
+            "description": "v1:<planDigest>:<warningDigest> from dryRun",
+            "pattern": "^v1:[0-9a-f]{64}:[0-9a-f]{64}$",
+            "in": "header"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Cluster on creation or preview on dryRun",
             "schema": {
-              "$ref": "#/definitions/v1.Cluster"
+              "$ref": "#/definitions/v1.ClusterCreatePreview"
+            }
+          },
+          "400": {
+            "description": "Invalid request or malformed confirmation"
+          },
+          "409": {
+            "description": "PreflightChanged",
+            "schema": {
+              "$ref": "#/definitions/v1.ClusterPreflightRejection"
+            }
+          },
+          "422": {
+            "description": "Preflight failed, unverified or not acknowledged",
+            "schema": {
+              "$ref": "#/definitions/v1.ClusterPreflightRejection"
             }
           }
         }
@@ -1350,6 +1369,13 @@
         "operationId": "CreateBackup",
         "parameters": [
           {
+            "type": "string",
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable request ID; reuse for retries with identical parameters",
+            "required": false
+          },
+          {
             "name": "body",
             "in": "body",
             "required": true,
@@ -1575,6 +1601,12 @@
         "operationId": "ResetClusterStatus",
         "parameters": [
           {
+            "type": "string",
+            "description": "Cancel the named unpublished upgrade reservation.",
+            "name": "cancelUpgrade",
+            "in": "query"
+          },
+          {
             "type": "boolean",
             "description": "dry run upgrade cluster.",
             "name": "dryRun",
@@ -1663,7 +1695,18 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "X-Operation-Name": {
+                "type": "string"
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting cluster operation or changed inputs"
+          },
+          "503": {
+            "description": "Admission unknown. Query the cluster and X-Operation-Name"
           }
         }
       }
@@ -5475,6 +5518,7 @@
     },
     "kc.ComponentMeta": {
       "required": [
+        "defaultImageRegistry",
         "rules",
         "addons"
       ],
@@ -5485,10 +5529,25 @@
             "$ref": "#/definitions/scheme.MetaResource"
           }
         },
+        "defaultImageRegistry": {
+          "type": "string"
+        },
+        "defaultImageRegistryError": {
+          "type": "string"
+        },
+        "registry": {
+          "type": "string"
+        },
         "rules": {
           "type": "array",
           "items": {
             "$ref": "#/definitions/kc.ComponentMeta.rules"
+          }
+        },
+        "unavailable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/apis.ComponentAvailability"
           }
         }
       }
@@ -5772,7 +5831,6 @@
         "type",
         "version",
         "criType",
-        "offline",
         "namespace"
       ],
       "properties": {
@@ -5784,9 +5842,6 @@
         },
         "namespace": {
           "type": "string"
-        },
-        "offline": {
-          "type": "boolean"
         },
         "type": {
           "type": "string",
@@ -6037,8 +6092,137 @@
         }
       }
     },
+    "v1.PreflightConfirmation": {
+      "required": [
+        "schemaVersion",
+        "planDigest",
+        "warningDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string",
+          "enum": [
+            "v1"
+          ]
+        },
+        "planDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "warningDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "v1.PreflightCheck": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "actual": {
+          "type": "string"
+        },
+        "expected": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "reasonCode": {
+          "type": "string"
+        },
+        "thresholdBytes": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "v1.NodePreflightResult": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "ip": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.PreflightCheck"
+          }
+        }
+      }
+    },
+    "v1.ClusterPreflightReport": {
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.NodePreflightResult"
+          }
+        }
+      }
+    },
+    "v1.ClusterCreatePreview": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/v1.Cluster"
+        },
+        {
+          "properties": {
+            "confirmation": {
+              "$ref": "#/definitions/v1.PreflightConfirmation"
+            },
+            "preflight": {
+              "$ref": "#/definitions/v1.ClusterPreflightReport"
+            }
+          }
+        }
+      ]
+    },
+    "v1.ClusterPreflightRejection": {
+      "properties": {
+        "confirmation": {
+          "$ref": "#/definitions/v1.PreflightConfirmation"
+        },
+        "preflight": {
+          "$ref": "#/definitions/v1.ClusterPreflightReport"
+        },
+        "packagePlan": {
+          "type": "object"
+        },
+        "code": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
     "v1.ClusterStatus": {
       "properties": {
+        "packagePlan": {
+          "type": "object"
+        },
         "certifications": {
           "type": "array",
           "items": {
@@ -6066,23 +6250,124 @@
             "$ref": "#/definitions/v1.RegistrySpec"
           }
         },
+        "packagePlan": {
+          "type": "object"
+        },
+        "upgrade": {
+          "$ref": "#/definitions/v1.UpgradeStatus"
+        },
         "versions": {
           "$ref": "#/definitions/v1.ClusterVersionsStatus"
         }
       }
     },
-    "v1.ClusterUpgrade": {
-      "required": [
-        "version",
-        "offline",
-        "imageRegistry"
-      ],
+    "v1.UpgradeStatus": {
       "properties": {
-        "imageRegistry": {
+        "operationName": {
           "type": "string"
         },
-        "offline": {
+        "operationUID": {
+          "type": "string"
+        },
+        "retryResourceVersion": {
+          "type": "string"
+        },
+        "retryGeneration": {
+          "type": "integer"
+        },
+        "sourceVersion": {
+          "type": "string"
+        },
+        "targetVersion": {
+          "type": "string"
+        },
+        "basePlanDigest": {
+          "type": "string"
+        },
+        "targetPlan": {
+          "type": "object"
+        },
+        "inputDigest": {
+          "type": "string"
+        },
+        "stepsDigest": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string"
+        },
+        "sponsor": {
+          "type": "string"
+        },
+        "singleNodeMaintenance": {
           "type": "boolean"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.UpgradeNodeStatus"
+          }
+        }
+      }
+    },
+    "v1.UpgradeNodeStatus": {
+      "properties": {
+        "uid": {
+          "type": "string"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "master": {
+          "type": "boolean"
+        },
+        "kubernetesUID": {
+          "type": "string"
+        },
+        "originallyUnschedulable": {
+          "type": "boolean"
+        },
+        "maintenanceOwner": {
+          "type": "string"
+        },
+        "kubeletVersion": {
+          "type": "string"
+        },
+        "apiVersion": {
+          "type": "string"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "step": {
+          "type": "string"
+        },
+        "recovery": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": "string"
+        }
+      }
+    },
+    "v1.ClusterUpgrade": {
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "singleNodeMaintenance": {
+          "description": "Allow single-node downtime and Pod deletion bypassing all affected PDBs, including application workloads. Only valid for one-master, zero-worker clusters.",
+          "type": "boolean",
+          "default": false
         },
         "version": {
           "type": "string"
@@ -7064,6 +7349,10 @@
         },
         "skipVerify": {
           "type": "boolean"
+        },
+        "repositoryPrefix": {
+          "description": "Optional image repository path beneath host.",
+          "type": "string"
         }
       }
     },
@@ -7093,6 +7382,10 @@
         },
         "skipVerify": {
           "type": "boolean"
+        },
+        "repositoryPrefix": {
+          "description": "Optional image repository path beneath host.",
+          "type": "string"
         }
       }
     },

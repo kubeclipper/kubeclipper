@@ -22,9 +22,11 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +36,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,42 +44,43 @@ import (
 	"text/template"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
-
+	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/uuid"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/homedir"
-
-	"github.com/kubeclipper/kubeclipper/pkg/authentication/user"
-
-	"github.com/kubeclipper/kubeclipper/pkg/constatns"
-	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
-
-	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
-
-	"k8s.io/apimachinery/pkg/util/sets"
-
 	"github.com/sethvargo/go-password/password"
+	"github.com/spf13/cobra"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/homedir"
+	k8sversion "k8s.io/component-base/version"
 	"sigs.k8s.io/yaml"
 
-	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
-
-	"github.com/spf13/cobra"
-
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/authentication/user"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	"github.com/kubeclipper/kubeclipper/pkg/constatns"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
+	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
+	apierrors "github.com/kubeclipper/kubeclipper/pkg/errors"
+	"github.com/kubeclipper/kubeclipper/pkg/query"
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
 	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/preflight"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
 const (
-	deployExamplePkg              = constatns.KubeClipperReleaseBaseURL + "/release-1.8/kc-amd64.tar.gz"
 	kcServerClientIdentity        = "system:kc-server"
 	serverUnitName                = "kc-server"
 	agentUnitName                 = "kc-agent"
@@ -96,62 +99,17 @@ const (
   If you want to deploy kc-server and kc-agent on the same node, it is better to change etcd port configuration,
   in order to be able to deploy k8s on this node
 
-  Now only support offline install, so the --pkg parameter must be valid`
+	Packages are fetched from the OCI package registry before installation.`
 	deployExample = `
-  # Deploy All-In-One use local host, etcd port will be set automatically. (client-12379 | peer-12380 | metrics-12381)
-  kcctl deploy
-
-  # Deploy AIO env and change etcd port
-  kcctl deploy --server 192.168.234.3 --agent 192.168.234.3 --passwd 'YOUR-SSH-PASSWORD' --etcd-port 12379 --etcd-peer-port 12380 --etcd-metric-port 12381
-
-  # Deploy HA env
-  kcctl deploy --server 192.168.234.3,192.168.234.4,192.168.234.5 --agent 192.168.234.3 --passwd 'YOUR-SSH-PASSWORD' --etcd-port 12379 --etcd-peer-port 12380 --etcd-metric-port 12381
-
-  # Deploy env use SSH key instead of password
-  kcctl deploy --server 192.168.234.3 --agent 192.168.234.3 --pk-file ~/.ssh/id_rsa --pkg kc-minimal.tar.gz
-
-  # Deploy env use remove http/https resource server
   kcctl deploy --server 192.168.234.3 --agent 192.168.234.3 \
-    --pk-file ~/.ssh/id_rsa \
-    --pkg ` + deployExamplePkg + `
+    --pk-file ~/.ssh/id_rsa --package-registry registry.example.com/kubeclipper
 
-  # Deploy env with many agent node in same region.
-  kcctl deploy --server 192.168.234.3 --agent us-west-1:192.168.10.123,192.168.10.124 \
-    --pk-file ~/.ssh/id_rsa \
-    --pkg ` + deployExamplePkg + `
-
-  # Deploy env with many agent node in different region.
-  kcctl deploy --server 192.168.234.3 \
-    --agent us-west-1:1.1.1.1,1.1.1.2 --agent us-west-2:1.1.1.3 \
-    --pk-file ~/.ssh/id_rsa \
-    --pkg ` + deployExamplePkg + `
-
-  # Deploy env with many agent node which has orderly ip.
-  # this will add 10 agent,1.1.1.1, 1.1.1.2, ... 1.1.1.10.
-  kcctl deploy --server 192.168.234.3 --agent us-west-1:1.1.1.1-1.1.1.10 \
-    --pk-file ~/.ssh/id_rsa \
-    --pkg ` + deployExamplePkg + `
-  
-  # Deploy env with many agent nodes and specify ip detect method for these nodes
-  kcctl deploy --server 192.168.234.3 --agent 192.168.234.3,192.168.234.4 \
-    --ip-detect=interface=eth0 --pk-file ~/.ssh/id_rsa \
-    --pkg ` + deployExamplePkg + `
-
-  # Deploy env with many agent nodes and specify node ip detect method for these nodes, used for routing between nodes in the kubernetes cluster
-  kcctl deploy --server 192.168.234.3 --agent 192.168.234.3,192.168.234.4 \
-    --node-ip-detect=interface=eth1 --pk-file ~/.ssh/id_rsa \
-    --pkg ` + deployExamplePkg + `
-
-  # Deploy from config.
-  kcctl deploy --deploy-config deploy-config.yaml
-  # Deploy and config fip to agent node.
-  kcctl deploy --server 172.20.149.198 --agent us-west-1:10.0.0.10 --agent us-west-2:20.0.0.11 --fip 10.0.0.10:172.20.149.199 --fip 20.0.0.11:172.20.149.200
-
-  Please read 'kcctl deploy -h' get more deploy flags`
-	defaultPkg = constatns.KubeClipperReleaseBaseURL + "/%s/kc-%s.tar.gz"
+  kcctl deploy --deploy-config deploy-config.yaml`
 )
 
 type DeployOptions struct {
+	lockPath string
+	release  *releasemanifest.Manifest
 	options.IOStreams
 	deployConfig *options.DeployConfig
 	allNodes     []string
@@ -161,6 +119,19 @@ type DeployOptions struct {
 	agents       []string // user input's agents,maybe with region,need to parse.
 	fips         []string // ip:fip
 	aio          bool
+
+	// initialPasswordFlag captures the --initial-password flag value. The
+	// flag must NOT bind into deployConfig.AuthenticationOpts directly: the
+	// deploy-config file is unmarshalled afterwards and its authentication
+	// section replaces that struct, silently discarding the flag (R21: the
+	// default password came back even with the flag set). Complete
+	// re-applies the flag after the config load.
+	initialPasswordFlag string
+	packageRegistryFlag string
+
+	packageRegistryFiles     deliveryregistry.FileOptions
+	packageRegistryConfig    *deliveryregistry.Config
+	packageRegistryDefaulted bool
 }
 
 func NewDeployOptions(streams options.IOStreams) *DeployOptions {
@@ -224,8 +195,15 @@ func NewCmdDeploy(streams options.IOStreams) *cobra.Command {
 		"login-history-retention-period defines how long login history should be kept.")
 	flags.IntVar(&auth.LoginHistoryMaximumEntries, "login-history-maximum-entries", auth.LoginHistoryMaximumEntries,
 		"login-history-maximum-entries defines how many entries of login history should be kept.")
-	flags.StringVar(&auth.InitialPassword, "initial-password", auth.InitialPassword, "admin user password")
+	// Bound to a dedicated field: Complete re-applies it after the
+	// deploy-config load so the file cannot silently discard it. Empty
+	// default keeps the config-file value authoritative unless the flag is
+	// given explicitly.
+	flags.StringVar(&o.initialPasswordFlag, "initial-password", "", "admin user password (default: the built-in admin default password, or authentication.initialPassword from the deploy config)")
 	o.deployConfig.AddFlags(cmd.Flags())
+	cmd.Flags().StringVar(&o.lockPath, "release-lock", "", "Trusted local release-lock.yaml (required for locked offline releases)")
+	cmd.Flags().StringVar(&o.packageRegistryFlag, "package-registry", "", "OCI registry for KubeClipper packages and the default cluster image registry")
+	addPackageRegistryClientFlags(cmd, &o.packageRegistryFiles)
 	o.deployConfig.AuditOpts.AddFlags(cmd.Flags())
 
 	cmd.AddCommand(NewCmdDeployConfig(o))
@@ -237,18 +215,18 @@ func (d *DeployOptions) Complete() error {
 	if err := d.deployConfig.Complete(); err != nil {
 		return err
 	}
+	// Re-apply the explicit --initial-password flag after the config load:
+	// the file's authentication section (or its absence resetting the struct)
+	// must not discard an explicitly requested initial password.
+	if d.packageRegistryFlag != "" {
+		d.deployConfig.PackageRegistry = d.packageRegistryFlag
+	}
+	if d.initialPasswordFlag != "" {
+		d.deployConfig.AuthenticationOpts.InitialPassword = d.initialPasswordFlag
+	}
 	if err := d.generateAuthenticationJWTSecret(); err != nil {
 		return err
 	}
-	if d.deployConfig.Pkg == "" {
-		v := os.Getenv("KC_VERSION")
-		// The tagged kcctl build and the total package use different OSS paths.
-		if v == "" || v == "v1.8.0" {
-			v = "release-1.8"
-		}
-		d.deployConfig.Pkg = fmt.Sprintf(defaultPkg, v, runtime.GOARCH)
-	}
-
 	// if both the server and agent are empty, set the all-in-one environment
 	if d.deployConfig.ServerIPs == nil && d.agents == nil {
 		d.aio = true
@@ -284,8 +262,41 @@ func (d *DeployOptions) Complete() error {
 	if d.aio {
 		logger.Infof("run in aio mode.")
 	}
+	if strings.TrimSpace(d.deployConfig.PackageRegistry) == "" {
+		var err error
+		d.deployConfig.PackageRegistry, err = source.Registry("")
+		if err != nil {
+			return err
+		}
+		d.packageRegistryDefaulted = true
+	}
+	{
+		var err error
+		if d.packageRegistryFiles.Specified() {
+			d.packageRegistryConfig, err = d.packageRegistryFiles.Resolve(d.deployConfig.PackageRegistry)
+		} else {
+			d.packageRegistryConfig, err = deliveryregistry.Resolve(d.deployConfig.PackageRegistry)
+		}
+		if err != nil {
+			return err
+		}
+		logger.Infof("package registry: %s (%s)", d.deployConfig.PackageRegistry, d.packageRegistrySource())
+	}
 
 	return nil
+}
+
+func addPackageRegistryClientFlags(cmd *cobra.Command, opts *deliveryregistry.FileOptions) {
+	cmd.Flags().StringVar(&opts.Scheme, "package-registry-scheme", opts.Scheme,
+		"Package Registry transport scheme: https or http (default https)")
+	cmd.Flags().StringVar(&opts.Username, "package-registry-username", opts.Username,
+		"Package Registry username or robot account")
+	cmd.Flags().StringVar(&opts.PasswordFile, "package-registry-password-file", opts.PasswordFile,
+		"File containing the Package Registry password or token")
+	cmd.Flags().StringVar(&opts.CAFile, "package-registry-ca-file", opts.CAFile,
+		"PEM CA file used to verify the Package Registry")
+	cmd.Flags().BoolVar(&opts.SkipTLSVerify, "package-registry-skip-tls-verify", opts.SkipTLSVerify,
+		"Skip Package Registry TLS verification (not recommended)")
 }
 
 func (d *DeployOptions) generateAuthenticationJWTSecret() error {
@@ -314,10 +325,15 @@ func (d *DeployOptions) ValidateArgs() error {
 	if d.deployConfig.NodeIPDetect != "" && !autodetection.CheckMethod(d.deployConfig.NodeIPDetect) {
 		return fmt.Errorf("invalid node ip detect method,suppot [first-found,interface=xxx,cidr=xxx] now")
 	}
-	if d.deployConfig.Pkg == "" {
-		return fmt.Errorf("--pkg must be specified")
+	if strings.TrimSpace(d.deployConfig.PackageRegistry) == "" {
+		var err error
+		d.deployConfig.PackageRegistry, err = source.Registry("")
+		if err != nil {
+			return err
+		}
+		d.packageRegistryDefaulted = true
 	}
-	if d.deployConfig.TempDir == "" {
+	if strings.TrimSpace(d.deployConfig.TempDir) == "" {
 		d.deployConfig.TempDir = config.DefaultPkgPath
 	}
 	if !filepath.IsAbs(d.deployConfig.TempDir) {
@@ -350,13 +366,10 @@ func (d *DeployOptions) ValidateArgs() error {
 	if d.deployConfig.KCServerHealthCheckTimeout <= 0 {
 		return fmt.Errorf("kc-server health check timeout must be positive")
 	}
-	for _, dir := range []string{d.deployConfig.TempDir, d.deployConfig.StaticServerPath, e.DataDir} {
-		if !filepath.IsAbs(dir) || filepath.Clean(dir) == "/" || !utils.SafePackagePath(dir) {
+	for _, dir := range []string{d.deployConfig.TempDir, e.DataDir} {
+		if !utils.SafePackagePath(dir) {
 			return fmt.Errorf("invalid deployment directory %q", dir)
 		}
-	}
-	if !utils.SafePackagePath(utils.PackageName(d.deployConfig.Pkg)) {
-		return fmt.Errorf("invalid package filename")
 	}
 	for _, host := range sets.NewString(d.deployConfig.ServerIPs...).Insert(d.deployConfig.Agents.ListIP()...).List() {
 		ports, err := d.requiredPorts(host)
@@ -468,8 +481,7 @@ func (d *DeployOptions) preRun() error {
 type precheckFunc func(sshConfig *sshutils.SSH, host string) error
 
 const (
-	timeSyncPrecheckCommand = `for service in chrony chronyd ntp ntpd systemd-timesyncd; ` +
-		`do systemctl is-active --quiet "$service" && exit 0; done; exit 10`
+	timeSyncPrecheckCommand        = preflight.TimeSyncCommand
 	timeSyncServiceMissingExitCode = 10
 )
 
@@ -478,6 +490,9 @@ var (
 		ret, err := sshutils.SSHCmd(sshConfig, host, timeSyncPrecheckCommand)
 		if ret.ExitCode == timeSyncServiceMissingExitCode {
 			return fmt.Errorf("no supported time synchronization service is running (chrony, ntp, or systemd-timesyncd)")
+		}
+		if ret.ExitCode != 0 {
+			return fmt.Errorf("time synchronization check failed (exit %d): %s", ret.ExitCode, strings.TrimSpace(ret.Stderr))
 		}
 		return err
 	}
@@ -495,7 +510,7 @@ func (d *DeployOptions) requiredPorts(host string) ([]servicePort, error) {
 		e := c.EtcdConfig
 		ports = []servicePort{
 			{e.ClientPort, "kc-etcd-client"}, {e.PeerPort, "kc-etcd-peer"}, {e.MetricsPort, "kc-etcd-metrics"},
-			{c.ServerPort, serverUnitName}, {c.StaticServerPort, "kc-server-static"}, {c.ConsolePort, consoleUnitName},
+			{c.ServerPort, serverUnitName}, {c.ConsolePort, consoleUnitName},
 		}
 	}
 	if agent, ok := c.Agents[host]; ok {
@@ -706,6 +721,9 @@ func (d *DeployOptions) precheckPorts() error {
 }
 
 func (d *DeployOptions) preCheck() error {
+	if err := d.precheckPackageRegistry(); err != nil {
+		return err
+	}
 	for _, unit := range []string{etcdUnitName, consoleUnitName, serverUnitName, agentUnitName} {
 		nodes := d.deployConfig.ServerIPs
 		if unit == agentUnitName {
@@ -714,6 +732,15 @@ func (d *DeployOptions) preCheck() error {
 		if err := d.precheckService(unit, nodes, generateCommonPreCheckFunc(unit)); err != nil {
 			return err
 		}
+	}
+	if err := d.precheckService("DISK", d.allNodes, func(sshConfig *sshutils.SSH, host string) error {
+		ret, err := sshutils.SSHCmdWithSudo(sshConfig, host, preflight.DiskCommand("/usr/local", "/var/lib", d.deployConfig.TempDir))
+		if err != nil {
+			return fmt.Errorf("disk precheck: %w: %s", err, strings.TrimSpace(ret.Stderr))
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if err := d.precheckTimeLag(); err != nil {
 		return err
@@ -752,24 +779,42 @@ func deploymentStage(name, unit string, run func() error) error {
 }
 
 func (d *DeployOptions) RunDeploy() error {
+	release, err := releasemanifest.BootstrapManifest(context.Background(), k8sversion.Get().GitVersion, d.deployConfig.PackageRegistry, d.lockPath)
+	if err != nil {
+		return err
+	}
+	return d.deployRelease(release)
+}
+
+func (d *DeployOptions) deployRelease(release *releasemanifest.Manifest) error {
+	d.release = release
 	if err := writeLocalDeployConfig(d.deployConfig); err != nil {
 		return fmt.Errorf("save deployment recovery config: %w", err)
 	}
 	d.workDir = filepath.Join(d.deployConfig.TempDir, "kc-deploy-"+uuid.New().String())
 	defer d.removeTempFile()
+	var agentsStartedAt time.Time
 	for _, step := range []struct {
 		name, unit string
 		run        func() error
 	}{
-		{"stage and verify packages", "", d.sendPackage},
+		{"install OCI packages", "", d.sendPackage},
+		{"stage release lock", "", func() error {
+			if !release.Locked() {
+				return nil
+			}
+			return release.StageLock(func(local, remote string) error {
+				return copyPackageRegistryConfig(d.deployConfig.SSHConfig, d.deployConfig.ServerIPs, local, remote, d.deployConfig.TempDir)
+			})
+		}},
 		{"issue and distribute certificates", "", d.generateAndSendCerts},
-		{"install binaries", "", d.installBinaries},
+		{"configure package registry", "", d.sendPackageRegistryConfig},
 		{"start kc-etcd", etcdUnitName, d.deployEtcd},
 		{"wait for etcd quorum and members", etcdUnitName, d.waitEtcdReady},
 		{"start kc-server", serverUnitName, d.deployKcServer},
-		{"start kc-agent", agentUnitName, d.deployKcAgent},
+		{"start kc-agent", agentUnitName, func() error { agentsStartedAt = time.Now(); return d.deployKcAgent() }},
 		{"start kc-console", consoleUnitName, d.deployKcConsole},
-		{"upload configuration", serverUnitName, d.uploadConfig},
+		{"upload configuration", serverUnitName, func() error { return d.uploadConfig(agentsStartedAt) }},
 	} {
 		if err := deploymentStage(step.name, step.unit, step.run); err != nil {
 			return err
@@ -782,23 +827,82 @@ func (d *DeployOptions) RunDeploy() error {
 	return nil
 }
 
-func (d *DeployOptions) installBinaries() error {
-	return runOnNodes("install KC binaries", d.allNodes, func(host string) error {
-		c := d.deployConfig
-		return utils.InstallNodeBinaries(c.SSHConfig, host, d.workDir, slices.Contains(c.ServerIPs, host))
+func (d *DeployOptions) sendPackage() error {
+	return bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
+		Release:        d.release,
+		Registry:       d.deployConfig.PackageRegistry,
+		Arch:           bootstrap.RuntimeArch(),
+		Version:        k8sversion.Get().GitVersion,
+		SSH:            d.deployConfig.SSHConfig,
+		Hosts:          d.allNodes,
+		NeedAgent:      true,
+		RegistryConfig: d.packageRegistryConfig,
+		RemoteTempDir:  d.workDir,
 	})
 }
 
-func (d *DeployOptions) sendPackage() error {
-	c := d.deployConfig
-	hook := sshutils.Combine([]string{"chmod 0700 " + d.workDir,
-		"tar -xf " + filepath.Join(d.workDir, utils.PackageName(c.Pkg)) + " -C " + d.workDir})
-	if err := utils.SendPackageWithTempDir(c.SSHConfig, c.Pkg, d.allNodes, d.workDir, nil, &hook, c.TempDir); err != nil {
+func (d *DeployOptions) sendPackageRegistryConfig() error {
+	if err := InstallPackageRegistryConfig(
+		d.deployConfig.SSHConfig, d.deployConfig.ServerIPs, d.packageRegistryConfig, deliveryregistry.ServerConfigPath, d.deployConfig.TempDir,
+	); err != nil {
 		return err
 	}
-	return runOnNodes("verify KC package", d.allNodes, func(host string) error {
-		return utils.VerifyNodePackage(c.SSHConfig, host, d.workDir, slices.Contains(c.ServerIPs, host), false)
-	})
+	return InstallPackageRegistryConfig(
+		d.deployConfig.SSHConfig, d.deployConfig.Agents.ListIP(), d.packageRegistryConfig,
+		deliveryregistry.AgentConfigPath, d.deployConfig.TempDir,
+	)
+}
+
+// InstallPackageRegistryConfig writes the package registry credentials to the
+// protected configuration path used by server or agent processes.
+func InstallPackageRegistryConfig(
+	sshConfig *sshutils.SSH,
+	hosts []string,
+	registryConfig *deliveryregistry.Config,
+	remotePath string,
+	tempDir string,
+) error {
+	localPath, cleanup, err := writeTemporaryPackageRegistryConfig(registryConfig)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	return copyPackageRegistryConfig(sshConfig, hosts, localPath, remotePath, tempDir)
+}
+
+func writeTemporaryPackageRegistryConfig(registryConfig *deliveryregistry.Config) (localPath string, cleanup func(), err error) {
+	if registryConfig == nil {
+		return "", func() {}, fmt.Errorf("package registry config is required")
+	}
+	dir, err := os.MkdirTemp("", "kc-package-registry-")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("create package registry config directory: %w", err)
+	}
+	localPath = filepath.Join(dir, "package-registry.json")
+	if err := deliveryregistry.Write(localPath, registryConfig); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", func() {}, err
+	}
+	return localPath, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+func copyPackageRegistryConfig(sshConfig *sshutils.SSH, hosts []string, localPath, remotePath, tempDir string) error {
+	if strings.TrimSpace(tempDir) == "" {
+		tempDir = config.DefaultPkgPath
+	}
+	for _, host := range hosts {
+		if err := sshConfig.CopySudoWithTempDir(host, localPath, remotePath, tempDir); err != nil {
+			return fmt.Errorf("copy package registry config to %s: %w", host, err)
+		}
+		result, err := sshutils.SSHCmdWithSudo(sshConfig, host, fmt.Sprintf("chmod %o %s", deliveryregistry.PrivateFileMode, remotePath))
+		if err != nil {
+			return fmt.Errorf("set package registry config mode on %s: %w", host, err)
+		}
+		if err := result.Error(); err != nil {
+			return fmt.Errorf("set package registry config mode on %s: %w", host, err)
+		}
+	}
+	return nil
 }
 
 func (d *DeployOptions) generateAndSendCerts() error {
@@ -938,6 +1042,8 @@ func (d *DeployOptions) deployEtcd() error {
 
 type etcdHealthClient interface {
 	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
+	Put(ctx context.Context, key, val string, opts ...clientv3.OpOption) (*clientv3.PutResponse, error)
+	Delete(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.DeleteResponse, error)
 	Close() error
 }
 
@@ -998,12 +1104,22 @@ func (*DeployOptions) etcdHealthTLSConfig() (*tls.Config, error) {
 	}, nil
 }
 
+// dialDirect skips HTTP(S)_PROXY: grpc-go routes connections through the
+// environment proxy by default, and the proxy cannot reach cluster-internal
+// node addresses, which made the etcd write probe fail with a TLS handshake
+// EOF even though the node was healthy.
+func dialDirect(ctx context.Context, addr string) (net.Conn, error) {
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, "tcp", addr)
+}
+
 func newEtcdHealthClients(endpoints []string, tlsConfig *tls.Config) ([]etcdHealthClient, error) {
 	clients := make([]etcdHealthClient, 0, len(endpoints))
 	for _, endpoint := range endpoints {
 		client, err := clientv3.New(clientv3.Config{
 			Endpoints:   []string{endpoint},
 			DialTimeout: serviceHealthCheckTimeout,
+			DialOptions: []grpc.DialOption{grpc.WithContextDialer(dialDirect)},
 			TLS:         tlsConfig,
 		})
 		if err != nil {
@@ -1027,11 +1143,20 @@ func checkEtcdEndpoints(ctx context.Context, clients []etcdHealthClient, endpoin
 	}
 	for i, endpoint := range endpoints {
 		requestCtx, cancel := context.WithTimeout(ctx, serviceHealthCheckTimeout)
-		_, err := clients[i].Get(requestCtx, "health")
-		cancel()
-		if err != nil {
-			return fmt.Errorf("endpoint %s is unhealthy: %w", endpoint, err)
+		// A linearizable read only proves a committed read-index; the very
+		// first writes after bootstrap can still time out while proposals
+		// cannot be committed (leader still settling, slow initial fsync).
+		// Probe the actual write path with a put+delete round trip.
+		probeKey := fmt.Sprintf("__kc_deploy_healthcheck__/%d", time.Now().UnixNano())
+		if _, err := clients[i].Put(requestCtx, probeKey, "1"); err != nil {
+			cancel()
+			return fmt.Errorf("endpoint %s is unhealthy (write probe): %w", endpoint, err)
 		}
+		if _, err := clients[i].Delete(requestCtx, probeKey); err != nil {
+			cancel()
+			return fmt.Errorf("endpoint %s is unhealthy (write probe cleanup): %w", endpoint, err)
+		}
+		cancel()
 	}
 	return nil
 }
@@ -1117,11 +1242,6 @@ func (d *DeployOptions) deployKcServer() error {
 			return err
 		}
 		if err := sshutils.InstallConfig(d.deployConfig.SSHConfig, host, "/etc/kubeclipper-server/kubeclipper-server.yaml", data); err != nil {
-			return err
-		}
-		dst := d.deployConfig.StaticServerPath
-		if err := d.run(host,
-			"mkdir -p "+dst+"/kc", "cp -rf "+d.workDir+"/kc/resource/. "+dst+"/", "cp -rf "+d.workDir+"/kc/bin/. "+dst+"/kc/"); err != nil {
 			return err
 		}
 		if err := utils.PrepareService(d.deployConfig.SSHConfig, host, serverUnitName, config.KcServerService, true); err != nil {
@@ -1246,6 +1366,77 @@ func (d *DeployOptions) installFile(hosts []string, source, dest string) error {
 	})
 }
 
+// waitAgentsReady requires a heartbeat from this deployment, rather than a
+// stale Ready condition left by a previous Agent process. Allow the 5s clock
+// skew accepted by precheckTimeLag and the API timestamp second precision.
+func (d *DeployOptions) waitAgentsReady(
+	ctx context.Context,
+	client *kc.Client,
+	startedAt time.Time,
+	checkRunning func(context.Context, string) error,
+) error {
+	if len(d.deployConfig.Agents) == 0 {
+		return nil
+	}
+	var lastErr error
+	err := wait.PollImmediateUntilWithContext(ctx, 3*time.Second, func(ctx context.Context) (bool, error) {
+		nodes, err := client.ListNodes(ctx, kc.Queries(*query.New()))
+		if err != nil {
+			lastErr = fmt.Errorf("read kc-agent readiness: %w", err)
+			return false, nil
+		}
+		lastErr = agentsReady(d.deployConfig.Agents, nodes.Items, startedAt)
+		if lastErr != nil {
+			return false, nil
+		}
+		// Ready can remain true during the server's lost-heartbeat grace
+		// period. Confirm the process is still running at completion.
+		for host := range d.deployConfig.Agents {
+			if err := checkRunning(ctx, host); err != nil {
+				lastErr = fmt.Errorf("kc-agent on %s is not running: %w", host, err)
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("kc-agent readiness failed: %w: %w", err, lastErr)
+	}
+	return nil
+}
+
+func (d *DeployOptions) agentServiceRunning(ctx context.Context, host string) error {
+	result, err := sshutils.SSHCmdWithSudoContext(ctx, d.deployConfig.SSHConfig, host,
+		"systemctl is-active --quiet kc-agent.service")
+	if err != nil {
+		return err
+	}
+	return result.Error()
+}
+
+func agentsReady(agents options.Agents, nodes []v1.Node, startedAt time.Time) error {
+	for ip, metadata := range agents {
+		ready := false
+		for i := range nodes {
+			node := &nodes[i]
+			if metadata.AgentID != "" && node.Name != metadata.AgentID ||
+				metadata.AgentID == "" && node.Status.Ipv4DefaultIP != ip {
+				continue
+			}
+			for _, condition := range node.Status.Conditions {
+				if condition.Type == v1.NodeReady && condition.Status == v1.ConditionTrue &&
+					!condition.LastHeartbeatTime.Time.Before(startedAt.Add(-5*time.Second).Truncate(time.Second)) {
+					ready = true
+				}
+			}
+		}
+		if !ready {
+			return fmt.Errorf("kc-agent on %s (id %s) has no fresh Ready heartbeat", ip, metadata.AgentID)
+		}
+	}
+	return nil
+}
+
 func (d *DeployOptions) sendAgentIdentity(agentIP string, cert, ca *certutils.Config) error {
 	destination := filepath.Join(options.DefaultKcAgentConfigPath, options.DefaultAgentPKIPath)
 	sources := []string{
@@ -1296,7 +1487,7 @@ func (d *DeployOptions) sendConsoleCert(contents []certutils.Config, pki string)
 	return nil
 }
 
-func (d *DeployOptions) uploadConfig() error {
+func (d *DeployOptions) uploadConfig(agentsStartedAt time.Time) error {
 	scheme := "http"
 	if d.deployConfig.TLS {
 		scheme = "https"
@@ -1339,36 +1530,95 @@ func (d *DeployOptions) uploadConfig() error {
 	if err != nil {
 		return err
 	}
-	if uploadErr := uploadDeployConfig(c, d.deployConfig); uploadErr != nil {
-		return uploadErr
+	if err := uploadDefaultRegistry(c, d.packageRegistryConfig); err != nil {
+		return err
 	}
-	if certErr := uploadCerts(c); certErr != nil {
-		return certErr
+	d.deployConfig.DefaultImageRegistry = constatns.DefaultImageRegistryName
+	if err := uploadDeployConfig(c, d.deployConfig); err != nil {
+		return err
+	}
+	if err := uploadDeliveryPolicy(c); err != nil {
+		return err
+	}
+	if err := uploadCerts(c); err != nil {
+		return err
 	}
 	if err := cfg.Dump(); err != nil {
 		return err
 	}
-	return d.sendDefaultAdminConf()
+	if err := d.sendDefaultAdminConf(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d.deployConfig.KCServerHealthCheckTimeout)
+	defer cancel()
+	return d.waitAgentsReady(ctx, c, agentsStartedAt, d.agentServiceRunning)
 }
 
 func (d *DeployOptions) sendDefaultAdminConf() error {
 	return d.installFile(d.deployConfig.ServerIPs, options.DefaultConfigPath, filepath.Join(options.DefaultKcServerConfigPath, "admin.conf"))
 }
 
+// configWriteAttempts / configWriteRetryGap keep retrying the very first
+// etcd writes after a fresh kc-server start: the API can answer /healthz
+// while etcd is still electing a leader, and "request timed out" must not
+// abort a deployment whose services are already installed (that used to
+// leave the platform between states where even a follow-up deploy/clean
+// could not proceed without manual surgery).
+const (
+	configWriteAttempts = 6
+	configWriteRetryGap = 5 * time.Second
+)
+
 func createOrUpdateConfigMap(client *kc.Client, cm *v1.ConfigMap) error {
+	err := retryConfigWrite(func() error {
+		return putConfigMap(client, cm)
+	})
+	if err != nil {
+		return fmt.Errorf("upload configmap %s failed: %w", cm.Name, err)
+	}
+	return nil
+}
+
+func putConfigMap(client *kc.Client, cm *v1.ConfigMap) error {
 	existing, err := client.DescribeConfigMap(context.TODO(), cm.Name)
 	if err == nil && len(existing.Items) > 0 {
 		existingCM := existing.Items[0]
 		existingCM.Data = cm.Data
 		if _, err = client.UpdateConfigMap(context.TODO(), &existingCM); err != nil {
-			return fmt.Errorf("update configmap %s: %w", cm.Name, err)
+			return err
 		}
 		return nil
 	}
-	if _, err = client.CreateConfigMap(context.TODO(), cm); err != nil {
-		return fmt.Errorf("create configmap %s: %w", cm.Name, err)
+	_, err = client.CreateConfigMap(context.TODO(), cm)
+	return err
+}
+
+func retryConfigWrite(put func() error) error {
+	var err error
+	for attempt := 1; attempt <= configWriteAttempts; attempt++ {
+		if err = put(); err == nil {
+			return nil
+		}
+		if !isTransientConfigWrite(err) || attempt == configWriteAttempts {
+			break
+		}
+		logger.Warnf("configmap write failed (attempt %d/%d): %v; retrying", attempt, configWriteAttempts, err)
+		time.Sleep(configWriteRetryGap)
 	}
-	return nil
+	return err
+}
+
+func isTransientConfigWrite(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, marker := range []string{"request timed out", "Unavailable", "connection refused", "EOF", "no leader", "try again"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func uploadDeployConfig(client *kc.Client, deployConfig *options.DeployConfig) error {
@@ -1389,6 +1639,99 @@ func uploadDeployConfig(client *kc.Client, deployConfig *options.DeployConfig) e
 		},
 	}
 	return createOrUpdateConfigMap(client, dc)
+}
+
+// uploadDefaultRegistry seeds the cluster image Registry resource named
+// constatns.DefaultImageRegistryName, mirroring the Package Registry endpoint
+// for the explicit platform default.
+func uploadDefaultRegistry(client *kc.Client, reg *deliveryregistry.Config) error {
+	if reg == nil || reg.Registry == "" {
+		return nil
+	}
+	scheme, skipVerify, ca := reg.Scheme, reg.SkipTLSVerify, reg.CA
+	host, prefix := deliveryregistry.SplitPrefix(reg.Registry)
+	registry := &v1.Registry{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       v1.KindRegistry,
+			APIVersion: v1.SchemeGroupVersion.String(),
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: constatns.DefaultImageRegistryName,
+		},
+		RegistrySpec: v1.RegistrySpec{
+			Scheme:           scheme,
+			Host:             host,
+			RepositoryPrefix: prefix,
+			SkipVerify:       skipVerify,
+			CA:               ca,
+		},
+	}
+	if reg.Username != "" {
+		registry.RegistryAuth = &v1.RegistryAuth{
+			Username: reg.Username,
+			Password: reg.Password,
+		}
+	}
+	// The API masks registry passwords; compare a configuration digest as well as
+	// the visible fields so credential changes and unchanged deploys are distinguished.
+	specJSON, marshalErr := json.Marshal(registry.RegistrySpec)
+	if marshalErr != nil {
+		return marshalErr
+	}
+	registry.Annotations = map[string]string{v1.RegistrySeedConfigDigestAnnotation: fmt.Sprintf("%x", sha256.Sum256(specJSON))}
+	visibleSpec := registry.RegistrySpec
+	if visibleSpec.RegistryAuth != nil {
+		visibleAuth := *visibleSpec.RegistryAuth
+		visibleAuth.Password = "******"
+		visibleSpec.RegistryAuth = &visibleAuth
+	}
+	existing, describeErr := client.DescribeRegistries(context.TODO(), constatns.DefaultImageRegistryName)
+	if describeErr != nil && !apierrors.IsNotFound(describeErr) {
+		return fmt.Errorf("read default image registry failed: %w", describeErr)
+	}
+	if describeErr == nil &&
+		len(existing.Items) > 0 && existing.Items[0].Name == constatns.DefaultImageRegistryName {
+		if existing.Items[0].Annotations[v1.RegistrySeedConfigDigestAnnotation] == registry.Annotations[v1.RegistrySeedConfigDigestAnnotation] &&
+			reflect.DeepEqual(existing.Items[0].RegistrySpec, visibleSpec) {
+			return nil
+		}
+		return fmt.Errorf("default image registry %q already exists with different configuration; update it explicitly before deploying", constatns.DefaultImageRegistryName)
+	}
+	// The first etcd writes race the leader election the same way the
+	// configmap uploads do; reuse the same retry policy.
+	err := retryConfigWrite(func() error {
+		_, createErr := client.CreateRegistry(context.TODO(), registry)
+		return createErr
+	})
+	if err != nil {
+		return fmt.Errorf("create default image registry failed: %w", err)
+	}
+	logger.Infof("default image registry %q (%s %s) initialized", constatns.DefaultImageRegistryName, scheme, reg.Registry)
+	return nil
+}
+
+func uploadDeliveryPolicy(client *kc.Client) error {
+	existing, err := client.DescribeConfigMap(context.TODO(), deliveryapis.DeliveryPolicyConfigMapName)
+	if err == nil && len(existing.Items) > 0 {
+		return nil
+	}
+	policyData, err := json.MarshalIndent(deliveryapis.DefaultSupportPolicy(), "", "  ")
+	if err != nil {
+		return err
+	}
+	policy := &v1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       v1.KindConfigMap,
+			APIVersion: v1.SchemeGroupVersion.String(),
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: deliveryapis.DeliveryPolicyConfigMapName,
+		},
+		Data: map[string]string{
+			deliveryapis.DeliveryPolicyConfigMapKey: string(policyData),
+		},
+	}
+	return createOrUpdateConfigMap(client, policy)
 }
 
 func uploadCerts(client *kc.Client) error {
@@ -1569,4 +1912,47 @@ func clientCertList(pki, caName string, altNames, organization []string, commonN
 		certConfig = append(certConfig, conf)
 	}
 	return certConfig
+}
+
+// packageRegistrySource reports where the effective package registry came from.
+func (d *DeployOptions) packageRegistrySource() string {
+	switch {
+	case d.packageRegistryDefaulted && os.Getenv("KCZONE") != "":
+		return "KCZONE"
+	case d.packageRegistryDefaulted:
+		return "default"
+	case d.packageRegistryFlag != "" || d.packageRegistryFiles.Specified():
+		return "flag"
+	default:
+		return "deploy-config"
+	}
+}
+
+// precheckPackageRegistry verifies the effective package registry is reachable
+// and carries the bootstrap catalog before touching any node. Offline or
+// mirror environments must fail here quickly with actionable guidance instead
+// of timing out later during package transfer.
+func (d *DeployOptions) precheckPackageRegistry() error {
+	logger.Infof("============>PACKAGE-REGISTRY PRECHECK ...")
+	if d.packageRegistryConfig == nil {
+		return fmt.Errorf("package registry configuration is not resolved")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	opts, err := d.packageRegistryConfig.CraneOptions(ctx)
+	if err != nil {
+		return d.packageRegistryPrecheckError(err)
+	}
+	if _, err = crane.ListTags(d.packageRegistryConfig.Registry+"/"+deliveryapis.PackageRepository("bootstrap", "kubeclipper"), opts...); err != nil {
+		return d.packageRegistryPrecheckError(err)
+	}
+	logger.Infof("============>PACKAGE-REGISTRY PRECHECK OK!")
+	return nil
+}
+
+func (d *DeployOptions) packageRegistryPrecheckError(cause error) error {
+	return fmt.Errorf("PACKAGE-REGISTRY PRECHECK FAILED: package registry %q (%s) is unreachable or missing the bootstrap catalog: %w; "+
+		"run 'kcctl registry sync' or offline 'kcctl registry import --bundle <file>' to mirror the release into a local registry "+
+		"and pass --package-registry <that registry>",
+		d.deployConfig.PackageRegistry, d.packageRegistrySource(), cause)
 }

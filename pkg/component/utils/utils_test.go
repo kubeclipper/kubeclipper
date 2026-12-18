@@ -20,74 +20,23 @@ package utils
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"reflect"
 	"testing"
 
 	"github.com/golang/mock/gomock"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	mockcluster "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
-	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
-func TestResolveClusterImageRegistry(t *testing.T) {
-	t.Run("online cluster without registry uses component defaults", func(t *testing.T) {
-		registry, err := ResolveClusterImageRegistry(context.Background(), &v1.Cluster{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if registry.Host != "" {
-			t.Fatalf("registry host = %q, want empty", registry.Host)
-		}
-	})
-
-	t.Run("offline cluster without registry uses local images", func(t *testing.T) {
-		cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{common.AnnotationOffline: "true"}}}
-		registry, err := ResolveClusterImageRegistry(context.Background(), cluster, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if registry.Host != "" {
-			t.Fatalf("registry host = %q, want empty", registry.Host)
-		}
-	})
-}
-
-func TestResolveImageRegistryDefaultsToKubernetesRegistry(t *testing.T) {
-	registry, err := ResolveImageRegistry(context.Background(), "", nil)
-	if err != nil {
-		t.Fatal(err)
+func TestMissingClusterImageRegistryIsRejected(t *testing.T) {
+	if _, err := ResolveClusterImageRegistry(context.Background(), &v1.Cluster{}, nil); err == nil {
+		t.Fatal("expected missing registry error")
 	}
-	if registry.Host != v1.DefaultImageRegistry {
-		t.Fatalf("registry host = %q, want %q", registry.Host, v1.DefaultImageRegistry)
-	}
-}
-
-func TestGetClusterCRIRegistriesUsesLocalImagesForOfflineClusterWithoutRegistry(t *testing.T) {
-	cluster := &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{common.AnnotationOffline: "true"}}}
-	registries, err := GetClusterCRIRegistriesWithContext(context.Background(), cluster, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(registries) != 0 {
-		t.Fatalf("registries = %#v, want none", registries)
-	}
-	if cluster.ResolvedImageRegistry != "" {
-		t.Fatalf("resolved image registry = %q, want empty", cluster.ResolvedImageRegistry)
-	}
-}
-
-func TestGetClusterCRIRegistriesLeavesOnlineDefaultToComponent(t *testing.T) {
-	registries, err := GetClusterCRIRegistriesWithContext(context.Background(), &v1.Cluster{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(registries) != 0 {
-		t.Fatalf("registries = %#v, want none", registries)
+	if _, err := GetClusterCRIRegistriesWithContext(context.Background(), &v1.Cluster{}, nil); err == nil {
+		t.Fatal("expected missing registry error")
 	}
 }
 
@@ -129,72 +78,49 @@ func TestGetClusterCRIRegistries(t *testing.T) {
 func TestGetClusterCRIRegistriesRejectsConflictingResources(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	op := mockcluster.NewMockOperator(ctrl)
-	op.EXPECT().GetRegistry(gomock.Any(), "first").Return(&v1.Registry{RegistrySpec: v1.RegistrySpec{Scheme: "https", Host: "registry.example.com"}}, nil)
+	op.EXPECT().GetRegistry(gomock.Any(), "first").Return(&v1.Registry{RegistrySpec: v1.RegistrySpec{Scheme: "https", Host: "registry.example.com"}}, nil).Times(2)
 	op.EXPECT().GetRegistry(gomock.Any(), "second").Return(&v1.Registry{RegistrySpec: v1.RegistrySpec{Scheme: "http", Host: "registry.example.com"}}, nil)
 	first, second := "first", "second"
-	cluster := &v1.Cluster{ContainerRuntime: v1.ContainerRuntime{Registries: []v1.CRIRegistry{{RegistryRef: &first}, {RegistryRef: &second}}}}
+	cluster := &v1.Cluster{ImageRegistry: "first", ContainerRuntime: v1.ContainerRuntime{Registries: []v1.CRIRegistry{{RegistryRef: &first}, {RegistryRef: &second}}}}
 	if _, err := GetClusterCRIRegistriesWithContext(context.Background(), cluster, op); err == nil {
 		t.Fatal("expected conflicting registry configuration error")
 	}
 }
 
-func TestLoadImage(t *testing.T) {
-
-	type args struct {
-		ctx     context.Context
-		dryRun  bool
-		file    string
-		criType string
+func TestRegistryRepositoryPrefix(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	op := mockcluster.NewMockOperator(ctrl)
+	var registry v1.Registry
+	if err := json.Unmarshal([]byte(`{"host":"registry.example.com:5251","repositoryPrefix":"qualified/team","scheme":"https","auth":{"username":"u","password":"p"}}`), &registry); err != nil {
+		t.Fatal(err)
 	}
-	tests := []struct {
-		name string
-		args args
-	}{
-		{
-			name: "load a docker image",
-			args: args{
-				ctx:     context.TODO(),
-				dryRun:  true,
-				file:    "/demoPath",
-				criType: "docker",
-			},
-		},
-		{
-			name: "load a containerd image",
-			args: args{
-				ctx:     context.TODO(),
-				dryRun:  true,
-				file:    "/demoPath",
-				criType: "containerd",
-			},
-		},
+	op.EXPECT().GetRegistry(gomock.Any(), "default").Return(&registry, nil)
+	c := &v1.Cluster{ImageRegistry: "default"}
+	regs, err := GetClusterCRIRegistriesWithContext(context.Background(), c, op)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if err := LoadImage(tt.args.ctx, tt.args.dryRun, tt.args.file, tt.args.criType); err != nil {
-				t.Errorf("LoadImage() error = %v", err)
-			}
-		})
+	if c.ResolvedImageRegistry != "registry.example.com:5251/qualified/team" {
+		t.Fatalf("image repository = %q, prefix lost", c.ResolvedImageRegistry)
+	}
+	if len(regs) != 1 || regs[0].Host != "registry.example.com:5251" {
+		t.Fatalf("CRI host must not contain prefix: %#v", regs)
 	}
 }
 
-func TestReconcileDeletedCRIRegistry(t *testing.T) {
-	op := mockcluster.NewMockOperator(gomock.NewController(t))
-	gone, keep := "gone", "keep"
-	c := &v1.Cluster{ContainerRuntime: v1.ContainerRuntime{Registries: []v1.CRIRegistry{{RegistryRef: &gone}, {RegistryRef: &keep}}}}
-	missing := apierrors.NewNotFound(schema.GroupResource{Resource: "registries"}, gone)
-	op.EXPECT().GetRegistry(gomock.Any(), gone).Return(nil, missing).Times(2)
-	if _, err := GetClusterCRIRegistries(c, op); !apierrors.IsNotFound(err) {
-		t.Fatalf("missing registry accepted on create: %v", err)
+func TestCRIRegistriesIgnoreImagePrefixes(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	op := mockcluster.NewMockOperator(ctrl)
+	for _, entry := range []struct{ name, prefix string }{{"one", "team"}, {"two", "other"}, {"image", "images"}} {
+		op.EXPECT().GetRegistry(gomock.Any(), entry.name).Return(&v1.Registry{RegistrySpec: v1.RegistrySpec{Host: "registry.example.com", RepositoryPrefix: entry.prefix, Scheme: "https"}}, nil)
 	}
-	op.EXPECT().GetRegistry(gomock.Any(), keep).Return(&v1.Registry{RegistrySpec: v1.RegistrySpec{Host: "registry.example.com", Scheme: "https"}}, nil)
-	got, err := ReconcileClusterCRIRegistries(context.Background(), c, op)
-	if err != nil || len(got) != 1 || got[0].Host != "registry.example.com" || len(c.ContainerRuntime.Registries) != 1 || *c.ContainerRuntime.Registries[0].RegistryRef != keep {
-		t.Fatalf("registry cleanup: %v %v", got, err)
+	one, two := "one", "two"
+	c := &v1.Cluster{ImageRegistry: "image", ContainerRuntime: v1.ContainerRuntime{Registries: []v1.CRIRegistry{{RegistryRef: &one}, {RegistryRef: &two}}}}
+	regs, err := GetClusterCRIRegistriesWithContext(context.Background(), c, op)
+	if err != nil {
+		t.Fatal(err)
 	}
-	outage := errors.New("backend unavailable")
-	op.EXPECT().GetRegistry(gomock.Any(), keep).Return(nil, outage)
-	if _, err = ReconcileClusterCRIRegistries(context.Background(), c, op); !errors.Is(err, outage) || len(c.ContainerRuntime.Registries) != 1 {
-		t.Fatalf("lost registry on transient failure: %v", err)
+	if len(regs) != 1 || regs[0].RepositoryPrefix != "" || c.ResolvedImageRegistry != "registry.example.com/images" {
+		t.Fatalf("unexpected registry separation: %#v %s", regs, c.ResolvedImageRegistry)
 	}
 }

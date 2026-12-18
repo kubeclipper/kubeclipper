@@ -26,6 +26,7 @@ import (
 	models "github.com/kubeclipper/kubeclipper/pkg/models"
 	query "github.com/kubeclipper/kubeclipper/pkg/query"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	types "k8s.io/apimachinery/pkg/types"
 	watch "k8s.io/apimachinery/pkg/watch"
 )
 
@@ -734,17 +735,17 @@ func (mr *MockOperatorWriterMockRecorder) DeleteBackupPoint(ctx, name interface{
 }
 
 // DeleteCluster mocks base method.
-func (m *MockOperatorWriter) DeleteCluster(ctx context.Context, name string) error {
+func (m *MockOperatorWriter) DeleteCluster(ctx context.Context, name string, uid types.UID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteCluster", ctx, name)
+	ret := m.ctrl.Call(m, "DeleteCluster", ctx, name, uid)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // DeleteCluster indicates an expected call of DeleteCluster.
-func (mr *MockOperatorWriterMockRecorder) DeleteCluster(ctx, name interface{}) *gomock.Call {
+func (mr *MockOperatorWriterMockRecorder) DeleteCluster(ctx, name, uid interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCluster", reflect.TypeOf((*MockOperatorWriter)(nil).DeleteCluster), ctx, name)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCluster", reflect.TypeOf((*MockOperatorWriter)(nil).DeleteCluster), ctx, name, uid)
 }
 
 // DeleteCronBackup mocks base method.
@@ -776,9 +777,9 @@ func (mr *MockOperatorWriterMockRecorder) DeleteCronBackupCollection(ctx, query 
 }
 
 // DeleteDomain mocks base method.
-func (m *MockOperatorWriter) DeleteDomain(ctx context.Context, name string) error {
+func (m *MockOperatorWriter) DeleteDomain(ctx context.Context, domain *v1.Domain) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteDomain", ctx, name)
+	ret := m.ctrl.Call(m, "DeleteDomain", ctx, domain)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
@@ -1123,17 +1124,17 @@ func (mr *MockOperatorMockRecorder) DeleteCloudProvider(ctx, name interface{}) *
 }
 
 // DeleteCluster mocks base method.
-func (m *MockOperator) DeleteCluster(ctx context.Context, name string) error {
+func (m *MockOperator) DeleteCluster(ctx context.Context, name string, uid types.UID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteCluster", ctx, name)
+	ret := m.ctrl.Call(m, "DeleteCluster", ctx, name, uid)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // DeleteCluster indicates an expected call of DeleteCluster.
-func (mr *MockOperatorMockRecorder) DeleteCluster(ctx, name interface{}) *gomock.Call {
+func (mr *MockOperatorMockRecorder) DeleteCluster(ctx, name, uid interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCluster", reflect.TypeOf((*MockOperator)(nil).DeleteCluster), ctx, name)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCluster", reflect.TypeOf((*MockOperator)(nil).DeleteCluster), ctx, name, uid)
 }
 
 // DeleteCronBackup mocks base method.
@@ -1165,9 +1166,9 @@ func (mr *MockOperatorMockRecorder) DeleteCronBackupCollection(ctx, query interf
 }
 
 // DeleteDomain mocks base method.
-func (m *MockOperator) DeleteDomain(ctx context.Context, name string) error {
+func (m *MockOperator) DeleteDomain(ctx context.Context, domain *v1.Domain) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteDomain", ctx, name)
+	ret := m.ctrl.Call(m, "DeleteDomain", ctx, domain)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
@@ -2323,17 +2324,17 @@ func (mr *MockClusterWriterMockRecorder) CreateCluster(ctx, cluster interface{})
 }
 
 // DeleteCluster mocks base method.
-func (m *MockClusterWriter) DeleteCluster(ctx context.Context, name string) error {
+func (m *MockClusterWriter) DeleteCluster(ctx context.Context, name string, uid types.UID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteCluster", ctx, name)
+	ret := m.ctrl.Call(m, "DeleteCluster", ctx, name, uid)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // DeleteCluster indicates an expected call of DeleteCluster.
-func (mr *MockClusterWriterMockRecorder) DeleteCluster(ctx, name interface{}) *gomock.Call {
+func (mr *MockClusterWriterMockRecorder) DeleteCluster(ctx, name, uid interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCluster", reflect.TypeOf((*MockClusterWriter)(nil).DeleteCluster), ctx, name)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCluster", reflect.TypeOf((*MockClusterWriter)(nil).DeleteCluster), ctx, name, uid)
 }
 
 // UpdateCluster mocks base method.
@@ -3848,9 +3849,9 @@ func (mr *MockDNSWriterMockRecorder) CreateDomain(ctx, domain interface{}) *gomo
 }
 
 // DeleteDomain mocks base method.
-func (m *MockDNSWriter) DeleteDomain(ctx context.Context, name string) error {
+func (m *MockDNSWriter) DeleteDomain(ctx context.Context, domain *v1.Domain) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteDomain", ctx, name)
+	ret := m.ctrl.Call(m, "DeleteDomain", ctx, domain)
 	ret0, _ := ret[0].(error)
 	return ret0
 }

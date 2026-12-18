@@ -20,6 +20,8 @@ package utils
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
@@ -35,39 +37,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/cmdutil"
 )
-
-// LoadImage decompress and load image
-func LoadImage(ctx context.Context, dryRun bool, file, criType string) error {
-	//_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "gzip", "-df", file)
-	//if err != nil {
-	//	return err
-	//}
-	//
-	//file = strings.ReplaceAll(file, ".gz", "")
-
-	switch criType {
-	case "containerd":
-		// ctr --namespace k8s.io image import --all-platforms xxx/images.tar
-		// Why need set `--all-platforms` flag?
-		// This prevents unexpected errors due to the incorrect schema type declaration of the mirroring system that cannot be imported normally.
-		_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "nerdctl", "-n", "k8s.io", "load", "-i", file)
-		if err != nil {
-			return err
-		}
-	case "docker":
-		// docker load -i xxx/images.tar
-		_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "docker", "load", "-i", file)
-		if err != nil {
-			return err
-		}
-	}
-
-	_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "rm", "-rf", file)
-
-	return err
-}
 
 func RetryFunc(ctx context.Context, opts component.Options, intervalTime time.Duration, funcName string, fn func(ctx context.Context, opts component.Options) error) error {
 	for {
@@ -130,7 +100,6 @@ func NewMetadata(c *v1.Cluster) *component.ExtraMetadata {
 	return &component.ExtraMetadata{
 		ClusterName:        c.Name,
 		ClusterStatus:      c.Status.Phase,
-		Offline:            c.Offline(),
 		ImageRegistry:      imageRegistry,
 		CRI:                c.ContainerRuntime.Type,
 		KubeVersion:        c.KubernetesVersion,
@@ -146,51 +115,45 @@ func GetClusterCRIRegistries(c *v1.Cluster, op cluster.Operator) ([]v1.RegistryS
 }
 
 func GetClusterCRIRegistriesWithContext(ctx context.Context, c *v1.Cluster, op cluster.Operator) ([]v1.RegistrySpec, error) {
-	return GetClusterCRIRegistriesForMode(ctx, c, c.Offline(), op)
+	return resolveClusterCRIRegistries(ctx, c, op, false)
 }
 
-// GetClusterCRIRegistriesForMode returns the CRI registry configuration for an image source mode.
-func GetClusterCRIRegistriesForMode(ctx context.Context, c *v1.Cluster, offline bool, op cluster.Operator) ([]v1.RegistrySpec, error) {
-	return resolveCRIRegistries(ctx, c, offline, op, false)
-}
-
-// ReconcileClusterCRIRegistries prunes deleted optional references on a writable
-// cluster copy. Creation and explicit updates still require every registry.
+// ReconcileClusterCRIRegistries removes deleted optional Registry references
+// from the supplied cluster copy and returns the desired node configuration.
 func ReconcileClusterCRIRegistries(ctx context.Context, c *v1.Cluster, op cluster.Operator) ([]v1.RegistrySpec, error) {
-	return resolveCRIRegistries(ctx, c, c.Offline(), op, true)
+	return resolveClusterCRIRegistries(ctx, c, op, true)
 }
 
-func resolveCRIRegistries(ctx context.Context, c *v1.Cluster, offline bool,
-	op cluster.Operator, allowDeleted bool) ([]v1.RegistrySpec, error) {
-	imageRegistry, err := ResolveImageRegistryForMode(ctx, offline, c.ImageRegistry, op)
+func resolveClusterCRIRegistries(ctx context.Context, c *v1.Cluster, op cluster.Operator, pruneDeleted bool) ([]v1.RegistrySpec, error) {
+	imageRegistry, err := ResolveImageRegistry(ctx, c.ImageRegistry, op)
 	if err != nil {
 		return nil, err
 	}
-	c.ResolvedImageRegistry = imageRegistry.Host
+	c.ResolvedImageRegistry = imageRegistry.ImageRepository()
 	registries := make([]v1.RegistrySpec, 0, len(c.ContainerRuntime.Registries)+1)
 	if imageRegistry.Host != "" {
+		imageRegistry.RepositoryPrefix = ""
 		registries = append(registries, imageRegistry)
 	}
-	var retained []v1.CRIRegistry
 	explicitHosts := make(map[string]v1.RegistrySpec)
+	var retained []v1.CRIRegistry
 	for _, ref := range c.ContainerRuntime.Registries {
 		if ref.RegistryRef == nil || strings.TrimSpace(*ref.RegistryRef) == "" {
 			return nil, fmt.Errorf("container runtime registryRef must not be empty")
 		}
 		registry, err := op.GetRegistry(ctx, *ref.RegistryRef)
-		if allowDeleted && apierrors.IsNotFound(err) {
+		if pruneDeleted && apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("get cri registry %s: %w", *ref.RegistryRef, err)
 		}
-		if allowDeleted {
-			retained = append(retained, ref)
-		}
 		spec, err := normalizeRegistrySpec(registry.RegistrySpec)
 		if err != nil {
 			return nil, fmt.Errorf("cri registry %s: %w", *ref.RegistryRef, err)
 		}
+		spec.RepositoryPrefix = ""
+		retained = append(retained, ref)
 		if existing, ok := explicitHosts[spec.Host]; ok {
 			if !reflect.DeepEqual(existing, spec) {
 				return nil, fmt.Errorf("cri registry %s: registry host %s has conflicting configuration", *ref.RegistryRef, spec.Host)
@@ -199,49 +162,32 @@ func resolveCRIRegistries(ctx context.Context, c *v1.Cluster, offline bool,
 		}
 		explicitHosts[spec.Host] = spec
 	}
-	registries = mergeCRIRegistries(registries, explicitHosts)
-	if allowDeleted && len(retained) != len(c.ContainerRuntime.Registries) {
+	explicitHostOrder := make([]string, 0, len(explicitHosts))
+	for explicitHost := range explicitHosts {
+		explicitHostOrder = append(explicitHostOrder, explicitHost)
+	}
+	sort.Strings(explicitHostOrder)
+	for _, host := range explicitHostOrder {
+		registries = replaceRegistryByHost(registries, explicitHosts[host])
+	}
+	sort.Slice(registries, func(i, j int) bool {
+		return registries[i].Host < registries[j].Host
+	})
+	if pruneDeleted && len(retained) != len(c.ContainerRuntime.Registries) {
 		c.ContainerRuntime.Registries = retained
 	}
 	return registries, nil
 }
 
-func mergeCRIRegistries(registries []v1.RegistrySpec, explicitHosts map[string]v1.RegistrySpec) []v1.RegistrySpec {
-	for _, reg := range registries {
-		if _, overridden := explicitHosts[reg.Host]; !overridden {
-			explicitHosts[reg.Host] = reg
-		}
-	}
-	registries = registries[:0]
-	for _, reg := range explicitHosts {
-		registries = append(registries, reg)
-	}
-	sort.Slice(registries, func(i, j int) bool {
-		return registries[i].Host < registries[j].Host
-	})
-	return registries
-}
-
-// ResolveClusterImageRegistry resolves only an explicitly selected registry.
-// Component-specific defaults are applied later when the cluster steps render.
+// ResolveClusterImageRegistry resolves the cluster's saved image registry.
 func ResolveClusterImageRegistry(ctx context.Context, c *v1.Cluster, op cluster.Operator) (v1.RegistrySpec, error) {
-	return ResolveImageRegistryForMode(ctx, c.Offline(), c.ImageRegistry, op)
-}
-
-// ResolveImageRegistryForMode returns an empty registry when no registry resource
-// is explicitly selected. Online components apply their own defaults, including
-// the configured agent-side image repository mirror.
-func ResolveImageRegistryForMode(ctx context.Context, _ bool, name string, op cluster.Operator) (v1.RegistrySpec, error) {
-	if strings.TrimSpace(name) == "" {
-		return v1.RegistrySpec{}, nil
-	}
-	return ResolveImageRegistry(ctx, name, op)
+	return ResolveImageRegistry(ctx, c.ImageRegistry, op)
 }
 
 func ResolveImageRegistry(ctx context.Context, name string, op cluster.Operator) (v1.RegistrySpec, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return v1.RegistrySpec{Scheme: "https", Host: v1.DefaultImageRegistry}, nil
+		return v1.RegistrySpec{}, fmt.Errorf("imageRegistry must reference a Registry object")
 	}
 	registry, err := op.GetRegistry(ctx, name)
 	if err != nil {
@@ -266,10 +212,22 @@ func normalizeRegistrySpec(item v1.RegistrySpec) (v1.RegistrySpec, error) {
 	if strings.Contains(item.Host, "://") || strings.Contains(item.Host, "/") {
 		return v1.RegistrySpec{}, fmt.Errorf("registry host %q must not include a scheme or path", item.Host)
 	}
+	if err := item.ValidateImageRepository(); err != nil {
+		return v1.RegistrySpec{}, err
+	}
 	return item, nil
 }
 
-// RegistriesEqual compares sorted registries by value, treating nil and empty lists alike.
+func replaceRegistryByHost(registries []v1.RegistrySpec, item v1.RegistrySpec) []v1.RegistrySpec {
+	result := registries[:0]
+	for i := range registries {
+		if registries[i].Host != item.Host {
+			result = append(result, registries[i])
+		}
+	}
+	return append(result, item)
+}
+
 func RegistriesEqual(a, b []v1.RegistrySpec) bool {
 	if len(a) != len(b) {
 		return false
@@ -280,4 +238,13 @@ func RegistriesEqual(a, b []v1.RegistrySpec) bool {
 		}
 	}
 	return true
+}
+
+// RegistryTargetHash identifies the configuration sent to a component operation.
+func RegistryTargetHash(registries []v1.RegistrySpec) (string, error) {
+	data, err := json.Marshal(registries)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }

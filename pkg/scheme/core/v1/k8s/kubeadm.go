@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -35,12 +36,16 @@ import (
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/homedir"
 
 	"github.com/kubeclipper/kubeclipper/pkg/agent/config"
 	"github.com/kubeclipper/kubeclipper/pkg/component"
+	componentcommon "github.com/kubeclipper/kubeclipper/pkg/component/common"
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
+	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/downloader"
@@ -117,35 +122,43 @@ var (
 )
 
 type Package struct {
-	Offline       bool   `json:"offline"`
-	Version       string `json:"version"`
-	CriType       string `json:"criType"`
-	ImageRegistry string `json:"imageRegistry"`
-	KubeletDir    string `json:"kubeletDir"`
+	Version       string                         `json:"version"`
+	Arch          string                         `json:"arch,omitempty"`
+	CriType       string                         `json:"criType"`
+	ImageRegistry string                         `json:"imageRegistry"`
+	KubeletDir    string                         `json:"kubeletDir"`
+	Transport     deliveryapis.TransportRef      `json:"transport,omitempty"`
+	Contents      []deliveryapis.ArtifactContent `json:"contents,omitempty"`
 }
 
 type KubeadmConfig struct {
 	ClusterConfigAPIVersion string `json:"clusterConfigAPIVersion"`
 	// If both Docker and containerd are detected, Docker takes precedence,so we must specify cri.
 	// https://v1-20.docs.kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/#installing-runtime
-	ContainerRuntime      string          `json:"containerRuntime"`
-	Etcd                  v1.Etcd         `json:"etcd"`
-	Networking            v1.Networking   `json:"networking"`
-	KubeProxy             v1.KubeProxy    `json:"kubeProxy"`
-	Kubelet               v1.Kubelet      `json:"kubelet"`
-	ClusterName           string          `json:"clusterName"`
-	KubernetesVersion     string          `json:"kubernetesVersion"`
-	ControlPlaneEndpoint  string          `json:"controlPlaneEndpoint"`
-	CertSANs              []string        `json:"certSANs"`
-	ImageRegistry         string          `json:"imageRegistry"`
-	Offline               bool            `json:"offline"`
-	IsControlPlane        bool            `json:"isControlPlane,omitempty"`
-	CACertHashes          string          `json:"caCertHashes,omitempty"`
-	BootstrapToken        string          `json:"bootstrapToken,omitempty"`
-	CertificateKey        string          `json:"certificateKey,omitempty"`
-	AdvertiseAddress      string          `json:"advertiseAddress,omitempty"`
-	FeatureGates          map[string]bool `json:"featureGates,omitempty"`
-	IgnorePreflightErrors []string        `json:"ignorePreflightErrors,omitempty"`
+	ContainerRuntime            string          `json:"containerRuntime"`
+	Etcd                        v1.Etcd         `json:"etcd"`
+	Networking                  v1.Networking   `json:"networking"`
+	KubeProxy                   v1.KubeProxy    `json:"kubeProxy"`
+	Kubelet                     v1.Kubelet      `json:"kubelet"`
+	ClusterName                 string          `json:"clusterName"`
+	KubernetesVersion           string          `json:"kubernetesVersion"`
+	ControlPlaneEndpoint        string          `json:"controlPlaneEndpoint"`
+	CertSANs                    []string        `json:"certSANs"`
+	ImageRegistry               string          `json:"imageRegistry"`
+	IsControlPlane              bool            `json:"isControlPlane,omitempty"`
+	CACertHashes                string          `json:"caCertHashes,omitempty"`
+	BootstrapToken              string          `json:"bootstrapToken,omitempty"`
+	CertificateKey              string          `json:"certificateKey,omitempty"`
+	AdvertiseAddress            string          `json:"advertiseAddress,omitempty"`
+	FeatureGates                map[string]bool `json:"featureGates,omitempty"`
+	IncludeUpgradeConfiguration bool            `json:"includeUpgradeConfiguration,omitempty"`
+	// FeatureGatesArg is the sorted "k=v,k=v" form handed to the kubeadm-
+	// managed components. kubeadm v1beta4 no longer accepts a top-level
+	// ClusterConfiguration featureGates map — it rejects every name with
+	// "not a valid feature name" — so the gates travel as component
+	// extraArgs instead (R24).
+	FeatureGatesArg       string   `json:"featureGatesArg,omitempty"`
+	IgnorePreflightErrors []string `json:"ignorePreflightErrors,omitempty"`
 }
 
 type ControlPlane struct {
@@ -172,7 +185,7 @@ type ClusterNode struct {
 
 type Health struct {
 	KubernetesVersion string
-	*kubernetes.Clientset
+	Clientset         kubernetes.Interface `json:"-"`
 }
 
 // KubeConfigToken returns the credential used by kc-server to access a
@@ -202,82 +215,127 @@ func (stepper *Package) NewInstance() component.ObjectMeta {
 }
 
 func (stepper *Package) Install(ctx context.Context, opts component.Options) ([]byte, error) {
-	instance, err := downloader.NewInstance(ctx, K8s, stepper.Version, runtime.GOARCH, !stepper.Offline, opts.DryRun)
-	if err != nil {
+	if stepper.Transport.Type != "" {
+		return stepper.installResolved(ctx, opts)
+	}
+	if resolved, ok := componentcommon.FindResolvedComponent(component.GetResolvedArtifactPlan(ctx), K8s, K8s, stepper.Version); ok {
+		stepper.Arch = resolved.Arch
+		stepper.Transport = resolved.Transport
+		stepper.Contents = resolved.Contents
+		return stepper.installResolved(ctx, opts)
+	}
+	return nil, fmt.Errorf("install Kubernetes %s requires resolved OCI artifact transport", stepper.Version)
+}
+
+func (stepper *Package) installResolved(ctx context.Context, opts component.Options) ([]byte, error) {
+	if err := downloadAndUnpackResolvedPackage(ctx, stepper, opts); err != nil {
 		return nil, err
 	}
-	// In offline mode without a repository, load the packaged image archive.
-	if stepper.Offline && stepper.ImageRegistry == "" {
-		imageSrc, err := instance.DownloadImages()
-		if err != nil {
-			return nil, err
-		}
-		if err = utils.LoadImage(ctx, opts.DryRun, imageSrc, stepper.CriType); err != nil {
-			return nil, err
-		}
-		logger.Info("image tarball decompress successfully")
-	}
-	// create kubelet config dir
-	err = os.MkdirAll(Kubelet10KubeadmDir, 0755)
-	if err != nil {
+	if err := stepper.enableKubeletService(ctx, opts.DryRun); err != nil {
 		return nil, err
 	}
-	// install configs.tar.gz
-	if _, err = instance.DownloadAndUnpackConfigs(); err != nil {
-		return nil, err
-	}
-	// enable kubelet
-	if err = stepper.enableKubeletService(ctx, opts.DryRun); err != nil {
-		return nil, err
-	}
-	logger.Debug("k8s packages offline install successfully")
+	logger.Debug("k8s packages resolved install successfully")
 	return nil, nil
+}
+
+func fetchResolvedPackage(ctx context.Context, stepper *Package, opts component.Options) (deliveryfetcher.ComponentFetchResult, error) {
+	contents := packageConfigContents(stepper.Contents)
+	return deliveryfetcher.FetchComponent(ctx, runtime.GOARCH, deliveryapis.ResolvedComponent{
+		Kind:      K8s,
+		Name:      K8s,
+		Version:   stepper.Version,
+		Arch:      stepper.Arch,
+		Transport: stepper.Transport,
+		Contents:  contents,
+	}, opts.DryRun)
+}
+
+func downloadAndUnpackResolvedPackage(ctx context.Context, stepper *Package, opts component.Options) error {
+	result, err := fetchResolvedPackage(ctx, stepper, opts)
+	if err != nil {
+		return err
+	}
+	defer result.Release()
+	if err = os.MkdirAll(Kubelet10KubeadmDir, 0755); err != nil {
+		if !opts.DryRun {
+			return err
+		}
+	}
+	configs := result.Files[deliveryapis.ContentConfigs]
+	if configs == "" {
+		return fmt.Errorf("resolved k8s configs content is missing")
+	}
+	if _, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "bash", "-c", fmt.Sprintf("tar -zxvf %s -C /", configs)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func packageConfigContents(contents []deliveryapis.ArtifactContent) []deliveryapis.ArtifactContent {
+	if len(contents) == 0 {
+		return []deliveryapis.ArtifactContent{{Name: deliveryapis.ContentConfigs, File: downloader.ConfigFilename}}
+	}
+	return contents
 }
 
 func (stepper *Package) Uninstall(ctx context.Context, opts component.Options) ([]byte, error) {
 	stepper.disableKubeletService(ctx, opts.DryRun)
 
 	// remove related binary configuration files
-	instance, err := downloader.NewInstance(ctx, K8s, stepper.Version, runtime.GOARCH, !stepper.Offline, opts.DryRun)
-	if err != nil {
-		return nil, err
-	}
-	if err = instance.RemoveAll(); err != nil {
+	if err := downloader.CleanupPackage(K8s, K8s, stepper.Version, archOrRuntime(stepper.Arch), opts.DryRun); err != nil {
 		logger.Error("remove k8s configs and images compressed files failed", zap.Error(err))
 	}
 
-	if err = os.Remove(filepath.Join(KubeletDefaultDataDir, "config.yaml")); err != nil {
+	if err := removeKubeletConfig(filepath.Join(KubeletDefaultDataDir, "config.yaml"), opts.DryRun); err != nil {
 		logger.Errorf("remove config.yaml failed,err:%v", err.Error())
 	}
 
-	err = unmountKubeletDirectory(stepper.KubeletDir)
+	err := unmountKubeletDirectory(stepper.KubeletDir)
 	if err != nil {
 		logger.Warn("unmount kubelet dir failed", zap.Error(err))
 		return nil, err
 	}
-	if _, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "rm", "-rf", stepper.KubeletDir); err != nil {
+	if _, err := cmdutil.RunCmdWithContext(ctx, opts.DryRun, "rm", "-rf", stepper.KubeletDir); err != nil {
 		logger.Warn("clean kubelet dir failed", zap.Error(err))
 	}
 	// reload systemd daemon
-	if err = systemctl.ReloadDeamon(ctx); err != nil {
+	if err := systemctl.ReloadDeamon(ctx); err != nil {
 		logger.Warn("failed to reload systemd daemon", zap.Error(err))
 	}
 
 	return nil, nil
 }
 
+func removeKubeletConfig(path string, dryRun bool) error {
+	if dryRun {
+		return nil
+	}
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func archOrRuntime(arch string) string {
+	if arch != "" {
+		return deliveryapis.DefaultPackageOS + "-" + arch
+	}
+	return deliveryapis.DefaultPackageOS + "-" + runtime.GOARCH
+}
+
 func (stepper *Package) enableKubeletService(ctx context.Context, dryRun bool) error {
+	if dryRun {
+		logger.Debugf("dry run enable and restart systemd unit %s", kubeletSystemdUnitName)
+		return nil
+	}
+
 	// chmod 711
 	files := []string{"kubelet-pre-start.sh", "kubelet", "kubeadm", "kubectl", "conntrack"}
 	for _, f := range files {
 		if err := os.Chmod(filepath.Join(KubeBinaryDir, f), 0711); err != nil {
 			return err
 		}
-	}
-
-	if dryRun {
-		logger.Debugf("dry run enable and restart systemd unit %s", kubeletSystemdUnitName)
-		return nil
 	}
 
 	if err := systemctl.ReloadDeamon(ctx); err != nil {
@@ -335,6 +393,7 @@ func (stepper KubeadmConfig) Install(ctx context.Context, opts component.Options
 		return nil, err
 	}
 	stepper.ClusterConfigAPIVersion = apiVersion
+	stepper.FeatureGatesArg = renderFeatureGatesArg(stepper.FeatureGates)
 	if stepper.Kubelet.RootDir == "" {
 		stepper.Kubelet.RootDir = KubeletDefaultDataDir
 	}
@@ -393,18 +452,14 @@ func (stepper KubeadmConfig) Render(ctx context.Context, opts component.Options)
 		return err
 	}
 	stepper.ClusterConfigAPIVersion = apiVersion
+	stepper.FeatureGatesArg = renderFeatureGatesArg(stepper.FeatureGates)
 	stepper.Networking.Services.CIDRBlocks = []string{strings.Join(stepper.Networking.Services.CIDRBlocks, ",")}
 	stepper.Networking.Pods.CIDRBlocks = []string{strings.Join(stepper.Networking.Pods.CIDRBlocks, ",")}
 
 	if stepper.Kubelet.RootDir == "" {
 		stepper.Kubelet.RootDir = KubeletDefaultDataDir
 	}
-	// Use the configured online mirror when no image repository is provided.
-	if !stepper.Offline && stepper.ImageRegistry == "" {
-		stepper.ImageRegistry = component.GetRepoMirror(ctx)
-		logger.Info("render kubernetes config, the default repo mirror proxy will be used",
-			zap.String("image_repository", stepper.ImageRegistry))
-	}
+
 	agentIP, err := stepper.getAgentNodeIP()
 	if err != nil {
 		logger.Errorf("get node ip failed: %s", err.Error())
@@ -421,6 +476,9 @@ func (stepper KubeadmConfig) Render(ctx context.Context, opts component.Options)
 }
 
 func (stepper *KubeadmConfig) renderTo(w io.Writer) error {
+	// Derive the arg here as well so a directly constructed stepper (tests,
+	// dry-run) renders the same config as the Render path.
+	stepper.FeatureGatesArg = renderFeatureGatesArg(stepper.FeatureGates)
 	at := tmplutil.New()
 	_, err := at.RenderTo(w, kubeadmTemplate, stepper)
 	return err
@@ -433,6 +491,24 @@ func (stepper *KubeadmConfig) renderJoin(w io.Writer) error {
 }
 
 // TODO: use kubeadm migrate
+// renderFeatureGatesArg renders the gates in a deterministic order so the
+// rendered kubeadm config is stable across runs.
+func renderFeatureGatesArg(gates map[string]bool) string {
+	if len(gates) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(gates))
+	for k := range gates {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("%s=%t", k, gates[k]))
+	}
+	return strings.Join(pairs, ",")
+}
+
 func (stepper *KubeadmConfig) matchClusterConfigAPIVersion() (string, error) {
 	version := stepper.KubernetesVersion
 
@@ -491,7 +567,7 @@ func (stepper *ControlPlane) Install(ctx context.Context, opts component.Options
 		logger.Warnf("clean init node env error: %s", err.Error())
 	}
 
-	err = stepper.externalCa(ctx, opts)
+	err = stepper.externalCa(filepath.Join(K8SDefaultConfigDir, "pki"), opts.DryRun)
 	if err != nil {
 		return nil, err
 	}
@@ -546,31 +622,44 @@ func (stepper *ControlPlane) Install(ctx context.Context, opts component.Options
 	return []byte(fmt.Sprintf("%s,%s", joinControlPlaneCMD, joinWorkerCMD)), nil
 }
 
-func (stepper *ControlPlane) externalCa(ctx context.Context, opts component.Options) error {
-	if stepper.ExternalCaCert != "" && stepper.ExternalCaKey != "" {
-		certBytes, err := base64.StdEncoding.DecodeString(stepper.ExternalCaCert)
-		if err != nil {
-			return fmt.Errorf("external ca-cert file decode failed: %v", err)
-		}
-		keyBytes, err := base64.StdEncoding.DecodeString(stepper.ExternalCaKey)
-		if err != nil {
-			return fmt.Errorf("external ca-key file decode failed: %v", err)
-		}
-
-		caDir := fmt.Sprintf("%s/pki", K8SDefaultConfigDir)
-		cmdList := []string{
-			fmt.Sprintf("mkdir -p %s", caDir),
-			fmt.Sprintf(`echo "%s" > %s/ca.crt`, string(certBytes), caDir),
-			fmt.Sprintf(`echo "%s" > %s/ca.key`, string(keyBytes), caDir),
-		}
-		for _, cmd := range cmdList {
-			_, err := cmdutil.RunCmdWithContext(ctx, opts.DryRun, "bash", "-c", cmd)
-			if err != nil {
-				return err
-			}
-		}
+func (stepper *ControlPlane) externalCa(directory string, dryRun bool) error {
+	if stepper.ExternalCaCert == "" || stepper.ExternalCaKey == "" {
+		return nil
 	}
-
+	cert, err := base64.StdEncoding.DecodeString(stepper.ExternalCaCert)
+	if err != nil {
+		return fmt.Errorf("decode external CA certificate: %w", err)
+	}
+	key, err := base64.StdEncoding.DecodeString(stepper.ExternalCaKey)
+	if err != nil {
+		return fmt.Errorf("decode external CA key: %w", err)
+	}
+	if dryRun {
+		return nil
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fmt.Errorf("create external CA directory: %w", err)
+	}
+	// Shell command arguments are recorded in Operation logs.
+	// Write the private key directly and restrict the mode before replacing its contents.
+	keyPath := filepath.Join(directory, "ca.key")
+	f, err := os.OpenFile(keyPath, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("open external CA key: %w", err)
+	}
+	defer f.Close()
+	if err := f.Chmod(0600); err != nil {
+		return fmt.Errorf("secure external CA key: %w", err)
+	}
+	if err := f.Truncate(0); err != nil {
+		return fmt.Errorf("truncate external CA key: %w", err)
+	}
+	if _, err := f.Write(key); err != nil {
+		return fmt.Errorf("write external CA key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "ca.crt"), cert, 0644); err != nil {
+		return fmt.Errorf("write external CA certificate: %w", err)
+	}
 	return nil
 }
 
@@ -898,13 +987,35 @@ func (stepper *Health) Install(ctx context.Context, opts component.Options) (b [
 		return nil, fmt.Errorf("failed to create clientset: %v", err)
 	}
 
-	for _, fn := range []func(ctx context.Context, opts component.Options) error{stepper.allNodesReady, stepper.kubeSystemPodsReady} {
-		if err = utils.RetryFunc(ctx, opts, 10*time.Second, "allNodeReady", fn); err != nil {
-			return
-		}
-	}
+	return nil, stepper.waitForReady(ctx, opts, 10*time.Second)
+}
 
-	return
+func (stepper *Health) waitForReady(ctx context.Context, opts component.Options, interval time.Duration) error {
+	var lastErr error
+	err := wait.PollImmediateUntilWithContext(ctx, interval, func(ctx context.Context) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		lastErr = stepper.allNodesReady(ctx, opts)
+		if podErr := stepper.kubeSystemPodsReady(ctx, opts); podErr != nil {
+			if lastErr == nil {
+				lastErr = podErr
+			} else {
+				lastErr = fmt.Errorf("%v; %w", lastErr, podErr)
+			}
+		}
+		if lastErr != nil {
+			logger.Warnf("waiting for cluster health: %v", lastErr)
+		}
+		return lastErr == nil, nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return fmt.Errorf("cluster health wait ended: %w; last observation: %v", err, lastErr)
+	}
+	return nil
 }
 
 func (*KubeConfigToken) NewInstance() component.ObjectMeta {
@@ -916,11 +1027,30 @@ func (*KubeConfigToken) Install(ctx context.Context, _ component.Options) ([]byt
 	if err != nil {
 		return nil, fmt.Errorf("build kube clientset: %w", err)
 	}
-	secret, err := clientset.CoreV1().Secrets("kube-system").Get(ctx, "kc-server-secret", metav1.GetOptions{})
+	return waitForKubeConfigToken(ctx, func(ctx context.Context) (*corev1.Secret, error) {
+		return clientset.CoreV1().Secrets("kube-system").Get(ctx, "kc-server-secret", metav1.GetOptions{})
+	})
+}
+
+func waitForKubeConfigToken(ctx context.Context, getSecret func(context.Context) (*corev1.Secret, error)) ([]byte, error) {
+	var token []byte
+	var tokenErr error
+	err := wait.PollImmediateUntilWithContext(ctx, 500*time.Millisecond, func(ctx context.Context) (bool, error) {
+		secret, err := getSecret(ctx)
+		if err != nil {
+			return false, fmt.Errorf("get kc-server ServiceAccount secret: %w", err)
+		}
+		// The token controller populates the existing Secret asynchronously.
+		token, tokenErr = kubeConfigTokenFromSecret(secret)
+		return tokenErr == nil, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("get kc-server ServiceAccount secret: %w", err)
+		if tokenErr != nil && ctx.Err() != nil {
+			return nil, fmt.Errorf("wait for kc-server ServiceAccount token: %v: %w", tokenErr, ctx.Err())
+		}
+		return nil, err
 	}
-	return kubeConfigTokenFromSecret(secret)
+	return token, nil
 }
 
 func kubeConfigTokenFromSecret(secret *corev1.Secret) ([]byte, error) {
@@ -952,13 +1082,12 @@ func (stepper *Health) allNodesReady(ctx context.Context, opts component.Options
 	if err != nil {
 		return fmt.Errorf("failed to get nodes: %v", err)
 	}
+	if len(nodes.Items) == 0 {
+		return fmt.Errorf("no cluster nodes have registered")
+	}
 	for _, node := range nodes.Items {
-		for _, condition := range node.Status.Conditions {
-			if condition.Type == corev1.NodeReady && condition.Status != corev1.ConditionTrue {
-				err = fmt.Errorf("node %s is not ready", node.Name)
-				logger.Warn(err.Error())
-				return
-			}
+		if !nodeReady(&node) {
+			return fmt.Errorf("node %s is not ready", node.Name)
 		}
 	}
 
@@ -972,12 +1101,28 @@ func (stepper *Health) kubeSystemPodsReady(ctx context.Context, opts component.O
 	if err != nil {
 		return fmt.Errorf("failed to get pods: %v", err)
 	}
+	if len(pods.Items) == 0 {
+		return fmt.Errorf("no kube-system Pods have been created")
+	}
 	for _, pod := range pods.Items {
-		if pod.Status.Phase != corev1.PodRunning {
-			err = fmt.Errorf("pod %s is not running", utils.NamespacedKey(pod.Namespace, pod.Name))
-			logger.Warn(err.Error())
-			return
+		if pod.Status.Phase == corev1.PodSucceeded {
+			continue
 		}
+		ready := false
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+				ready = true
+			}
+		}
+		if pod.Status.Phase == corev1.PodRunning && ready && pod.DeletionTimestamp == nil {
+			continue
+		}
+		for _, status := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
+			if status.State.Waiting != nil {
+				return fmt.Errorf("pod %s container %s image %s: %s", utils.NamespacedKey(pod.Namespace, pod.Name), status.Name, status.Image, status.State.Waiting.Reason)
+			}
+		}
+		return fmt.Errorf("pod %s is not ready (phase %s)", utils.NamespacedKey(pod.Namespace, pod.Name), pod.Status.Phase)
 	}
 
 	logger.Info("all Pods in kube-system namespace are ready")

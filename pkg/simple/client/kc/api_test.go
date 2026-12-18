@@ -65,6 +65,28 @@ func TestListOperationTasksFiltersByOperationUID(t *testing.T) {
 	}
 }
 
+func TestClusterKubeconfigUsesDirectAndProxyEndpoints(t *testing.T) {
+	for _, proxy := range []bool{false, true} {
+		var request *http.Request
+		client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			request = r
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("kind: Config\n"))
+		})
+		data, err := client.ClusterKubeconfig(context.Background(), "demo", proxy)
+		if err != nil || string(data) != "kind: Config\n" {
+			t.Fatalf("kubeconfig = %q, err = %v", data, err)
+		}
+		if request.Method != http.MethodGet || request.URL.Path != clustersPath+"/demo/kubeconfig" {
+			t.Fatalf("request = %s %s", request.Method, request.URL)
+		}
+		value := request.URL.Query().Get("proxy")
+		if proxy && value != "true" || !proxy && value != "" {
+			t.Fatalf("proxy option = %q for proxy=%t", value, proxy)
+		}
+	}
+}
+
 func TestListOperationsUsesV2ListOptions(t *testing.T) {
 	var request *http.Request
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -132,5 +154,19 @@ func TestOperationControlUsesCASPreconditions(t *testing.T) {
 				t.Fatalf("body = %#v", body)
 			}
 		})
+	}
+}
+
+func TestSubmitClusterUpgradeReturnsReservation(t *testing.T) {
+	cli := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != clustersPath+"/demo/upgrade" {
+			t.Errorf("unexpected request: %v", r.URL)
+		}
+		w.Header().Set("X-Operation-Name", "owned-upgrade")
+		w.WriteHeader(http.StatusOK)
+	})
+	name, err := cli.SubmitClusterUpgrade(context.Background(), "demo", nil)
+	if err != nil || name != "owned-upgrade" {
+		t.Fatalf("got name %q, err %v", name, err)
 	}
 }

@@ -22,14 +22,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
+	"time"
 
 	apimachineryversion "k8s.io/apimachinery/pkg/version"
 
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/apis/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/oplog"
 	"github.com/kubeclipper/kubeclipper/pkg/platformstatus"
+	"github.com/kubeclipper/kubeclipper/pkg/query"
 
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	iamv1 "github.com/kubeclipper/kubeclipper/pkg/scheme/iam/v1"
@@ -48,6 +52,7 @@ const (
 	usersPath            = "/api/iam.kubeclipper.io/v1/users"
 	rolesPath            = "/api/iam.kubeclipper.io/v1/roles"
 	platformPath         = "/api/config.kubeclipper.io/v1/template"
+	deliveryPolicyPath   = "/api/config.kubeclipper.io/v1/deliverypolicy"
 	publicKeyPath        = "/api/config.kubeclipper.io/v1/terminal.key"
 	versionPath          = "/version"
 	componentMetaPath    = "/api/config.kubeclipper.io/v1/componentmeta"
@@ -176,6 +181,20 @@ func (cli *Client) DescribeCluster(ctx context.Context, name string) (*ClustersL
 	return &clusters, err
 }
 
+// ClusterKubeconfig downloads the direct or proxied kubeconfig for a cluster.
+func (cli *Client) ClusterKubeconfig(ctx context.Context, name string, proxy bool) ([]byte, error) {
+	query := url.Values{}
+	if proxy {
+		query.Set("proxy", "true")
+	}
+	response, err := cli.get(ctx, fmt.Sprintf("%s/%s/kubeconfig", clustersPath, name), query, nil)
+	defer ensureReaderClosed(response)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(response.body)
+}
+
 // OperationListOptions contains the Kubernetes-style list options supported by
 // the Operation V2 endpoint. Continue is opaque and must be passed back to
 // the server unchanged when fetching the next page.
@@ -277,41 +296,49 @@ func (cli *Client) Version(ctx context.Context) (*apimachineryversion.Info, erro
 }
 
 func (cli *Client) CreateCluster(ctx context.Context, cluster *v1.Cluster) (*ClustersList, error) {
-	return cli.CreateClusterWithOptions(ctx, cluster, false)
+	return cli.CreateClusterWithPreflightWarnings(ctx, cluster, false, nil)
 }
 
-func (cli *Client) CreateClusterWithOptions(ctx context.Context, cluster *v1.Cluster, acceptPreflightWarnings bool) (*ClustersList, error) {
+func (cli *Client) CreateClusterWithPreflightWarnings(
+	ctx context.Context, cluster *v1.Cluster, acceptWarnings bool, confirmation *v1.PreflightConfirmation,
+) (*ClustersList, error) {
 	params := url.Values{}
-	if acceptPreflightWarnings {
+	if acceptWarnings {
 		params.Set(v1.AcceptPreflightWarningsParam, "true")
 	}
-	serverResp, err := cli.post(ctx, clustersPath, params, cluster, nil)
-	defer ensureReaderClosed(serverResp)
-	if err != nil {
+	var header headers
+	if confirmation != nil {
+		if !v1.ValidPreflightConfirmation(confirmation.HeaderValue()) {
+			return nil, fmt.Errorf("unsupported preflight confirmation; check server version")
+		}
+		header = headers{v1.PreflightConfirmationHeader: {confirmation.HeaderValue()}}
+	}
+	var created v1.Cluster
+	if err := cli.postCluster(ctx, cluster, params, header, &created); err != nil {
 		return nil, err
 	}
-	v := v1.Cluster{}
-	err = json.NewDecoder(serverResp.body).Decode(&v)
-	clusters := ClustersList{
-		Items: []v1.Cluster{v},
-	}
-	return &clusters, err
+	return &ClustersList{Items: []v1.Cluster{created}}, nil
 }
 
-func (cli *Client) PreflightCluster(ctx context.Context, cluster *v1.Cluster) (*v1.ClusterPreflightReport, error) {
-	serverResp, err := cli.post(ctx, clustersPath+"/preflight", nil, cluster, nil)
-	defer ensureReaderClosed(serverResp)
+func (cli *Client) PreflightCluster(ctx context.Context, cluster *v1.Cluster) (*v1.ClusterCreatePreview, error) {
+	var preview v1.ClusterCreatePreview
+	if err := cli.postCluster(ctx, cluster, url.Values{query.ParamDryRun: {"true"}}, nil, &preview); err != nil {
+		return nil, err
+	}
+	return &preview, nil
+}
+
+func (cli *Client) postCluster(ctx context.Context, cluster *v1.Cluster, params url.Values, header headers, target any) error {
+	clusterClient := *cli
+	httpClient := *cli.HTTPClient()
+	httpClient.Timeout = max(httpClient.Timeout, v1.ClusterPreflightTimeout+10*time.Second)
+	clusterClient.client = &httpClient
+	response, err := clusterClient.post(ctx, clustersPath, params, cluster, header)
+	defer ensureReaderClosed(response)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var report v1.ClusterPreflightReport
-	if err := json.NewDecoder(serverResp.body).Decode(&report); err != nil {
-		return nil, err
-	}
-	if len(report.Nodes) == 0 || report.Status == "" {
-		return nil, fmt.Errorf("server did not return a cluster preflight report")
-	}
-	return &report, nil
+	return json.NewDecoder(response.body).Decode(target)
 }
 
 func (cli *Client) UpdateCluster(ctx context.Context, cluster *v1.Cluster) error {
@@ -339,6 +366,22 @@ func (cli *Client) CreateUser(ctx context.Context, user *iamv1.User) (*UsersList
 
 func (cli *Client) AddOrRemoveNode(ctx context.Context, patchNode *clusteroperation.PatchNodes, clusterName string) (*ClustersList, error) {
 	serverResp, err := cli.put(ctx, fmt.Sprintf("%s/%s/%s", clustersPath, clusterName, "nodes"), nil, patchNode, nil)
+	defer ensureReaderClosed(serverResp)
+	if err != nil {
+		return nil, err
+	}
+	v := v1.Cluster{}
+	err = json.NewDecoder(serverResp.body).Decode(&v)
+	clusters := ClustersList{
+		Items: []v1.Cluster{v},
+	}
+	return &clusters, err
+}
+
+// ConvertClusterNodes flips existing cluster nodes between the master and
+// worker roles via the standalone conversion entry (2.2-04).
+func (cli *Client) ConvertClusterNodes(ctx context.Context, clusterName string, pcn *clusteroperation.PatchConvertNodes) (*ClustersList, error) {
+	serverResp, err := cli.put(ctx, fmt.Sprintf("%s/%s/%s", clustersPath, clusterName, "nodes/convert"), nil, pcn, nil)
 	defer ensureReaderClosed(serverResp)
 	if err != nil {
 		return nil, err
@@ -435,6 +478,28 @@ func (cli *Client) GetComponentMeta(ctx context.Context, query url.Values) (*Com
 	v := ComponentMeta{}
 	err = json.NewDecoder(serverResp.body).Decode(&v)
 	return &v, err
+}
+
+func (cli *Client) GetDeliveryPolicy(ctx context.Context) (*deliveryapis.SupportPolicy, error) {
+	serverResp, err := cli.get(ctx, deliveryPolicyPath, nil, nil)
+	defer ensureReaderClosed(serverResp)
+	if err != nil {
+		return nil, err
+	}
+	policy := &deliveryapis.SupportPolicy{}
+	err = json.NewDecoder(serverResp.body).Decode(policy)
+	return policy, err
+}
+
+func (cli *Client) UpdateDeliveryPolicy(ctx context.Context, policy *deliveryapis.SupportPolicy) (*deliveryapis.SupportPolicy, error) {
+	serverResp, err := cli.put(ctx, deliveryPolicyPath, nil, policy, nil)
+	defer ensureReaderClosed(serverResp)
+	if err != nil {
+		return nil, err
+	}
+	updated := &deliveryapis.SupportPolicy{}
+	err = json.NewDecoder(serverResp.body).Decode(updated)
+	return updated, err
 }
 
 func (cli *Client) InstallOrUninstallComponent(
@@ -548,7 +613,21 @@ func (cli *Client) CreateRecovery(ctx context.Context, cluName string, recovery 
 }
 
 func (cli *Client) UpgradeCluster(ctx context.Context, cluName string, upgradeCluster *corev1.ClusterUpgrade) error {
+	_, err := cli.SubmitClusterUpgrade(ctx, cluName, upgradeCluster)
+	return err
+}
+
+// SubmitClusterUpgrade returns the stable operation name, including on an ambiguous admission response.
+func (cli *Client) SubmitClusterUpgrade(ctx context.Context, cluName string, upgradeCluster *corev1.ClusterUpgrade) (string, error) {
 	resp, err := cli.post(ctx, fmt.Sprintf("%s/%s/%s", clustersPath, cluName, "upgrade"), nil, upgradeCluster, nil)
+	defer ensureReaderClosed(resp)
+	return resp.header.Get("X-Operation-Name"), err
+}
+
+// UpgradeClusterExtension re-installs the k8s-extension package on a running
+// cluster via the standalone extension entry (2.6-11).
+func (cli *Client) UpgradeClusterExtension(ctx context.Context, cluName string) error {
+	resp, err := cli.post(ctx, fmt.Sprintf("%s/%s/%s", clustersPath, cluName, "extension"), nil, nil, nil)
 	defer ensureReaderClosed(resp)
 	return err
 }
@@ -672,6 +751,22 @@ func (cli *Client) DescribeTemplate(ctx context.Context, name string) (*Template
 		Items: []v1.Template{v},
 	}
 	return &list, err
+}
+
+// StreamList issues a list request and returns the raw response body for
+// streaming consumption; callers pass watch=true via the query to receive a
+// WatchEvent stream. The caller owns the returned body and must close it.
+func (cli *Client) StreamList(ctx context.Context, path string, query Queries) (io.ReadCloser, error) {
+	serverResp, err := cli.get(ctx, path, query.ToRawQuery(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if serverResp.statusCode >= 400 {
+		checkErr := cli.checkResponseErr(serverResp)
+		ensureReaderClosed(serverResp)
+		return nil, checkErr
+	}
+	return serverResp.body, nil
 }
 
 func (cli *Client) CreateRegistry(ctx context.Context, registry *v1.Registry) (*v1.RegistryList, error) {

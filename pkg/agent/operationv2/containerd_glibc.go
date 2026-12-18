@@ -21,9 +21,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/md5" //nolint:gosec // Existing package manifests specify MD5 checksums.
 	"debug/elf"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -39,8 +37,10 @@ import (
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/utils/lru"
 
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
+	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
+	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/simple/downloader"
 )
 
 const (
@@ -61,31 +61,24 @@ type containerdArchiveKey struct {
 }
 
 var (
-	packageVersionPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$`)
-	glibcVersionPattern   = regexp.MustCompile(`^\d+\.\d+(\.\d+)?$`)
-	elfMachines           = map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}
-	// These requirements were read from the ELF binaries in the published configs.tar.gz
-	// archives. The digest, rather than the release version, identifies the build.
-	publishedContainerdPackages = map[containerdArchiveKey]containerdELFRequirements{
-		{"38cb52121d5af8e950b1ab653ebde384", elf.EM_X86_64}:  {utilversion.MustParseGeneric("2.3.4"), []string{"/lib64/ld-linux-x86-64.so.2"}},
-		{"21ee6c80320edeb5442e4b4429a1a084", elf.EM_AARCH64}: {utilversion.MustParseGeneric("2.17"), []string{"/lib/ld-linux-aarch64.so.1"}},
-		{"68b605f38d44d4a3b4ad3b7fb462c171", elf.EM_X86_64}:  {utilversion.MustParseGeneric("2.34"), []string{"/lib64/ld-linux-x86-64.so.2"}},
-		{"a52b73602796dfdf7d99170a90ba591b", elf.EM_AARCH64}: {utilversion.MustParseGeneric("2.34"), []string{"/lib/ld-linux-aarch64.so.1"}},
-	}
+	glibcVersionPattern = regexp.MustCompile(`^\d+\.\d+(\.\d+)?$`)
+	elfMachines         = map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}
 	// Keep successful inspections of custom packages bounded and inspect one archive at a time per Agent.
 	inspectedContainerdPackages = lru.New(containerdPackageCacheSize)
 	containerdInspectionSlot    = make(chan struct{}, 1)
 )
 
-func checkContainerdGlibc(ctx context.Context, version *string, offline bool) corev1.PreflightCheck {
+func checkContainerdGlibc(ctx context.Context, component *deliveryapis.ResolvedComponent) corev1.PreflightCheck {
 	check := corev1.PreflightCheck{Name: "glibc", Status: corev1.PreflightSkipped}
-	if version == nil {
+	if component == nil {
+		check.Status = corev1.PreflightUnverified
+		check.Reason = "the containerd OCI artifact was not resolved"
 		return check
 	}
-	compatibility, err := containerdRequirements(ctx, *version, offline)
+	compatibility, err := containerdRequirements(ctx, component)
 	if err != nil {
 		check.Status = corev1.PreflightUnverified
-		check.Reason = fmt.Sprintf("could not verify containerd %s package: %v", *version, err)
+		check.Reason = fmt.Sprintf("could not verify containerd %s package: %v", component.Version, err)
 		return check
 	}
 	if compatibility.minimum != nil {
@@ -118,7 +111,7 @@ func checkContainerdGlibc(ctx context.Context, version *string, offline bool) co
 	check.Status = corev1.PreflightPassed
 	if !installed.AtLeast(compatibility.minimum) {
 		check.Status = corev1.PreflightFailed
-		check.Reason = fmt.Sprintf("selected containerd %s package requires %s", *version, check.Expected)
+		check.Reason = fmt.Sprintf("selected containerd %s package requires %s", component.Version, check.Expected)
 	}
 	return check
 }
@@ -135,27 +128,17 @@ func nodeGlibcVersion(ctx context.Context) (*utilversion.Version, error) {
 	return utilversion.ParseGeneric(parts[1])
 }
 
-func containerdRequirements(ctx context.Context, version string, offline bool) (containerdELFRequirements, error) {
-	if !packageVersionPattern.MatchString(version) {
-		return containerdELFRequirements{}, fmt.Errorf("invalid containerd package version")
+func containerdRequirements(ctx context.Context, component *deliveryapis.ResolvedComponent) (containerdELFRequirements, error) {
+	if component.Kind != "cri" || component.Name != corev1.CRIContainerd ||
+		component.Transport.Type != deliveryapis.TransportOCI || component.Transport.Digest == "" {
+		return containerdELFRequirements{}, fmt.Errorf("a digest-pinned containerd OCI artifact is required")
 	}
-	source, err := downloader.NewInstance(ctx, corev1.CRIContainerd, version, runtime.GOARCH, !offline, true)
-	if err != nil {
-		return containerdELFRequirements{}, err
+	arch := deliveryfetcher.ComponentArch(*component, runtime.GOARCH)
+	machine, supported := elfMachines[arch]
+	if !supported || arch != runtime.GOARCH {
+		return containerdELFRequirements{}, fmt.Errorf("OCI artifact architecture %s does not match node %s", arch, runtime.GOARCH)
 	}
-	digest, err := source.ConfigArchiveDigest()
-	if err != nil {
-		return containerdELFRequirements{}, err
-	}
-	machine, supported := elfMachines[runtime.GOARCH]
-	if !supported {
-		return containerdELFRequirements{}, fmt.Errorf("unsupported ELF architecture %s", runtime.GOARCH)
-	}
-	key := containerdArchiveKey{digest, machine}
-	if known, ok := publishedContainerdPackages[key]; ok {
-		return known, nil
-	}
-
+	key := containerdArchiveKey{component.Transport.Digest, machine}
 	select {
 	case containerdInspectionSlot <- struct{}{}:
 		defer func() { <-containerdInspectionSlot }()
@@ -165,23 +148,34 @@ func containerdRequirements(ctx context.Context, version string, offline bool) (
 	if cached, ok := inspectedContainerdPackages.Get(key); ok {
 		return cached.(containerdELFRequirements), nil //nolint:errcheck // The cache stores only this type.
 	}
-	archive, err := source.OpenConfigArchive()
+
+	// The OCI fetcher validates the pinned artifact and its configs payload
+	// and holds a cache lease until inspection finishes.
+	fetched, err := deliveryfetcher.FetchComponent(ctx, arch, *component, false)
 	if err != nil {
 		return containerdELFRequirements{}, err
 	}
+	defer func() {
+		if releaseErr := fetched.Release(); releaseErr != nil {
+			logger.Warnf("release containerd preflight cache lease: %v", releaseErr)
+		}
+	}()
+	archive, err := os.Open(fetched.Files[deliveryapis.ContentConfigs])
+	if err != nil {
+		return containerdELFRequirements{}, fmt.Errorf("open verified containerd configs: %w", err)
+	}
 	defer archive.Close()
-	requirements, err := inspectContainerdArchive(archive, digest, machine)
+	requirements, err := inspectContainerdArchive(archive, machine)
 	if err == nil {
 		inspectedContainerdPackages.Add(key, requirements)
 	}
 	return requirements, err
 }
 
-func inspectContainerdArchive(archive io.Reader, digest string, machine elf.Machine) (containerdELFRequirements, error) {
+func inspectContainerdArchive(archive io.Reader, machine elf.Machine) (containerdELFRequirements, error) {
 	var result containerdELFRequirements
-	checksum := md5.New() //nolint:gosec // Verify the checksum provided by the package manifest.
 	compressed := &io.LimitedReader{R: archive, N: maxArchiveBytes + 1}
-	gz, err := gzip.NewReader(io.TeeReader(compressed, checksum))
+	gz, err := gzip.NewReader(compressed)
 	if err != nil {
 		return result, err
 	}
@@ -217,9 +211,6 @@ func inspectContainerdArchive(archive io.Reader, digest string, machine elf.Mach
 	}
 	if unpacked.N == 0 || compressed.N == 0 {
 		return result, fmt.Errorf("containerd package exceeds %d bytes", maxArchiveBytes)
-	}
-	if hex.EncodeToString(checksum.Sum(nil)) != digest {
-		return result, fmt.Errorf("configs archive does not match its manifest digest")
 	}
 	if !foundContainerd {
 		return result, fmt.Errorf("containerd executable was not found in the package")

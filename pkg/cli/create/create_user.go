@@ -41,10 +41,10 @@ const (
   Create user using command line`
 	createUserExample = `
   # Create user with required parameters
-  kcctl create user --name simple-user --role=platform-view --password 123456 --phone 10086 --email simple@example.com
+  kcctl create user --name simple-user --role=platform-view --password Abcd1234 --phone 10086 --email simple@example.com
 
   # Create user with all parameters
-  kcctl create user --name full-user --role=platform-view --password 123456 --phone 10010 --email full@example.com --description 'a full info user' --display-name 'full'
+  kcctl create user --name full-user --role=platform-view --password Abcd1234 --phone 10010 --email full@example.com --description 'a full info user' --display-name 'full'
 
   Please read 'kcctl create user -h' get more create user flags.`
 )
@@ -78,10 +78,18 @@ func NewCmdCreateUser(streams options.IOStreams) *cobra.Command {
 		Short:                 "create kubeclipper user resource",
 		Long:                  userLongDescription,
 		Example:               createUserExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.ValidateArgs(cmd))
-			utils.CheckErr(o.Complete(o.CliOpts))
-			utils.CheckErr(o.RunCreate())
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.ValidateArgs(cmd); err != nil {
+				return err
+			}
+			if err := o.Complete(o.CliOpts); err != nil {
+				return err
+			}
+			return o.RunCreate()
 		},
 	}
 	cmd.Flags().StringVar(&o.Name, "name", "", "user name")

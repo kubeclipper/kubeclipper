@@ -64,7 +64,9 @@ func FromCoreOperation(
 	}
 	labels := make(map[string]string, len(plan.Labels))
 	maps.Copy(labels, plan.Labels)
-	return newOperation(plan, cluster, labels, timeout, steps), nil
+	op := newOperation(plan, cluster, labels, timeout, steps)
+	normalizeBackupReference(op)
+	return op, nil
 }
 
 func validateConversionInputs(plan *corev1.Operation, cluster *corev1.Cluster) error {
@@ -119,7 +121,8 @@ func convertStep(
 		return operations.OperationStep{}, err
 	}
 	return operations.OperationStep{ID: step.ID, Targets: targets, Executor: operationv2.CommandStepExecutorName,
-		Payload: runtime.RawExtension{Raw: payload}, RetryLimit: min(step.RetryTimes, operations.MaxRetryLimit)}, nil
+		Payload: runtime.RawExtension{Raw: payload}, RetryLimit: min(step.RetryTimes, operations.MaxRetryLimit),
+		ErrIgnore: step.ErrIgnore}, nil
 }
 
 func resolveTargets(
@@ -160,7 +163,7 @@ func newOperation(
 	timeout time.Duration,
 	steps []operations.OperationStep,
 ) *operations.Operation {
-	return &operations.Operation{
+	op := &operations.Operation{
 		TypeMeta:   metav1.TypeMeta{APIVersion: operations.SchemeGroupVersion.String(), Kind: operations.KindOperation},
 		ObjectMeta: metav1.ObjectMeta{Name: plan.Name, Labels: labels},
 		Spec: operations.OperationSpec{
@@ -170,4 +173,8 @@ func newOperation(
 		},
 		Status: operations.OperationStatus{Phase: operations.OperationPending},
 	}
+	if op.Spec.Action == corev1.OperationUpgradeCluster && cluster.Status.PackagePlan != nil {
+		op.Annotations = map[string]string{common.AnnotationUpgradePackagePlan: string(cluster.Status.PackagePlan.Raw)}
+	}
+	return op
 }

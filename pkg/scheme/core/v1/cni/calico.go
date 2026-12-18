@@ -25,12 +25,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 	"github.com/kubeclipper/kubeclipper/pkg/component/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/simple/downloader"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/fileutil"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/strutil"
 	tmplutil "github.com/kubeclipper/kubeclipper/pkg/utils/template"
 )
 
@@ -90,37 +93,59 @@ func (runnable *CalicoRunnable) InitStep(metadata *component.ExtraMetadata, cni 
 		ipv6 = networking.Pods.CIDRBlocks[1]
 	}
 	stepper.CNI = *cni
+	stepper.CNI.Calico = defaultCalico(cni.Calico)
 	stepper.KubeletDataDir = metadata.KubeletDataDir
 	stepper.ResolvedImageRegistry = metadata.ImageRegistry
 	stepper.BaseCni.Type = "calico"
 	stepper.Version = cni.Version
 	stepper.CriType = metadata.CRI
-	stepper.Offline = cni.Offline
 	stepper.Namespace = cni.Namespace
 	stepper.DualStack = networking.IPFamily == v1.IPFamilyDualStack
 	stepper.PodIPv4CIDR = networking.Pods.CIDRBlocks[0]
 	stepper.PodIPv6CIDR = ipv6
-	stepper.NodeAddressDetectionV4 = ParseNodeAddressDetection(cni.Calico.IPv4AutoDetection)
-	stepper.NodeAddressDetectionV6 = ParseNodeAddressDetection(cni.Calico.IPv6AutoDetection)
+	stepper.NodeAddressDetectionV4 = ParseNodeAddressDetection(stepper.CNI.Calico.IPv4AutoDetection)
+	stepper.NodeAddressDetectionV6 = ParseNodeAddressDetection(stepper.CNI.Calico.IPv6AutoDetection)
 
 	return stepper
 }
 
-func (runnable *CalicoRunnable) LoadImage(nodes []v1.StepNode) ([]v1.Step, error) {
-	var steps []v1.Step
-	bytes, err := json.Marshal(runnable)
-	if err != nil {
-		return nil, err
+// defaultCalico returns a Calico block that is safe to render: the manifest
+// templates dereference CNI.Calico directly, so an API request that omits the
+// optional calico block (or leaves fields empty) must not keep a nil or
+// zero-valued pointer. Defaults mirror the kcctl create flags. The input is
+// copied so the caller's cluster object is left untouched.
+func defaultCalico(calico *v1.Calico) *v1.Calico {
+	if calico == nil {
+		return &v1.Calico{
+			IPv4AutoDetection: "first-found",
+			IPv6AutoDetection: "first-found",
+			Mode:              "Overlay-Vxlan-All",
+			IPManger:          true,
+			MTU:               1440,
+		}
 	}
-
-	if runnable.Offline && runnable.ResolvedImageRegistry == "" {
-		return []v1.Step{LoadImage("calico", bytes, nodes)}, nil
+	filled := *calico
+	if filled.IPv4AutoDetection == "" {
+		filled.IPv4AutoDetection = "first-found"
 	}
-
-	return steps, nil
+	if filled.IPv6AutoDetection == "" {
+		filled.IPv6AutoDetection = "first-found"
+	}
+	if filled.Mode == "" {
+		filled.Mode = "Overlay-Vxlan-All"
+	}
+	if filled.MTU == 0 {
+		filled.MTU = 1440
+	}
+	return &filled
 }
 
 func (runnable *CalicoRunnable) InstallSteps(nodes []v1.StepNode, kubernetesVersion string) ([]v1.Step, error) {
+	return runnable.InstallStepsWithContext(context.TODO(), nodes, kubernetesVersion)
+}
+
+func (runnable *CalicoRunnable) InstallStepsWithContext(ctx context.Context, nodes []v1.StepNode, kubernetesVersion string) ([]v1.Step, error) {
+	applyResolvedCNI(ctx, &runnable.BaseCni, "calico")
 	var steps []v1.Step
 	bytes, err := json.Marshal(runnable)
 	if err != nil {
@@ -133,15 +158,24 @@ func (runnable *CalicoRunnable) InstallSteps(nodes []v1.StepNode, kubernetesVers
 		chart := &common.Chart{
 			PkgName: "calico",
 			Version: runnable.Version,
-			Offline: runnable.Offline,
 		}
+		if resolved, ok := common.FindResolvedComponent(component.GetResolvedArtifactPlan(ctx), "cni", "calico", runnable.Version); ok {
+			if err := common.ApplyResolvedComponent(chart, resolved); err != nil {
+				return nil, err
+			}
+		}
+		namespace := "calico-system"
+		if IsHighCalicoVersion(runnable.Version) {
+			namespace = "tigera-operator"
+		}
+		chart.Release = &common.ChartRelease{Name: "calico", Namespace: namespace, ValuesFile: filepath.Join(manifestDir, "calico.yaml")}
+		steps = append(steps, RenderYaml("calico", bytes, nodes))
 		cLoadSteps, err := chart.InstallStepsV2(nodes)
 		if err != nil {
 			return nil, err
 		}
 		steps = append(steps, cLoadSteps...)
-		steps = append(steps, RenderYaml("calico", bytes, nodes))
-		steps = append(steps, InstallCalicoRelease(downloader.ChartDir(chart.PkgName, runnable.Version), filepath.Join(manifestDir, "calico.yaml"), runnable.Version, nodes))
+
 	} else {
 		steps = append(steps, RenderYaml("calico", bytes, nodes))
 		steps = append(steps, ApplyYaml(filepath.Join(manifestDir, "calico.yaml"), nodes))
@@ -151,21 +185,29 @@ func (runnable *CalicoRunnable) InstallSteps(nodes []v1.StepNode, kubernetesVers
 }
 
 func (runnable *CalicoRunnable) Uninstall(ctx context.Context, opts component.Options) ([]byte, error) {
-	_, _ = runnable.BaseCni.Uninstall(ctx, opts)
-
-	clearCalicoNICs(runnable.Calico.Mode)
-	return nil, nil
+	if opts.DryRun {
+		return nil, nil
+	}
+	if _, err := runnable.BaseCni.Uninstall(ctx, opts); err != nil {
+		return nil, err
+	}
+	return nil, clearCalicoNetwork(ctx, runnable.Calico)
 }
 
-func (runnable *CalicoRunnable) UninstallSteps(nodes []v1.StepNode) (steps []v1.Step, err error) {
-	bytes, err := json.Marshal(runnable)
+func (runnable *CalicoRunnable) UninstallSteps(nodes []v1.StepNode) ([]v1.Step, error) {
+	data, err := json.Marshal(runnable)
 	if err != nil {
 		return nil, err
 	}
-	if runnable.Offline && runnable.ResolvedImageRegistry == "" {
-		steps = append(steps, RemoveImage("calico", bytes, nodes))
-	}
-	return
+	return []v1.Step{{
+		ID: strutil.GetUUID(), Name: "cleanCalicoNetwork", Nodes: nodes,
+		Timeout: metav1.Duration{Duration: time.Minute}, RetryTimes: 1,
+		Action: v1.ActionUninstall,
+		Commands: []v1.Command{{Type: v1.CommandCustom,
+			Identity:      fmt.Sprintf(component.RegisterStepKeyFormat, cniInfo+"-calico", version, component.TypeStep),
+			CustomCommand: data,
+		}},
+	}}, nil
 }
 
 // CmdList cni kubectl cmd list

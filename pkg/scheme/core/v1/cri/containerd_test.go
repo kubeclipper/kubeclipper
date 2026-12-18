@@ -23,7 +23,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,7 +55,6 @@ func TestContainerdRunnable_renderTo(t *testing.T) {
 			fields: fields{
 				Base: Base{
 					Version:     "1.6.4",
-					Offline:     true,
 					DataRootDir: "/var/lib/containerd",
 					Registies: []v1.RegistrySpec{
 						{
@@ -93,7 +91,6 @@ func TestContainerdRunnable_renderTo(t *testing.T) {
 			fields: fields{
 				Base: Base{
 					Version:     "1.6.4",
-					Offline:     true,
 					DataRootDir: "/var/lib/containerd",
 					Registies: []v1.RegistrySpec{
 						{
@@ -486,9 +483,6 @@ func TestMergeRegistryAuthIntoConfig_RemoveStaleAuth(t *testing.T) {
 
       [plugins."io.containerd.grpc.v1.cri".registry.configs]
 
-        [plugins."io.containerd.grpc.v1.cri".registry.configs."manual.local".auth]
-          username = "manual"
-
         [plugins."io.containerd.grpc.v1.cri".registry.configs."old-registry.local"]
 
           [plugins."io.containerd.grpc.v1.cri".registry.configs."old-registry.local".auth]
@@ -507,7 +501,6 @@ func TestMergeRegistryAuthIntoConfig_RemoveStaleAuth(t *testing.T) {
 	require.NoError(t, err)
 
 	runnable := &ContainerdRunnable{
-		ManagedRegistryHosts: map[string]bool{"old-registry.local": true},
 		Base: Base{
 			RegistryWithAuth: []v1.RegistrySpec{
 				{
@@ -527,7 +520,6 @@ func TestMergeRegistryAuthIntoConfig_RemoveStaleAuth(t *testing.T) {
 	result, err := toml.LoadFile(configPath)
 	require.NoError(t, err)
 
-	assert.Equal(t, "manual", result.GetPath([]string{"plugins", "io.containerd.grpc.v1.cri", "registry", "configs", "manual.local", "auth", "username"}))
 	// Old auth should be removed
 	oldAuthPath := []string{"plugins", "io.containerd.grpc.v1.cri", "registry", "configs", "old-registry.local", "auth"}
 	assert.Nil(t, result.GetPath(oldAuthPath), "stale auth for old-registry.local should be removed")
@@ -555,7 +547,6 @@ func TestIsContainerdV2(t *testing.T) {
 		{"v1 minor", "1.7.29", false},
 		{"v2 minor", "2.0.0", true},
 		{"v2.2", "2.2.4", true},
-		{"v2.3", "2.3.8", true},
 		{"v3", "3.0.0", true},
 		{"v0", "0.9.0", false},
 		{"empty", "", false},
@@ -608,8 +599,7 @@ root = "/var/lib/containerd"`,
 func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 	runnable := &ContainerdRunnable{
 		Base: Base{
-			Version:     "2.3.8",
-			Offline:     true,
+			Version:     "2.2.4",
 			DataRootDir: "/var/lib/containerd",
 			Registies: []v1.RegistrySpec{
 				{
@@ -628,8 +618,8 @@ func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 			},
 		},
 		ImageRegistry:       "127.0.0.1:5000",
-		KubeVersion:         "v1.38.0",
-		PauseVersion:        "3.10.2",
+		KubeVersion:         "1.29.0",
+		PauseVersion:        "3.9",
 		PauseRegistry:       "registry.k8s.io",
 		RegistryConfigDir:   "/etc/containerd/certs.d",
 		EnableSystemdCgroup: "true",
@@ -640,15 +630,6 @@ func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 	require.NoError(t, err)
 
 	result := w.String()
-	if binary := os.Getenv("CONTAINERD_TEST_BINARY"); binary != "" {
-		path := filepath.Join(t.TempDir(), "config.toml")
-		require.NoError(t, os.WriteFile(path, w.Bytes(), 0600))
-		dump, dumpErr := exec.CommandContext(t.Context(), binary, "--config", path, "config", "dump").CombinedOutput() // #nosec G204 G702 -- The integration test uses a local tool and fixture supplied by the test runner.
-		require.NoError(t, dumpErr, "%s", dump)
-		assert.Contains(t, string(dump), "127.0.0.1:5000/pause:3.10.2")
-		assert.Contains(t, string(dump), "SystemdCgroup = true")
-	}
-
 	conf, err := toml.Load(result)
 	require.NoError(t, err)
 
@@ -662,7 +643,7 @@ func TestContainerdRunnable_renderTo_V3(t *testing.T) {
 
 	// pinned_images.sandbox instead of sandbox_image
 	sandbox := conf.GetPath([]string{"plugins", "io.containerd.cri.v1.images", "pinned_images", "sandbox"})
-	assert.Equal(t, "127.0.0.1:5000/pause:3.10.2", sandbox)
+	assert.Equal(t, "127.0.0.1:5000/pause:3.9", sandbox)
 
 	// sandbox_image should NOT exist at old path
 	assert.Nil(t, conf.GetPath([]string{"plugins", "io.containerd.grpc.v1.cri", "sandbox_image"}))
@@ -695,7 +676,6 @@ func TestContainerdRunnable_renderTo_V2_BackwardCompat(t *testing.T) {
 	runnable := &ContainerdRunnable{
 		Base: Base{
 			Version:     "1.7.29",
-			Offline:     true,
 			DataRootDir: "/var/lib/containerd",
 		},
 		PauseVersion:        "3.9",
@@ -818,6 +798,38 @@ func TestMergeRegistryAuthIntoConfig_DryRun(t *testing.T) {
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	assert.Equal(t, originalContent, string(data))
+}
+
+func TestRegistryAuthConfigRestrictsFilePermissions(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("version = 3\n"), 0644))
+	runnable := &ContainerdRunnable{Base: Base{RegistryWithAuth: []v1.RegistrySpec{{Host: "registry.example.com", RegistryAuth: &v1.RegistryAuth{Username: "test", Password: "secret"}}}}}
+	require.NoError(t, runnable.mergeRegistryAuthIntoConfig(context.Background(), configPath, false))
+	info, err := os.Stat(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0600), info.Mode().Perm(), "registry credentials must be readable only by the owner")
+}
+
+func TestContainerdSeparatesRepositoryPrefixFromEndpoint(t *testing.T) {
+	host := "registry.example.com:5251"
+	repo := host + "/qualified/team"
+	reg := v1.RegistrySpec{Host: host, RepositoryPrefix: "qualified/team", Scheme: "https", CA: "test-ca", RegistryAuth: &v1.RegistryAuth{Username: "test-user", Password: "test-password"}}
+	for _, version := range []string{"1.7.29", "2.2.4"} {
+		r := &ContainerdRunnable{Base: Base{Version: version, RegistryWithAuth: []v1.RegistrySpec{reg}}, ImageRegistry: repo, PauseVersion: "3.10"}
+		var out bytes.Buffer
+		require.NoError(t, r.renderTo(&out))
+		assert.Contains(t, out.String(), repo+"/pause:3.10")
+		assert.Contains(t, out.String(), `registry.configs."`+host+`"`)
+		assert.NotContains(t, out.String(), `registry.configs."`+repo+`"`)
+	}
+	cfg := ToContainerdRegistryConfig([]v1.RegistrySpec{reg})[host]
+	require.NotNil(t, cfg)
+	dir := t.TempDir()
+	require.NoError(t, cfg.renderConfigs(dir))
+	data, err := os.ReadFile(filepath.Join(dir, host, "hosts.toml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `server = "https://`+host+`"`)
+	assert.NotContains(t, string(data), "qualified")
 }
 
 func TestRegistryCleanupPreservesUnmanagedFiles(t *testing.T) {

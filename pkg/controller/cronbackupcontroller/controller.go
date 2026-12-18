@@ -183,16 +183,23 @@ func (r *CronBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				})
 				sub := len(backupsByCb[cronBackup.UID]) - cronBackup.Spec.MaxBackupNum
 				for del := 0; del < sub; del++ {
-					if backupsByCb[cronBackup.UID][del].Status.ClusterBackupStatus != v1.ClusterBackupAvailable {
+					victim := backupsByCb[cronBackup.UID][del]
+					// Skip backups mid-flight (creating, restoring or already
+					// deleting). deleteFailed records are valid retry targets
+					// again. Backups already committed for deletion keep their
+					// records until storage cleanup succeeds, so they keep
+					// counting toward the limit and a requeued reconcile never
+					// over-deletes.
+					if !rotatable(victim.Status.ClusterBackupStatus) {
 						continue
 					}
-					err = r.BackupWriter.DeleteBackup(ctx, backupsByCb[cronBackup.UID][del].Name)
-					if err != nil {
-						log.Error("Failed to delete backup", zap.Error(err))
-						return ctrl.Result{}, err
-					}
-					// delivery the create backup operation
-					err = r.deleteBackup(log, backupsByCb[cronBackup.UID][del].Labels[common.LabelClusterName], backupsByCb[cronBackup.UID][del])
+					// Deliver the storage-cleanup operation and move the
+					// victim into the deleting state. The record is kept: the
+					// backup controller removes it only after the cleanup
+					// operation succeeds, so a failed cleanup keeps the
+					// record and its retry association instead of orphaning
+					// the storage file (R5/R7).
+					err = r.deleteBackup(log, victim.Labels[common.LabelClusterName], victim.DeepCopy())
 					if err != nil {
 						log.Error("Failed to delivery operation to delete backup", zap.Error(err))
 						return ctrl.Result{}, err
@@ -394,7 +401,10 @@ func (r *CronBackupReconciler) createBackup(log logger.Logging, cronBackup *v1.C
 		return err
 	}
 
-	// update cluster status to backing_up
+	// A scheduled backup starts a new ownership lifecycle. Its existing
+	// publication path has no manual admission owner.
+	c = c.DeepCopy()
+	delete(c.Annotations, operationv2builder.BackupOwnerAnnotation)
 	c.Status.Phase = v1.ClusterBackingUp
 
 	actBackupStep := actBackup.GetStep(v1.ActionInstall)
@@ -446,6 +456,30 @@ func GetParentUIDFromBackup(b *v1.Backup) (types.UID, bool) {
 	return controllerRef.UID, true
 }
 
+// rotatable tells whether a rotation victim may be handed a deletion request
+// at this reconcile: available backups, and records whose previous cleanup
+// failed (retry the deletion). Creating/restoring/deleting records are
+// skipped — the backup controller is still driving those.
+func rotatable(s v1.ClusterBackupStatus) bool {
+	return s == v1.ClusterBackupAvailable || s == v1.ClusterBackupDeleteFailed
+}
+
+// deletionPointName resolves the backup point a cleanup must target: the
+// backup's own reference wins so a point switched on the cluster after the
+// backup was taken cannot redirect the cleanup to the wrong store; legacy
+// records without the reference fall back to the cluster default.
+func deletionPointName(backup *v1.Backup, clusterDefault string) string {
+	if backup.BackupPointName != "" {
+		return backup.BackupPointName
+	}
+	return clusterDefault
+}
+
+// deleteBackup delivers the storage-cleanup operation for a rotation victim
+// and moves the backup into the deleting state with the operation recorded.
+// The backup object is passed in hand (already fetched) so no lister re-read
+// is involved. The record itself is kept for the backup controller to remove
+// after the cleanup operation succeeds.
 func (r *CronBackupReconciler) deleteBackup(log logger.Logging, clusterName string, backup *v1.Backup) error {
 	c, err := r.ClusterLister.Get(clusterName)
 	if err != nil {
@@ -457,7 +491,11 @@ func (r *CronBackupReconciler) deleteBackup(log logger.Logging, clusterName stri
 		return err
 	}
 
-	bp, err := r.BackupPointLister.Get(c.Labels[common.LabelBackupPoint])
+	// Resolve the backup point from the backup's own reference so a point
+	// switched on the cluster after the backup was taken cannot redirect the
+	// cleanup to the wrong store. Legacy records without the reference fall
+	// back to the cluster default.
+	bp, err := r.BackupPointLister.Get(deletionPointName(backup, c.Labels[common.LabelBackupPoint]))
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			log.Error("backupPoint is not found", zap.Error(err))
@@ -467,22 +505,10 @@ func (r *CronBackupReconciler) deleteBackup(log logger.Logging, clusterName stri
 		return err
 	}
 
-	b, err := r.BackupLister.Get(backup.Name)
+	preferredMaster, err := r.NodeLister.Get(backup.PreferredNode)
 	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			log.Error("Backup is not found", zap.Error(err))
-			return err
-		}
-		log.Error("Failed to get Backup", zap.Error(err))
+		log.Error("Failed to get node by name", zap.Error(err))
 		return err
-	}
-
-	if backup.PreferredNode != "" {
-		_, err := r.NodeLister.Get(backup.PreferredNode)
-		if err != nil {
-			log.Error("Failed to get node by name", zap.Error(err))
-			return err
-		}
 	}
 
 	// create operation
@@ -492,11 +518,11 @@ func (r *CronBackupReconciler) deleteBackup(log logger.Logging, clusterName stri
 	op.Labels[common.LabelOperationAction] = v1.OperationDeleteBackup
 	op.Labels[common.LabelTimeoutSeconds] = strconv.Itoa(v1.DefaultBackupTimeoutSec)
 	op.Labels[common.LabelClusterName] = c.Name
-	op.Labels[common.LabelBackupName] = b.Name
+	op.Labels[common.LabelBackupName] = backup.Name
 	op.Labels[common.LabelTopologyRegion] = c.Masters[0].Labels[common.LabelTopologyRegion]
 
-	if b.Status.ClusterBackupStatus == v1.ClusterBackupRestoring || b.Status.ClusterBackupStatus == v1.ClusterBackupCreating {
-		return fmt.Errorf("backup is %s now, can't delete", b.Status.ClusterBackupStatus)
+	if backup.Status.ClusterBackupStatus == v1.ClusterBackupRestoring || backup.Status.ClusterBackupStatus == v1.ClusterBackupCreating {
+		return fmt.Errorf("backup is %s now, can't delete", backup.Status.ClusterBackupStatus)
 	}
 
 	steps := make([]v1.Step, 0)
@@ -504,7 +530,7 @@ func (r *CronBackupReconciler) deleteBackup(log logger.Logging, clusterName stri
 	meta := component.ExtraMetadata{
 		ClusterName: c.Name,
 	}
-	meta.Masters = append(meta.Masters, component.Node{ID: backup.PreferredNode})
+	meta.Masters = append(meta.Masters, backupMasterNode(preferredMaster))
 	ctx := component.WithExtraMetadata(context.TODO(), meta)
 
 	switch bp.StorageType {
@@ -537,7 +563,20 @@ func (r *CronBackupReconciler) deleteBackup(log logger.Logging, clusterName stri
 		log.Error("Failed to create operation", zap.Error(err))
 		return err
 	}
+	if backup.Labels == nil {
+		backup.Labels = make(map[string]string)
+	}
+	backup.Labels[common.LabelDeleteOperationName] = op.Name
+	backup.Status.ClusterBackupStatus = v1.ClusterBackupDeleting
+	if _, err = r.BackupWriter.UpdateBackup(ctx, backup); err != nil {
+		log.Error("Failed to mark backup deleting", zap.Error(err))
+		return err
+	}
 	return nil
+}
+
+func backupMasterNode(node *v1.Node) component.Node {
+	return component.Node{ID: node.Name, IPv4: node.Status.Ipv4DefaultIP}
 }
 
 func ParseSchedule(schedule string, now time.Time) string {

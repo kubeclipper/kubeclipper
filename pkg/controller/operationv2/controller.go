@@ -20,14 +20,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
+	"unicode/utf8"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/reconcile"
+	operationbuilder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
+	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 )
 
@@ -36,12 +41,18 @@ const (
 	conflictRequeue    = 200 * time.Millisecond
 )
 
+var errComponentRetryReservation = errors.New("component retry reservation rejected")
+
 // OperationReconciler is deliberately level driven. Every call derives the
 // next action from durable Operation, Task, and Lock objects and performs at
 // most one class of mutation before returning.
 type OperationReconciler struct {
-	Store Store
-	Now   func() time.Time
+	Store    Store
+	Now      func() time.Time
+	Clusters interface {
+		GetClusterEx(context.Context, string, string) (*corev1.Cluster, error)
+		UpdateCluster(context.Context, *corev1.Cluster) (*corev1.Cluster, error)
+	}
 }
 
 // Store is the narrow persistence contract needed by the reconciler. The
@@ -104,9 +115,20 @@ func (r *OperationReconciler) reconcileOperation(
 		return reconcile.Result{}, err
 	}
 	if retryRequested && !IsLatestOperation(op, targetOperations.Items) {
-		return r.skipRetry(ctx, op)
+		reserved, reserveErr := r.componentRetryReserved(ctx, op)
+		if reserveErr != nil {
+			return reconcile.Result{}, reserveErr
+		}
+		if !reserved {
+			return r.skipRetry(ctx, op)
+		}
 	}
-	if !isEarliestRunnable(op, targetOperations.Items) {
+	// Only operations that have not started yet wait for their turn. A running
+	// operation already holds the target lock, and gating it here would starve
+	// its own cancellation, deadline and finish paths: it can then never reach
+	// a terminal phase, never release the lock, and permanently block the
+	// earlier operation it is waiting for.
+	if op.Status.Phase == operations.OperationPending && !isEarliestRunnable(op, targetOperations.Items) {
 		// A status write advances resourceVersion. A same-second waiter
 		// can then sort ahead of the holder, but must not block it.
 		lock, lockErr := r.Store.GetLock(ctx, LockName(op.Spec.TargetRef.Kind, op.Spec.TargetRef.UID), "")
@@ -117,7 +139,6 @@ func (r *OperationReconciler) reconcileOperation(
 			return reconcile.Result{RequeueAfter: defaultWaitRequeue}, nil
 		}
 	}
-
 	if operationCanceledBeforeStart(op, tasks) {
 		return r.finish(
 			ctx,
@@ -136,6 +157,42 @@ func (r *OperationReconciler) reconcileOperation(
 	if !owned {
 		return reconcile.Result{RequeueAfter: defaultWaitRequeue}, nil
 	}
+	if op.Spec.Action == corev1.OperationUpgradeCluster {
+		if r.Clusters == nil {
+			return reconcile.Result{}, fmt.Errorf("cluster store required for upgrade")
+		}
+		c, readErr := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
+		if readErr != nil && !apierrors.IsNotFound(readErr) {
+			return reconcile.Result{}, readErr
+		}
+		if readErr != nil || !operationbuilder.MatchesUpgrade(c, op) || c.Status.Phase != corev1.ClusterUpgrading || c.Status.Upgrade.RetryGeneration != op.Spec.RetryGeneration {
+			return r.failInvalidFacts(ctx, op, lock, tasks, fmt.Errorf("upgrade reservation lost"))
+		}
+		if c.Status.Upgrade.Stage != "Running" || c.Status.Upgrade.OperationUID == "" {
+			return reconcile.Result{RequeueAfter: conflictRequeue}, nil
+		}
+		if retryRequested && hasActiveTask(taskPointers(tasks)) {
+			return reconcile.Result{RequeueAfter: defaultWaitRequeue}, nil
+		}
+	}
+	component := operationbuilder.IsComponentAction(op.Spec.Action) &&
+		op.Annotations[operationbuilder.ComponentOwnerAnnotation] == string(op.Spec.TargetRef.UID)
+	if component && !retryRequested && op.Status.Phase == operations.OperationPending {
+		if r.Clusters == nil {
+			return reconcile.Result{}, fmt.Errorf("cluster store is required for component execution")
+		}
+		clusterObject, readErr := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
+		if readErr != nil {
+			return reconcile.Result{}, readErr
+		}
+		expectedOwner := operationbuilder.ComponentOwner(op.Name, op.Spec.RetryGeneration)
+		if clusterObject.UID != op.Spec.TargetRef.UID || !clusterObject.DeletionTimestamp.IsZero() ||
+			clusterObject.Status.Phase != corev1.ClusterUpdating ||
+			clusterObject.Annotations[operationbuilder.ComponentOwnerAnnotation] != expectedOwner {
+			return r.finish(ctx, op, lock, operations.OperationFailed, operations.OperationReasonInvalidExecutionFacts,
+				"component operation no longer owns the Cluster update")
+		}
+	}
 	if retryRequested {
 		latest, latestErr := r.retryStillLatest(ctx, op, lock)
 		if latestErr != nil {
@@ -144,8 +201,89 @@ func (r *OperationReconciler) reconcileOperation(
 		if !latest {
 			return r.skipRetry(ctx, op)
 		}
+		if component {
+			if err := r.reserveComponentRetry(ctx, op); err != nil {
+				if errors.Is(err, errComponentRetryReservation) {
+					if releaseErr := r.Store.ReleaseLock(ctx, lock.Name, lock.UID, op.UID); releaseErr != nil {
+						return reconcile.Result{}, releaseErr
+					}
+					status := op.Status
+					status.ObservedRetryGeneration = op.Spec.RetryGeneration
+					status.Message = fmt.Sprintf("retry rejected: %v; original result: %s", err, op.Status.Message)
+					if len(status.Message) > operations.MaxMessageSize {
+						status.Message = status.Message[:operations.MaxMessageSize]
+						for !utf8.ValidString(status.Message) {
+							status.Message = status.Message[:len(status.Message)-1]
+						}
+					}
+					_, updateErr := r.Store.UpdateOperationStatus(ctx, op.Name, op.UID, op.ResourceVersion, &status)
+					return resultForConflict(updateErr)
+				}
+				return reconcile.Result{}, err
+			}
+		}
 	}
 	return r.reconcileLockedOperation(ctx, op, lock, tasks, retryRequested)
+}
+
+// A retry that already reserved this generation has started, even if the
+// following Operation status write was interrupted. A later queued operation
+// must not make that durable reservation orphaned.
+func (r *OperationReconciler) componentRetryReserved(ctx context.Context, op *operations.Operation) (bool, error) {
+	if !operationbuilder.IsComponentAction(op.Spec.Action) ||
+		op.Annotations[operationbuilder.ComponentOwnerAnnotation] != string(op.Spec.TargetRef.UID) {
+		return false, nil
+	}
+	if r.Clusters == nil {
+		return false, fmt.Errorf("cluster store is required for component retry")
+	}
+	clusterObject, err := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return clusterObject.UID == op.Spec.TargetRef.UID && clusterObject.DeletionTimestamp.IsZero() &&
+		clusterObject.Status.Phase == corev1.ClusterUpdating &&
+		clusterObject.Annotations[operationbuilder.ComponentOwnerAnnotation] ==
+			operationbuilder.ComponentOwner(op.Name, op.Spec.RetryGeneration), nil
+}
+
+func (r *OperationReconciler) reserveComponentRetry(ctx context.Context, op *operations.Operation) error {
+	if r.Clusters == nil {
+		return fmt.Errorf("cluster store is required for component retry")
+	}
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		clusterObject, err := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
+		if err != nil {
+			return err
+		}
+		if clusterObject.UID != op.Spec.TargetRef.UID || !clusterObject.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("%w: target Cluster identity changed", errComponentRetryReservation)
+		}
+		owner := clusterObject.Annotations[operationbuilder.ComponentOwnerAnnotation]
+		newOwner := operationbuilder.ComponentOwner(op.Name, op.Spec.RetryGeneration)
+		if clusterObject.Status.Phase == corev1.ClusterUpdating && owner == newOwner {
+			return nil
+		}
+		previousOwner := operationbuilder.ComponentOwner(op.Name, op.Status.ObservedRetryGeneration)
+		failedUnowned := clusterObject.Status.Phase == corev1.ClusterUpdateFailed && owner == ""
+		updatingPrevious := clusterObject.Status.Phase == corev1.ClusterUpdating && owner == previousOwner
+		if !failedUnowned && !updatingPrevious {
+			return fmt.Errorf("%w: Cluster %q is %s or has another owner",
+				errComponentRetryReservation, clusterObject.Name, clusterObject.Status.Phase)
+		}
+		clusterObject = clusterObject.DeepCopy()
+		if clusterObject.Annotations == nil {
+			clusterObject.Annotations = map[string]string{}
+		}
+		clusterObject.Annotations[operationbuilder.ComponentOwnerAnnotation] = newOwner
+		delete(clusterObject.Annotations, operationbuilder.ComponentPlanAnnotation)
+		clusterObject.Status.Phase = corev1.ClusterUpdating
+		_, err = r.Clusters.UpdateCluster(ctx, clusterObject)
+		return err
+	})
 }
 
 func operationCanceledBeforeStart(op *operations.Operation, tasks []operations.OperationTask) bool {
@@ -163,6 +301,13 @@ func (r *OperationReconciler) retryStillLatest(
 		return false, err
 	}
 	if IsLatestOperation(op, latest.Items) {
+		return true, nil
+	}
+	reserved, reserveErr := r.componentRetryReserved(ctx, op)
+	if reserveErr != nil {
+		return false, reserveErr
+	}
+	if reserved {
 		return true, nil
 	}
 	if err := r.Store.ReleaseLock(ctx, lock.Name, lock.UID, op.UID); err != nil {
@@ -280,14 +425,44 @@ func (r *OperationReconciler) acquireLock(ctx context.Context, op *operations.Op
 			HolderRef: operations.ObjectReference{Kind: operations.KindOperation, Name: op.Name, UID: op.UID},
 		},
 	}
-	lock, created, err := r.Store.AcquireLock(ctx, wanted)
+	// Two attempts: the first may surface a stale holder that gets evicted,
+	// the second performs (or loses) the real acquisition.
+	for attempt := 0; attempt < 2; attempt++ {
+		lock, created, err := r.Store.AcquireLock(ctx, wanted)
+		if err != nil {
+			return nil, false, err
+		}
+		if created || lockBelongsToOperation(lock, op) {
+			return lock, true, nil
+		}
+		// A holder whose operation is terminal — or that no longer exists —
+		// can never release the lock itself: terminal operations do not
+		// reconcile again, and Pending waiters cannot take over on their own
+		// (cancel/retry are rejected for Pending). Without eviction every
+		// later operation on the target stays Pending forever (R21 deadlock).
+		if !r.lockHolderIsStale(ctx, lock) {
+			return lock, false, nil
+		}
+		if err := r.Store.ReleaseLock(ctx, lock.Name, lock.UID, lock.Spec.HolderRef.UID); err != nil {
+			return nil, false, err
+		}
+	}
+	return nil, false, nil
+}
+
+// lockHolderIsStale reports whether the current lock holder can never release
+// the lock by itself: its operation is terminal or has vanished (a newer
+// operation reused the name, the UID no longer matches).
+func (r *OperationReconciler) lockHolderIsStale(ctx context.Context, lock *operations.ExecutionLock) bool {
+	holder := lock.Spec.HolderRef
+	if holder.Name == "" {
+		return true
+	}
+	holderOp, err := r.Store.GetOperation(ctx, holder.Name, "")
 	if err != nil {
-		return nil, false, err
+		return apierrors.IsNotFound(err)
 	}
-	if created || lockBelongsToOperation(lock, op) {
-		return lock, true, nil
-	}
-	return lock, false, nil
+	return holderOp.UID != holder.UID || holderOp.Status.Phase.IsTerminal()
 }
 
 func lockBelongsToOperation(lock *operations.ExecutionLock, op *operations.Operation) bool {
@@ -333,6 +508,21 @@ func (r *OperationReconciler) reconcileCancellation(
 	}
 	_, running := activeTasks(tasks)
 	if len(running) != 0 {
+		// Bounded cancellation: a running task whose executor ignores
+		// cancellation (e.g. a health-check retry loop) would otherwise pin
+		// the operation until the full deadline — often 90 minutes — and
+		// keeps the ExecutionLock hostage the whole time (R7). Pull the
+		// deadline in to the termination grace so reconcileDeadline
+		// terminates the running tasks and converges shortly.
+		grace := r.now().Add(operations.ServerTerminationGrace)
+		if op.Status.Deadline == nil || op.Status.Deadline.After(grace) {
+			status := op.Status
+			status.Deadline = timePointer(grace)
+			if _, err := r.Store.UpdateOperationStatus(ctx, op.Name, op.UID, op.ResourceVersion, &status); err != nil {
+				return resultForConflict(err)
+			}
+			return reconcile.Result{Requeue: true}, nil
+		}
 		return reconcile.Result{RequeueAfter: untilDeadline(op, r.now())}, nil
 	}
 	facts, complete, err := validateAndCurrentStep(op, tasks)
@@ -430,7 +620,32 @@ func (r *OperationReconciler) createAttempts(
 		}
 		candidates = append(candidates, candidate{node: node, attempt: attempt})
 	}
-	payload, err := materializePayload(facts.Step, allTasks)
+	if op.Spec.Action == corev1.OperationUpgradeCluster {
+		current, readErr := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
+		if readErr != nil {
+			return false, false, readErr
+		}
+		if !operationbuilder.MatchesUpgrade(current, op) || current.Status.Phase != corev1.ClusterUpgrading || current.Status.Upgrade.Stage != "Running" || current.Status.Upgrade.RetryGeneration != op.Spec.RetryGeneration {
+			return false, false, &invalidExecutionFactsError{cause: fmt.Errorf("upgrade no longer owns cluster")}
+		}
+		candidate := current.DeepCopy()
+		prepareErr := operationbuilder.PrepareUpgradeStep(ctx, candidate, facts.Step)
+		if prepareErr != nil {
+			candidate.Status.Upgrade.LastError = prepareErr.Error()
+		}
+		if !reflect.DeepEqual(candidate.Status.Upgrade, current.Status.Upgrade) {
+			if _, err = r.Clusters.UpdateCluster(ctx, candidate); err != nil {
+				return false, false, err
+			}
+			if prepareErr == nil {
+				return true, true, nil
+			}
+		}
+		if prepareErr != nil {
+			return false, false, &invalidExecutionFactsError{cause: prepareErr}
+		}
+	}
+	payload, err := materializePayload(facts.Step, op.Spec.Steps, allTasks)
 	if err != nil {
 		return false, false, &invalidExecutionFactsError{cause: err}
 	}
@@ -527,6 +742,25 @@ func (r *OperationReconciler) finish(
 		}
 		if !complete {
 			return reconcile.Result{}, fmt.Errorf("refusing to mark incomplete operation %q succeeded", op.Name)
+		}
+	}
+	if phase == operations.OperationSucceeded && op.Spec.Action == corev1.OperationUpgradeCluster {
+		c, readErr := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
+		if readErr != nil {
+			return reconcile.Result{}, readErr
+		}
+		if !operationbuilder.MatchesUpgrade(c, op) || c.Status.Phase != corev1.ClusterUpgrading || c.Status.Upgrade.Stage != "Running" || c.Status.Upgrade.RetryGeneration != op.Spec.RetryGeneration {
+			phase, reason, message = operations.OperationFailed, operations.OperationReasonInvalidExecutionFacts, "upgrade no longer owns cluster"
+		} else {
+			candidate := c.DeepCopy()
+			if recoveryErr := operationbuilder.RecoverUpgrade(ctx, candidate, true, false); recoveryErr != nil {
+				phase, reason, message = operations.OperationFailed, operations.OperationReasonStepFailed, "upgrade verification or node recovery failed; inspect cluster upgrade status"
+			}
+			if !reflect.DeepEqual(c.Status.Upgrade, candidate.Status.Upgrade) {
+				if _, err = r.Clusters.UpdateCluster(ctx, candidate); err != nil {
+					return resultForConflict(err)
+				}
+			}
 		}
 	}
 	status := op.Status

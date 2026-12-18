@@ -32,7 +32,7 @@ const (
 `
 	clusterExample = `
 	# upgrade k8s cluster version 
-	cluster upgrade --cluster-name clu-1 --version v1.23.9 --offline
+	cluster upgrade --cluster-name clu-1 --version v1.23.9
 `
 )
 
@@ -55,5 +55,7 @@ func NewCmdCluster(streams options.IOStreams) *cobra.Command {
 		},
 	}
 	cmd.AddCommand(NewCmdClusterUpgrade(streams))
+	cmd.AddCommand(NewCmdClusterExtension(streams))
+	cmd.AddCommand(NewCmdClusterConvert(streams))
 	return cmd
 }

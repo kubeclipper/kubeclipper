@@ -51,6 +51,9 @@ func TestLoadAuthenticationJWTSecret(t *testing.T) {
 				t.Fatal(err)
 			}
 			errs := conf.AuthenticationOptions.Validate()
+			if !tt.wantErr && conf.AuthenticationOptions.JwtSecret != "D9ykGOmuE3yXe35Wh3mRniGT" {
+				t.Fatal("loading or validating an existing secret must not rotate it")
+			}
 			if (len(errs) > 0) != tt.wantErr {
 				t.Fatalf("Validate() errors = %v, want error = %v", errs, tt.wantErr)
 			}

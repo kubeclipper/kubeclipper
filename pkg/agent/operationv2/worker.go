@@ -60,6 +60,7 @@ type TaskClient interface {
 
 type TaskLog interface {
 	CreateOperationDir(string) error
+	GetOperationDir(string) (string, error)
 	CreateStepLogFile(string, string) (*os.File, error)
 }
 
@@ -86,6 +87,10 @@ type Worker struct {
 	queue    workqueue.RateLimitingInterface
 	lockFile *os.File
 	close    sync.Once
+
+	// terminalPollInterval is how often the terminal watcher polls the live
+	// task while an executor runs. Injectable for tests.
+	terminalPollInterval time.Duration
 }
 
 func NewWorker(opts *WorkerOptions) (*Worker, error) {
@@ -103,15 +108,16 @@ func NewWorker(opts *WorkerOptions) (*Worker, error) {
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	w := &Worker{
-		agentID:  opts.AgentID,
-		nodeUID:  opts.NodeUID,
-		client:   opts.Client,
-		registry: opts.Registry,
-		oplog:    opts.OpLog,
-		lockPath: opts.LockFile,
-		runCtx:   runCtx,
-		cancel:   cancel,
-		queue:    workqueue.NewNamedRateLimitingQueue(workqueue.DefaultControllerRateLimiter(), "operation-v2-agent"),
+		agentID:              opts.AgentID,
+		nodeUID:              opts.NodeUID,
+		client:               opts.Client,
+		registry:             opts.Registry,
+		oplog:                opts.OpLog,
+		lockPath:             opts.LockFile,
+		runCtx:               runCtx,
+		cancel:               cancel,
+		terminalPollInterval: 10 * time.Second,
+		queue:                workqueue.NewNamedRateLimitingQueue(workqueue.DefaultControllerRateLimiter(), "operation-v2-agent"),
 	}
 	selector := fields.OneTermEqualSelector("spec.nodeRef.name", opts.AgentID).String()
 	w.informer = cache.NewSharedIndexInformer(&cache.ListWatch{
@@ -204,6 +210,9 @@ func (w *Worker) sync(ctx context.Context) error {
 	if err != nil || live == nil {
 		return err
 	}
+	if live.Spec.Executor == CommandStepExecutorName && live.Status.Phase == operations.TaskRunning {
+		return w.recoverCommandOutcome(ctx, live)
+	}
 	live, err = w.startPendingTask(ctx, live)
 	if err != nil {
 		return err
@@ -250,6 +259,14 @@ func (w *Worker) getLiveTask(ctx context.Context, selected *operations.Operation
 	live, err := w.client.Get(getCtx, selected.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
+			// The selected task no longer exists (e.g. purged with its
+			// finalized operation's history) but this worker missed the
+			// delete event and still lists it in the informer store. Drop
+			// the stale entry and requeue, otherwise every selection picks
+			// the deleted task again and starves later tasks until the next
+			// full relist.
+			_ = w.informer.GetStore().Delete(selected)
+			w.queue.Add(syncKey)
 			return nil, nil
 		}
 		return nil, err
@@ -313,6 +330,11 @@ func selectTask(tasks []*operations.OperationTask) (*operations.OperationTask, e
 
 func (w *Worker) execute(parent context.Context, task *operations.OperationTask) error {
 	if err := w.oplog.CreateOperationDir(string(task.UID)); err != nil {
+		if task.Spec.Executor == CommandStepExecutorName {
+			return w.finish(parent, task, operations.TaskFailed, operations.TaskResult{
+				Reason: operations.TaskReasonExecutionFailed, Message: taskResultMessage("cannot prepare local command execution state", err),
+			})
+		}
 		logger.Errorf("create Task log directory for %s: %v", task.Name, err)
 	}
 	logWriter, logErr := w.oplog.CreateStepLogFile(string(task.UID), "task")
@@ -328,12 +350,16 @@ func (w *Worker) execute(parent context.Context, task *operations.OperationTask)
 	if logWriter != nil {
 		writer = logWriter
 	}
+	publish := w.finish
+	if task.Spec.Executor == CommandStepExecutorName {
+		publish = w.recordCommandOutcome
+	}
 	finishFailure := func(ctx context.Context, phase operations.TaskPhase, reason operations.TaskResultReason, message string) error {
 		if _, err := fmt.Fprintf(writer, "[%s] ERROR: %s\n", time.Now().Format(time.RFC3339), message); err != nil {
 			logger.Errorf("write Task failure log for %s: %v", task.Name, err)
 			logErr = err
 		}
-		return w.finish(ctx, task, phase, operations.TaskResult{
+		return publish(ctx, task, phase, operations.TaskResult{
 			Reason:  reason,
 			Message: taskResultMessage(message, logErr),
 		})
@@ -351,8 +377,23 @@ func (w *Worker) execute(parent context.Context, task *operations.OperationTask)
 	}
 	ctx, cancel := context.WithDeadline(parent, task.Spec.Deadline.Time)
 	defer cancel()
+	// The server can mark this task terminal while the executor runs —
+	// timeout or cancellation of the owning operation. Executors like the
+	// health-check retry loop only observe their context, so watch the live
+	// task and cancel locally; otherwise the single-task worker stays blocked
+	// until the spec deadline and every later task on this node queues
+	// behind it (R7/N8).
+	watchDone, stopWatch := w.watchTerminal(ctx, task, cancel)
+	// Defers run last-in-first-out: stop the terminal watcher before waiting
+	// for it to exit. The reverse order would block here until the watcher
+	// observes the task terminal through its poll — and if the task was purged
+	// with its finalized operation's history in the meantime, the poll only
+	// ever returns NotFound and execute hangs until the spec deadline, starving
+	// every later task on this node (R7/N8).
+	defer func() { <-watchDone }()
+	defer close(stopWatch)
 	result, reconcileErr := executor.Reconcile(ctx, task.DeepCopy(), writer)
-	if parent.Err() != nil {
+	if parent.Err() != nil && (task.Spec.Executor != CommandStepExecutorName || reconcileErr != nil) {
 		return parent.Err()
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(reconcileErr, context.DeadlineExceeded) {
@@ -369,7 +410,7 @@ func (w *Worker) execute(parent context.Context, task *operations.OperationTask)
 	// The server-side log read would 404 without an explanation; surface the
 	// reason through the task result regardless of executor outcome.
 	result.Message = taskResultMessage(result.Message, logErr)
-	return w.finish(parent, task, operations.TaskSucceeded, result)
+	return publish(parent, task, operations.TaskSucceeded, result)
 }
 
 func (w *Worker) finish(
@@ -392,10 +433,59 @@ func (w *Worker) finish(
 			w.queue.Add(syncKey)
 			return nil
 		}
+		if apierrors.IsNotFound(getErr) {
+			// The task was purged with its finalized operation's history
+			// before the result could be recorded — the server already made
+			// its decision, there is nothing left to report.
+			_ = w.informer.GetStore().Delete(task)
+			w.queue.Add(syncKey)
+			return nil
+		}
 		return err
 	}
 	w.queue.Add(syncKey)
 	return nil
+}
+
+// watchTerminal polls the live task and invokes cancel as soon as the server
+// records a terminal phase for it, so a local executor that only honors its
+// context stops instead of blocking the single-task worker until the spec
+// deadline. The returned channel closes when the watcher exits; close it via
+// the returned stop function when the task finishes normally.
+func (w *Worker) watchTerminal(ctx context.Context, task *operations.OperationTask, cancel context.CancelFunc) (chan struct{}, chan struct{}) {
+	done := make(chan struct{})
+	stop := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(w.terminalPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			getCtx, getCancel := context.WithTimeout(context.Background(), serverCallTimeout)
+			live, err := w.client.Get(getCtx, task.Name, metav1.GetOptions{})
+			getCancel()
+			if apierrors.IsNotFound(err) {
+				// The task was deleted server-side while the executor runs —
+				// the operation was finalized and its history purged. It can
+				// never record a terminal phase now, so cancel the local
+				// executor instead of polling until the spec deadline blocks
+				// every later task on this node (R7/N8).
+				cancel()
+				return
+			}
+			if err == nil && live.UID == task.UID && live.Status.Phase.IsTerminal() {
+				cancel()
+				return
+			}
+		}
+	}()
+	return done, stop
 }
 
 func boundedMessage(message string) string {

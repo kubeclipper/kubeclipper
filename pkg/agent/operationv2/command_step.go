@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
@@ -24,8 +25,7 @@ type CommandStepPayload struct {
 // CommandStepExecutor runs the existing versioned KubeClipper Step model. It
 // is registered only by kc-agent; clients cannot use it as an online shell API.
 type CommandStepExecutor struct {
-	OpLog      component.OperationLogFile
-	RepoMirror string
+	OpLog component.OperationLogFile
 }
 
 func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.OperationTask, log io.Writer) (operations.TaskResult, error) {
@@ -38,9 +38,20 @@ func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.Ope
 	ctx = component.WithOperationID(ctx, string(task.UID))
 	ctx = component.WithStepID(ctx, "task")
 	ctx = component.WithOplog(ctx, e.OpLog)
-	ctx = component.WithRepoMirror(ctx, e.RepoMirror)
 	if payload.LastTaskReply != "" {
 		ctx = component.WithExtraData(ctx, []byte(payload.LastTaskReply))
+	}
+	// The task context only carries the operation deadline, but a step also
+	// declares its own Timeout. Components that wait in a retry loop
+	// (utils.RetryFunc) only observe their context, so without this bound a
+	// step whose declared timeout is three minutes kept running until the
+	// operation deadline — the nfs-csi checkCSIHealth step ran for well over
+	// six minutes, blocked a cancel (cooperative cancellation waits for the
+	// in-flight step) and only exited at the operation deadline (R25).
+	if payload.Step.Timeout.Duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, payload.Step.Timeout.Duration)
+		defer cancel()
 	}
 
 	commands := make([]corev1.Command, 0, len(payload.Step.BeforeRunCommands)+len(payload.Step.Commands)+len(payload.Step.AfterRunCommands))
@@ -48,6 +59,7 @@ func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.Ope
 	commands = append(commands, payload.Step.Commands...)
 	commands = append(commands, payload.Step.AfterRunCommands...)
 	var response []byte
+	outputs := map[string]string{}
 	for index := range commands {
 		command := &commands[index]
 		if err := ctx.Err(); err != nil {
@@ -59,8 +71,22 @@ func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.Ope
 			if len(command.ShellCommand) == 0 {
 				return operations.TaskResult{}, fmt.Errorf("shell command must not be empty")
 			}
-			if _, err := cmdutil.RunCmdWithContext(ctx, payload.DryRun, command.ShellCommand[0], command.ShellCommand[1:]...); err != nil {
+			result, err := cmdutil.RunCmdWithContext(ctx, payload.DryRun, command.ShellCommand[0], command.ShellCommand[1:]...)
+			if err != nil {
+				if ctx.Err() != nil {
+					return operations.TaskResult{}, fmt.Errorf("run shell command: %w", ctx.Err())
+				}
 				return operations.TaskResult{}, fmt.Errorf("run shell command: %w", err)
+			}
+			if strings.HasPrefix(payload.Step.Name, "VerifyUpgrade-") && !payload.DryRun {
+				fields := strings.Fields(result.StdOut())
+				if len(fields) < 2 || len(fields) > 3 || len(result.StdOut()) > operations.MaxOutputValueSize || fields[0] != strings.TrimPrefix(payload.Step.Name, "VerifyUpgrade-") {
+					return operations.TaskResult{}, fmt.Errorf("invalid upgrade verification output")
+				}
+				outputs["hostname"], outputs["kubeletVersion"] = fields[0], fields[1]
+				if len(fields) == 3 {
+					outputs["apiVersion"] = fields[2]
+				}
 			}
 		case corev1.CommandTemplateRender:
 			if err := e.renderTemplate(ctx, command.Template, payload.DryRun); err != nil {
@@ -79,7 +105,8 @@ func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.Ope
 	if len(response) > operations.MaxOutputValueSize {
 		return operations.TaskResult{}, fmt.Errorf("step response exceeds %d bytes", operations.MaxOutputValueSize)
 	}
-	return operations.TaskResult{Outputs: map[string]string{"response": string(response)}}, nil
+	outputs["response"] = string(response)
+	return operations.TaskResult{Outputs: outputs}, nil
 }
 
 func (CommandStepExecutor) renderTemplate(ctx context.Context, command *corev1.TemplateCommand, dryRun bool) error {

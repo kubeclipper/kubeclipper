@@ -100,6 +100,16 @@ func indexAndValidateTasks(
 		if task.Spec.Executor != op.Spec.Steps[stepIndex].Executor {
 			return nil, fmt.Errorf("task %q executor differs from its immutable plan", task.Name)
 		}
+		payload, err := materializePayload(&op.Spec.Steps[stepIndex], op.Spec.Steps, tasks)
+		if err != nil {
+			return nil, err
+		}
+		var expected, actual interface{}
+		if (len(payload.Raw) != 0 && json.Unmarshal(payload.Raw, &expected) != nil) ||
+			(len(task.Spec.Payload.Raw) != 0 && json.Unmarshal(task.Spec.Payload.Raw, &actual) != nil) ||
+			!apiequality.Semantic.DeepEqual(expected, actual) {
+			return nil, fmt.Errorf("task %q payload differs from its immutable plan", task.Name)
+		}
 		byStep[task.Spec.StepID] = append(byStep[task.Spec.StepID], task)
 	}
 	return byStep, nil
@@ -129,6 +139,12 @@ func currentStepFacts(
 			})
 		}
 		for _, target := range step.Targets {
+			// ErrIgnore steps consume the target once an attempt reaches a
+			// terminal phase: the failure stays recorded on the task, but the
+			// plan continues with the next step instead of failing.
+			if step.ErrIgnore && nodeFinished(facts.ByNode[target.UID]) {
+				continue
+			}
 			if !nodeSucceeded(facts.ByNode[target.UID]) {
 				facts.Incomplete = append(facts.Incomplete, target)
 			}
@@ -154,6 +170,13 @@ func validateLaterStepsEmpty(op *operations.Operation, byStep map[string][]*oper
 		}
 	}
 	return nil
+}
+
+// nodeFinished reports whether the target's latest attempt reached a
+// terminal phase, regardless of the outcome.
+func nodeFinished(tasks []*operations.OperationTask) bool {
+	task := latestTask(tasks)
+	return task != nil && task.Status.Phase.IsTerminal()
 }
 
 func nodeSucceeded(tasks []*operations.OperationTask) bool {
@@ -273,7 +296,18 @@ func executedAttempts(tasks []*operations.OperationTask, generation int64) int32
 	return executed
 }
 
-func materializePayload(step *operations.OperationStep, tasks []operations.OperationTask) (runtime.RawExtension, error) {
+// sourceStep reports the plan step a StepInput reads from, so input resolution
+// can honour that step's ErrIgnore contract.
+func sourceStep(steps []operations.OperationStep, id string) (operations.OperationStep, bool) {
+	for _, candidate := range steps {
+		if candidate.ID == id {
+			return candidate, true
+		}
+	}
+	return operations.OperationStep{}, false
+}
+
+func materializePayload(step *operations.OperationStep, steps []operations.OperationStep, tasks []operations.OperationTask) (runtime.RawExtension, error) {
 	if len(step.Inputs) == 0 {
 		return *step.Payload.DeepCopy(), nil
 	}
@@ -296,6 +330,13 @@ func materializePayload(step *operations.OperationStep, tasks []operations.Opera
 			}
 		}
 		if len(matches) != 1 || matches[0].Status.Result == nil {
+			// ErrIgnore steps advance the plan even when their task failed, so a
+			// dependent step has no output to read. Feed it the empty string
+			// rather than failing the whole operation at materialize time.
+			if src, ok := sourceStep(steps, input.FromStepID); ok && src.ErrIgnore {
+				payload[input.Field] = json.RawMessage(`""`)
+				continue
+			}
 			return runtime.RawExtension{}, fmt.Errorf(
 				"input %q for step %q has %d successful source tasks",
 				input.Field,
@@ -305,6 +346,10 @@ func materializePayload(step *operations.OperationStep, tasks []operations.Opera
 		}
 		value, exists := matches[0].Status.Result.Outputs[input.OutputKey]
 		if !exists {
+			if src, ok := sourceStep(steps, input.FromStepID); ok && src.ErrIgnore {
+				payload[input.Field] = json.RawMessage(`""`)
+				continue
+			}
 			return runtime.RawExtension{}, fmt.Errorf("output %q is missing for input %q in step %q", input.OutputKey, input.Field, step.ID)
 		}
 		encoded, err := json.Marshal(value)

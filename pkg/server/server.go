@@ -49,6 +49,12 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/auditing"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/auth"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/mfa"
+
+	// MFA providers register themselves through init(); without this import
+	// the registry stays empty, a deploy that enables mfaOptions fails at
+	// startup with "mfa provider <type> is not supported" and crash-loops
+	// kc-server (R24).
+	_ "github.com/kubeclipper/kubeclipper/pkg/authentication/mfa/sms"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/request/anonymous"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/request/bearertoken"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/request/internaltoken"
@@ -84,7 +90,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/server/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/server/request"
 	"github.com/kubeclipper/kubeclipper/pkg/service"
-	"github.com/kubeclipper/kubeclipper/pkg/service/staticresource"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/cache"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/hashutil"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/metrics"
@@ -114,7 +119,6 @@ type APIServer struct {
 	clusterOperator       cluster.Operator
 	leaseOperator         lease.Operator
 	controllerManager     *manager.ControllerManager
-	staticResourceService *staticresource.Service
 	operationV2Store      operationv2.Store
 }
 
@@ -153,6 +157,7 @@ func (s *APIServer) PrepareRun(stopCh <-chan struct{}) error {
 	s.container = restful.NewContainer()
 	s.container.DoNotRecover(false)
 	s.container.Filter(filters.LogRequestAndResponse)
+	s.container.Filter(corev1.ClusterConfirmationCORS)
 	s.container.Router(restful.CurlyRouter{})
 	s.container.RecoverHandler(func(panicReason any, httpWriter http.ResponseWriter) {
 		filters.LogStackOnRecover(panicReason, httpWriter)
@@ -208,7 +213,7 @@ func (s *APIServer) Run(stopCh <-chan struct{}) (err error) {
 
 func (s *APIServer) buildHandlerChain(stopCh <-chan struct{}) error {
 	infoFactory := &request.InfoFactory{
-		APIPrefixes: sets.New("api", "cluster"),
+		APIPrefixes: sets.New("api", request.ClusterProxyPrefix),
 	}
 	s.container.Filter(filters.WithRequestInfo(infoFactory))
 
@@ -313,7 +318,7 @@ func (s *APIServer) installAPIs(stopCh <-chan struct{}) error {
 	}
 
 	platformOperator := platform.NewPlatformOperator(s.storageFactory.PlatformSettings(), s.storageFactory.Events())
-	if err := configv1.AddToContainer(s.container, platformOperator, s.Config, s); err != nil {
+	if err := configv1.AddToContainer(s.container, platformOperator, coreOperator, s.Config, s); err != nil {
 		return err
 	}
 
@@ -366,18 +371,12 @@ func (s *APIServer) installAPIs(stopCh <-chan struct{}) error {
 	s.controllerManager = ctrl
 
 	if setupErr := corev1.AddToContainer(s.container, clusterOperator, s.operationV2Store, platformOperator,
-		leaseOperator, coreOperator, tokenOperator, s.Config.GenericServerRunOptions); setupErr != nil {
+		leaseOperator, coreOperator, tokenOperator, s.Config.GenericServerRunOptions, s.rbacAuthorizer, s.Config.DNSManagement); setupErr != nil {
 		return setupErr
 	}
 	if err = proxy.AddToContainer(s.container, clusterOperator); err != nil {
 		return err
 	}
-	staticResourceSvc, err := staticresource.NewService(s.Config.StaticServerOptions)
-	if err != nil {
-		return err
-	}
-	s.Services = append(s.Services, staticResourceSvc)
-	s.staticResourceService = staticResourceSvc
 	return nil
 }
 
@@ -407,13 +406,37 @@ func (s *APIServer) migrateRole(operator iam.Operator) error {
 	}
 	for i := range result.Items {
 		role := &result.Items[i]
-		if role.Name == authenticatedRoleName && ensureStatusPermission(role) {
+		changed := role.Name == authenticatedRoleName && ensureStatusPermission(role)
+		if role.Name == "platform-view" && removeLegacyViewerWildcard(role) {
+			changed = true
+		}
+		if changed {
 			if _, err := operator.UpdateRole(context.TODO(), role); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// View permissions come from the role's view templates. The old wildcard also
+// exposed deployment credentials through configmaps and must be removed on upgrade.
+func removeLegacyViewerWildcard(role *v1.GlobalRole) bool {
+	changed := false
+	filtered := role.Rules[:0]
+	for _, rule := range role.Rules {
+		if len(rule.APIGroups) == 1 && rule.APIGroups[0] == "*" &&
+			len(rule.Resources) == 1 && rule.Resources[0] == "*" &&
+			len(rule.ResourceNames) == 0 && len(rule.NonResourceURLs) == 0 &&
+			len(rule.Verbs) == 3 && slices.Contains(rule.Verbs, "get") &&
+			slices.Contains(rule.Verbs, "list") && slices.Contains(rule.Verbs, "watch") {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, rule)
+	}
+	role.Rules = filtered
+	return changed
 }
 
 func ensureStatusPermission(role *v1.GlobalRole) bool {
@@ -496,12 +519,12 @@ func (s *APIServer) SetupController(
 	iamOperator := iam.NewOperator(storageFactory.Users(), storageFactory.GlobalRoles(), storageFactory.GlobalRoleBindings(),
 		storageFactory.Tokens(), storageFactory.LoginRecords())
 	if setupErr := (&operationv2controller.OperationReconciler{
-		Store: s.operationV2Store,
+		Store: s.operationV2Store, Clusters: clusterOperator,
 	}).SetupWithManager(mgr, informerFactory); setupErr != nil {
 		return setupErr
 	}
 	if setupErr := (&operationv2controller.BusinessReconciler{
-		Operations: informerFactory.Operations().V1alpha1().Operations().Lister(), Clusters: clusterOperator,
+		Operations: informerFactory.Operations().V1alpha1().Operations().Lister(), Clusters: clusterOperator, Store: s.operationV2Store,
 	}).SetupWithManager(mgr, informerFactory); setupErr != nil {
 		return setupErr
 	}
@@ -513,11 +536,12 @@ func (s *APIServer) SetupController(
 		return err
 	}
 	if err = (&backupcontroller.BackupReconciler{
-		ClusterLister:   informerFactory.Core().V1().Clusters().Lister(),
-		BackupLister:    informerFactory.Core().V1().Backups().Lister(),
-		OperationLister: informerFactory.Operations().V1alpha1().Operations().Lister(),
-		OperationStore:  s.operationV2Store,
-		BackupWriter:    clusterOperator,
+		AdmissionClusters: clusterOperator,
+		ClusterLister:     informerFactory.Core().V1().Clusters().Lister(),
+		BackupLister:      informerFactory.Core().V1().Backups().Lister(),
+		OperationLister:   informerFactory.Operations().V1alpha1().Operations().Lister(),
+		OperationStore:    s.operationV2Store,
+		BackupWriter:      clusterOperator,
 	}).SetupWithManager(mgr, informerFactory); err != nil {
 		return err
 	}
@@ -556,12 +580,15 @@ func (s *APIServer) SetupController(
 	}).SetupWithManager(mgr, informerFactory); err != nil {
 		return err
 	}
-	if err = (&dnscontroller.DNSReconciler{
-		DomainLister:  informerFactory.Core().V1().Domains().Lister(),
-		DomainWriter:  clusterOperator,
-		ClusterLister: informerFactory.Core().V1().Clusters().Lister(),
-	}).SetupWithManager(mgr, informerFactory); err != nil {
-		return err
+	if s.Config.DNSManagement && !s.Config.DNSSyncPaused {
+		if err = (&dnscontroller.DNSReconciler{
+			DomainLister:  informerFactory.Core().V1().Domains().Lister(),
+			DomainReader:  clusterOperator,
+			DomainWriter:  clusterOperator,
+			ClusterReader: clusterOperator,
+		}).SetupWithManager(mgr, informerFactory); err != nil {
+			return err
+		}
 	}
 	if err = (&tokencontroller.TokenReconciler{
 		TokenLister: informerFactory.Iam().V1().Tokens().Lister(),
@@ -572,6 +599,7 @@ func (s *APIServer) SetupController(
 	if err = (&cloudprovidercontroller.CloudProviderReconciler{
 		ClusterLister:       informerFactory.Core().V1().Clusters().Lister(),
 		ClusterWriter:       clusterOperator,
+		ClusterReader:       clusterOperator,
 		CloudProviderLister: informerFactory.Core().V1().CloudProviders().Lister(),
 		CloudProviderWriter: clusterOperator,
 		NodeLister:          informerFactory.Core().V1().Nodes().Lister(),

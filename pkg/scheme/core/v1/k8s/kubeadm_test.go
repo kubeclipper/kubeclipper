@@ -20,16 +20,25 @@ package k8s
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/kubeclipper/kubeclipper/pkg/component"
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
+	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
@@ -62,6 +71,35 @@ func TestClusterAccessStep(t *testing.T) {
 	}
 }
 
+func TestRegisterServiceAccountStepForKubernetesOnlyCluster(t *testing.T) {
+	health := &Health{}
+	if err := health.InitStepper("v1.37.0", DefaultKubeConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	step, err := health.registerServiceAccountStep([]v1.StepNode{{ID: "master-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if step.Name != "registerServiceAccount" || len(step.Nodes) != 1 || step.Nodes[0].ID != "master-1" {
+		t.Fatalf("unexpected service account registration step: %#v", step)
+	}
+	if got, want := len(step.Commands), 4; got != want {
+		t.Fatalf("service account commands = %d, want %d", got, want)
+	}
+	wantCommands := []string{
+		"kubectl create sa kc-server -n kube-system",
+		"kc-server-secret.json",
+		"kubectl patch sa kc-server -n kube-system",
+		"kubectl create clusterrolebinding kc-server",
+	}
+	for i, want := range wantCommands {
+		command := strings.Join(step.Commands[i].ShellCommand, " ")
+		if step.Commands[i].Type != v1.CommandShell || !strings.Contains(command, want) {
+			t.Fatalf("command %d = %#v, want to contain %q", i, step.Commands[i], want)
+		}
+	}
+}
+
 func TestKubeConfigTokenFromSecret(t *testing.T) {
 	token, err := kubeConfigTokenFromSecret(&corev1.Secret{Data: map[string][]byte{"token": []byte("cluster-token")}})
 	if err != nil {
@@ -73,6 +111,36 @@ func TestKubeConfigTokenFromSecret(t *testing.T) {
 	if _, err := kubeConfigTokenFromSecret(&corev1.Secret{}); err == nil {
 		t.Fatal("missing token must fail")
 	}
+}
+
+func TestWaitForKubeConfigToken(t *testing.T) {
+	t.Run("waits for token controller", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		calls := 0
+		token, err := waitForKubeConfigToken(ctx, func(context.Context) (*corev1.Secret, error) {
+			calls++
+			if calls == 1 {
+				return &corev1.Secret{}, nil
+			}
+			return &corev1.Secret{Data: map[string][]byte{"token": []byte("cluster-token")}}, nil
+		})
+		if err != nil || string(token) != "cluster-token" || calls != 2 {
+			t.Fatalf("expected the populated token on the second read, got calls=%d error=%v", calls, err)
+		}
+	})
+
+	t.Run("respects task cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		_, err := waitForKubeConfigToken(ctx, func(context.Context) (*corev1.Secret, error) {
+			cancel()
+			return &corev1.Secret{}, nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected task cancellation while waiting on the empty secret, got %v", err)
+		}
+	})
 }
 
 func TestAddedNodesReadyStepTargetsOnlyRequestedNodes(t *testing.T) {
@@ -285,13 +353,13 @@ func TestKubeadmConfig_renderTo(t *testing.T) {
 func TestKubeadmConfigRendersNativeImageRepository(t *testing.T) {
 	stepper := &KubeadmConfig{
 		ClusterConfigAPIVersion: "v1beta4",
-		ImageRegistry:           "127.0.0.1:5000",
+		ImageRegistry:           "127.0.0.1:5000/qualified/team",
 	}
 	output := &bytes.Buffer{}
 	if err := stepper.renderTo(output); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "imageRepository: 127.0.0.1:5000") {
+	if !strings.Contains(output.String(), "imageRepository: 127.0.0.1:5000/qualified/team") {
 		t.Fatalf("kubeadm image repository was not rendered:\n%s", output.String())
 	}
 	if strings.Contains(output.String(), "imageRegistry:") {
@@ -365,7 +433,6 @@ func TestKubeadmConfig_renderJoin(t *testing.T) {
 		ControlPlaneEndpoint    string
 		CertSANs                []string
 		ImageRegistry           string
-		Offline                 bool
 		IsControlPlane          bool
 		CACertHashes            string
 		BootstrapToken          string
@@ -398,7 +465,6 @@ func TestKubeadmConfig_renderJoin(t *testing.T) {
 				ControlPlaneEndpoint: "apiserver.cluster.local:6443",
 				CertSANs:             []string{"127.0.0.1"},
 				ImageRegistry:        "127.0.0.1:5000",
-				Offline:              true,
 				IsControlPlane:       true,
 				CACertHashes:         "hash1",
 				BootstrapToken:       "BootstrapToken",
@@ -426,7 +492,6 @@ func TestKubeadmConfig_renderJoin(t *testing.T) {
 				ControlPlaneEndpoint: "apiserver.cluster.local:6443",
 				CertSANs:             []string{"127.0.0.1"},
 				ImageRegistry:        "127.0.0.1:5000",
-				Offline:              true,
 				IsControlPlane:       true,
 				CACertHashes:         "hash1",
 				BootstrapToken:       "BootstrapToken",
@@ -448,7 +513,6 @@ func TestKubeadmConfig_renderJoin(t *testing.T) {
 				ControlPlaneEndpoint:    tt.fields.ControlPlaneEndpoint,
 				CertSANs:                tt.fields.CertSANs,
 				ImageRegistry:           tt.fields.ImageRegistry,
-				Offline:                 tt.fields.Offline,
 				IsControlPlane:          tt.fields.IsControlPlane,
 				CACertHashes:            tt.fields.CACertHashes,
 				BootstrapToken:          tt.fields.BootstrapToken,
@@ -462,6 +526,165 @@ func TestKubeadmConfig_renderJoin(t *testing.T) {
 			}
 			t.Log(w.String())
 		})
+	}
+}
+
+func TestKubeadmConfigRendersOnlySelectedPreflightException(t *testing.T) {
+	cluster := &v1.Cluster{KubernetesVersion: "v1.37.0"}
+	cluster.Annotations = map[string]string{common.AnnotationOnlyIgnorePreflightErrors: "NumCPU"}
+	cluster.ContainerRuntime.Type = v1.CRIContainerd
+	stepper := (&KubeadmConfig{}).InitStepper(cluster, &component.ExtraMetadata{
+		ClusterName: "preflight-test",
+		Masters:     component.NodeList{{NodeIPv4: "192.0.2.10"}},
+	})
+	stepper.ClusterConfigAPIVersion = "v1beta4"
+	var rendered bytes.Buffer
+	if err := stepper.renderTo(&rendered); err != nil {
+		t.Fatal(err)
+	}
+	decoder := yaml.NewYAMLOrJSONDecoder(&rendered, 4096)
+	for {
+		var document struct {
+			Kind             string `json:"kind"`
+			NodeRegistration struct {
+				IgnorePreflightErrors []string `json:"ignorePreflightErrors"`
+			} `json:"nodeRegistration"`
+		}
+		if err := decoder.Decode(&document); err != nil {
+			if err == io.EOF {
+				t.Fatal("rendered kubeadm config is missing InitConfiguration")
+			}
+			t.Fatal(err)
+		}
+		if document.Kind == "InitConfiguration" {
+			if got := document.NodeRegistration.IgnorePreflightErrors; !slices.Equal(got, []string{"NumCPU"}) {
+				t.Fatalf("rendered ignorePreflightErrors = %v, want only NumCPU", got)
+			}
+			return
+		}
+	}
+}
+
+// kubeadm v1beta4 rejects ClusterConfiguration.featureGates with "not a
+// valid feature name" for every gate (observed live on v1.37.0: gate names
+// its own kubelet accepts were refused), so the gates must travel as
+// component extraArgs plus KubeletConfiguration.featureGates (R24).
+func TestKubeadmConfigRendersFeatureGatesAsComponentArgs(t *testing.T) {
+	stepper := &KubeadmConfig{
+		ClusterConfigAPIVersion: "v1beta4",
+		KubernetesVersion:       "v1.37.0",
+		FeatureGates: map[string]bool{
+			"APIServingWithRoutine": true,
+			"CSIVolumeHealth":       false,
+		},
+	}
+	output := &bytes.Buffer{}
+	if err := stepper.renderTo(output); err != nil {
+		t.Fatal(err)
+	}
+	rendered := output.String()
+
+	clusterConfig := rendered[:strings.Index(rendered, "\n---\n")]
+	if strings.Contains(clusterConfig, "featureGates:") {
+		t.Fatalf("ClusterConfiguration still carries a featureGates map; kubeadm v1beta4 rejects it:\n%s", clusterConfig)
+	}
+	// sorted, deterministic arg
+	const arg = `value: "APIServingWithRoutine=true,CSIVolumeHealth=false"`
+	if got := strings.Count(rendered, arg); got != 3 {
+		t.Fatalf("feature-gates extraArg appears %d times, want 3 (apiServer/controllerManager/scheduler)", got)
+	}
+	for _, component := range []string{"apiServer", "controllerManager", "scheduler"} {
+		section := componentSection(rendered, component)
+		if !strings.Contains(section, "name: feature-gates") || !strings.Contains(section, arg) {
+			t.Fatalf("%s section lacks the feature-gates extraArg:\n%s", component, section)
+		}
+	}
+	kubeletIdx := strings.Index(rendered, "kind: KubeletConfiguration")
+	if kubeletIdx < 0 {
+		t.Fatal("rendered config has no KubeletConfiguration document")
+	}
+	kubelet := rendered[kubeletIdx:]
+	if sep := strings.Index(kubelet, "\n---"); sep >= 0 {
+		kubelet = kubelet[:sep]
+	}
+	if !strings.Contains(kubelet, "featureGates:") ||
+		!strings.Contains(kubelet, "APIServingWithRoutine: true") ||
+		!strings.Contains(kubelet, "CSIVolumeHealth: false") {
+		t.Fatalf("KubeletConfiguration lacks featureGates:\n%s", kubelet)
+	}
+}
+
+// componentSection returns the block of a rendered kubeadm document starting
+// at the given key until the next top-level key or document separator.
+func componentSection(rendered, key string) string {
+	idx := strings.Index(rendered, "\n"+key+":")
+	if idx < 0 {
+		return ""
+	}
+	rest := rendered[idx+1:]
+	lines := strings.Split(rest, "\n")
+	end := len(lines)
+	for i, ln := range lines[1:] {
+		if ln == "---" || (ln != "" && !strings.HasPrefix(ln, " ") && !strings.HasPrefix(ln, "\t") && strings.Contains(ln, ":") && !strings.HasPrefix(ln, "-")) {
+			end = i + 1
+			break
+		}
+	}
+	return strings.Join(lines[:end], "\n")
+}
+
+func TestUpgradePreservesRepositoryPrefix(t *testing.T) {
+	repo := "registry.example.com:5251/qualified/team"
+	c := &v1.Cluster{ResolvedImageRegistry: repo}
+	stepper := &Upgrade{}
+	stepper.InitStepper(&component.ExtraMetadata{ImageRegistry: repo}, c)
+	if stepper.Kubeadm.ImageRegistry != repo {
+		t.Fatal("upgrade image prefix lost")
+	}
+}
+
+func TestExternalCAWritesExactBytesAndProtectsExistingKey(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "pki")
+	cert := []byte("fixture certificate\n")
+	key := []byte("fixture private key\n")
+	controlPlane := ControlPlane{}
+	controlPlane.ExternalCaCert = base64.StdEncoding.EncodeToString(cert)
+	controlPlane.ExternalCaKey = base64.StdEncoding.EncodeToString(key)
+
+	if err := controlPlane.externalCa(directory, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(directory); !os.IsNotExist(err) {
+		t.Fatalf("external CA dry run created the PKI directory: %v", err)
+	}
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(directory, "ca.key")
+	if err := os.WriteFile(keyPath, []byte("old key with bytes that must be truncated"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := controlPlane.externalCa(directory, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct {
+		name string
+		want []byte
+	}{{"ca.crt", cert}, {"ca.key", key}} {
+		actual, err := os.ReadFile(filepath.Join(directory, file.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(actual, file.want) {
+			t.Errorf("%s does not contain the exact supplied bytes", file.name)
+		}
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("CA key mode is %o, want 0600", info.Mode().Perm())
 	}
 }
 

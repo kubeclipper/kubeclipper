@@ -36,8 +36,6 @@ type Cluster struct {
 	// Standard object's metadata.
 	// +optional
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	// move offline to metadata annotation
-	// Offline           bool   `json:"offline" optional:"true"`
 	// ImageRegistry references the Registry resource used for Kubernetes and CNI images.
 	ImageRegistry         string         `json:"imageRegistry,omitempty" optional:"true"`
 	ResolvedImageRegistry string         `json:"-"`
@@ -118,6 +116,7 @@ const (
 )
 
 type ClusterStatus struct {
+	Upgrade *UpgradeStatus `json:"upgrade,omitempty"`
 	// Phase is a description of the current cluster status, summarizing the various conditions,
 	// possible active updates etc. This field is for informational purpose only and no logic
 	// should be tied to the phase.
@@ -134,6 +133,13 @@ type ClusterStatus struct {
 	Certifications []Certification `json:"certifications,omitempty"`
 	// Registries all CRI registry
 	Registries []RegistrySpec `json:"registries,omitempty"`
+	// PackagePlan stores the resolved OCI installation package plan used by the
+	// current cluster generation. It is a serialized
+	// delivery/apis.ResolvedArtifactPlan so the core API does not depend on the
+	// delivery package (which would introduce an import cycle). Runtime images
+	// are not part of this field; they are selected by the static manifests and
+	// ImageRegistry.
+	PackagePlan *runtime.RawExtension `json:"packagePlan,omitempty"`
 	// Track an in-flight registry sync separately from the last applied configuration.
 	RegistryOperation  string `json:"registryOperation,omitempty"`
 	RegistryTargetHash string `json:"registryTargetHash,omitempty"`
@@ -146,13 +152,6 @@ type ControlPlaneHealth struct {
 	Hostname string          `json:"hostname,omitempty"`
 	Address  string          `json:"address,omitempty"`
 	Status   ComponentStatus `json:"status,omitempty"`
-}
-
-func (c *Cluster) Offline() bool {
-	if _, ok := c.Annotations[common.AnnotationOffline]; ok {
-		return true
-	}
-	return false
 }
 
 // GetAllCertSANs if api server set externalIP,use it as certSans
@@ -181,7 +180,6 @@ func (c *Cluster) Complete() {
 	}
 	c.CNI.ImageRegistry = c.ResolvedImageRegistry
 	c.CNI.CriType = c.ContainerRuntime.Type
-	c.CNI.Offline = c.Offline()
 	if common.IsKubeVersionGreater(c.KubernetesVersion, 126) {
 		c.CNI.Namespace = "calico-system"
 	} else {
@@ -265,7 +263,6 @@ type CNI struct {
 	Type      string  `json:"type" enum:"calico"`
 	Version   string  `json:"version"`
 	CriType   string  `json:"criType"`
-	Offline   bool    `json:"offline"`
 	Namespace string  `json:"namespace"`
 	Calico    *Calico `json:"calico" optional:"true"`
 }
@@ -295,18 +292,17 @@ type KubeProxy struct {
 // container runtime define
 
 var (
-	AllowedCRIType = sets.NewString(CRIDocker, CRIContainerd)
+	AllowedCRIType = sets.NewString(CRIContainerd)
 )
 
 type CRIType string
 
 const (
-	CRIDocker     = "docker"
 	CRIContainerd = "containerd"
 )
 
 type ContainerRuntime struct {
-	Type        string `json:"type" enum:"docker|containerd"`
+	Type        string `json:"type" enum:"containerd"`
 	Version     string `json:"version,omitempty" enum:"1.4.4"`
 	DataRootDir string `json:"rootDir,omitempty"`
 	// Registries references additional Registry resources configured for the CRI.
