@@ -10,7 +10,7 @@ arch="amd64"
 version="v2"
 output="./resource"
 helm_version="3.18.6"
-etcd_version="3.5.21"
+etcd_version="3.6.18"
 nerdctl_version="1.4.0"
 cni_plugins_version="1.3.0"
 calico_version="3.33.1"
@@ -27,7 +27,7 @@ Flags:
   --arch <amd64|arm64|all>        Target architecture. Default: amd64.
   --output <dir>                  Resource output root. Default: ./resource.
   --helm-version <version>        Helm version. Default: 3.18.6.
-  --etcd-version <version>        etcd version for etcdctl. Default: 3.5.21.
+  --etcd-version <version>        etcd version for etcdctl and etcdutl. Default: 3.6.18.
   --nerdctl-version <version>     nerdctl version. Default: 1.4.0.
   --cni-plugins-version <version> CNI plugins version. Default: 1.3.0.
   --calico-version <version>      calicoctl version. Default: 3.33.1.

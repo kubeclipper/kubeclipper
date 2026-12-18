@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 arch="$(go env GOARCH 2>/dev/null || echo amd64)"
 output_dir="$ROOT/.kc-bootstrap-bin"
 kc_version=""
-etcd_version="3.5.21"
+etcd_version="3.6.18"
 caddy_version="2.10.2"
 registry_file=""
 skip_core=false
@@ -22,7 +22,7 @@ Flags:
   --output-dir <dir>       Directory for generated binaries. Default: ./.kc-bootstrap-bin.
   --arch <amd64|arm64>     Target architecture. Default: go env GOARCH.
   --kc-version <version>   KubeClipper version label for logs.
-  --etcd-version <ver>     etcd version. Default: 3.5.21.
+  --etcd-version <ver>     etcd version. Default: 3.6.18.
   --caddy-version <ver>    Caddy version. Default: 2.10.2.
   --registry-file <file>   Copy a local registry binary.
   --skip-core              Do not build kubeclipper-server/kubeclipper-agent from this source tree.

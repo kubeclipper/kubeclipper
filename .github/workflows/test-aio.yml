@@ -223,10 +223,28 @@ jobs:
             --assumeyes
           sudo rm -rf /tmp/kc
 
+      - name: Check the installed KC etcd service and tools
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import yaml; print(yaml.safe_load(open("packaging/resources.yaml"))["bootstrap"]["etcdVersion"])')"
+          sudo systemctl is-active kc-etcd
+          for tool in etcdctl etcdutl; do
+            "/usr/local/bin/$tool" version | grep -Fx "$tool version: $version"
+          done
+          sudo /usr/local/bin/etcdctl --endpoints=https://127.0.0.1:12379 \
+            --cacert=/etc/kubeclipper-server/pki/ca.crt \
+            --cert=/etc/kubeclipper-server/pki/etcd/kube-etcd-healthcheck-client.crt \
+            --key=/etc/kubeclipper-server/pki/etcd/kube-etcd-healthcheck-client.key \
+            --write-out=json endpoint status --cluster | jq -e --arg v "$version" 'length > 0 and all(.[]; .Status.version == $v)'
+
       - name: Login and run fast E2E
         run: |
           set -euo pipefail
-          echo 'root:Thinkbig1' | sudo chpasswd
+          export KC_E2E_SSH_USER=root
+          KC_E2E_SSH_PASSWORD="$(openssl rand -hex 20)"
+          echo "::add-mask::$KC_E2E_SSH_PASSWORD"
+          export KC_E2E_SSH_PASSWORD
+          printf '%s:%s\n' "$KC_E2E_SSH_USER" "$KC_E2E_SSH_PASSWORD" | sudo chpasswd
           sudo mkdir -p /etc/ssh/sshd_config.d
           printf 'PasswordAuthentication yes\nPermitRootLogin yes\n' | sudo tee /etc/ssh/sshd_config.d/00-kubeclipper-e2e.conf >/dev/null
           sudo systemctl restart ssh

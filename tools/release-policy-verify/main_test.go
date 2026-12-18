@@ -26,7 +26,8 @@ func supportedManifest() buildManifest {
 	manifest.Bootstrap.KubeClipperVersion = manifest.Release
 	manifest.Bootstrap.ConsoleVersion = "v1.6.0"
 	manifest.Bootstrap.RegistryVersion = "3.1.1"
-	manifest.Bootstrap.EtcdVersion = "3.5.21"
+	manifest.Bootstrap.EtcdVersion = "3.6.18"
+	manifest.Resources.K8sExtension.EtcdVersion = manifest.Bootstrap.EtcdVersion
 	manifest.Resources.K8s.Versions = []string{"v1.38.0", "v1.37.4", "v1.36.8"}
 	manifest.Resources.K8sExtension.Versions = []string{"v2"}
 	manifest.Resources.CRI.Containerd.Versions = []string{"2.3.8"}
@@ -131,6 +132,10 @@ func TestVerifyPolicyCoverageRejectsInvalidPublishVersions(t *testing.T) {
 		message string
 	}{
 		{
+			name:    "extension would replace the bootstrap etcd tools",
+			mutate:  func(manifest *buildManifest) { manifest.Resources.K8sExtension.EtcdVersion = "3.5.21" },
+			message: "must match bootstrap.etcdVersion",
+		}, {
 			name: "missing optional runtime set",
 			mutate: func(manifest *buildManifest) {
 				delete(manifest.Resources.RuntimeImageSets, "nfs")

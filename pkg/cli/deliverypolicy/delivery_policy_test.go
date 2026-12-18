@@ -194,7 +194,7 @@ func TestRunTemplate(t *testing.T) {
 	assertTemplateSlot(t, policy, "cni", "cni", "calico", "v3.33.1")
 	assertTemplateSlot(t, policy, "k8s-extension", "k8s-extension", "k8s-extension", "v2")
 	assertTemplateSlot(t, policy, "bootstrap-kubeclipper", "bootstrap", "kubeclipper", "v2.0.12")
-	assertTemplateSlot(t, policy, "bootstrap-etcd", "bootstrap", "etcd", "3.5.21")
+	assertTemplateSlot(t, policy, "bootstrap-etcd", "bootstrap", "etcd", "3.6.18")
 }
 
 func TestRunDiff(t *testing.T) {

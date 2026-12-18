@@ -29,7 +29,7 @@ KC package repositories use flat names under the selected registry prefix:
 
 ```text
 <registry>/package-v2-bootstrap-kubeclipper:<release>   server/agent/kcctl binaries
-<registry>/package-v2-bootstrap-etcd:<ver>
+<registry>/package-v2-bootstrap-etcd:3.6.18
 <registry>/package-v2-bootstrap-registry:<ver>
 <registry>/package-v2-bootstrap-console:<release>
 <registry>/package-v2-k8s:v1.38.0                   kubeadm/kubelet/kubectl bundle
@@ -160,6 +160,11 @@ with containerd 2.3.8 and Calico v3.33.1. The AIO upgrade check starts at
 v1.37.4 and targets v1.38.0. The upgrade API requires a source version of
 v1.36.4 or later and compatible runtime and CNI versions. It does not migrate
 older containerd or Calico installations.
+
+New KC deployments use etcd 3.6.18. The bootstrap and extension packages
+ship matching etcdctl and etcdutl binaries because they share the same paths
+on AIO nodes. Kubernetes control-plane etcd images follow kubeadm. The
+`kcctl upgrade all` command leaves an existing kc-etcd service unchanged.
 
 The v2 extension package adds etcdutl and updates calicoctl. The agent step
 protocol stays at v1 for clusters with a previously resolved v1 package.

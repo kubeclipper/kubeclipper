@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/bootstrap-packages/common.sh"
 
 registry_prefix=""
-version="3.5.21"
+version="3.6.18"
 arch="$(go env GOARCH 2>/dev/null || echo amd64)"
 
 usage() {
@@ -24,7 +24,7 @@ Contents:
 
 Flags:
   --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper/kubeclipper.
-  --version <version>      etcd version. Default: 3.5.21.
+  --version <version>      etcd version. Default: 3.6.18.
   --arch <arch>            Target architecture. Default: go env GOARCH.
   -h, --help               Show this help.
 EOF

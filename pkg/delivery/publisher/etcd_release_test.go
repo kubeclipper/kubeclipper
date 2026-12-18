@@ -102,7 +102,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 	defer server.Close()
 	host := strings.TrimPrefix(server.URL, "http://")
 	canonicalPrefix := host + "/canonical"
-	canonical := canonicalPrefix + "/package-v2-bootstrap-etcd:3.5.21"
+	canonical := canonicalPrefix + "/package-v2-bootstrap-etcd:3.6.18"
 	var index v1.ImageIndex = empty.Index
 	for _, arch := range []string{"amd64", "arm64"} {
 		img := testEtcdReleaseImage(t, arch, strings.Repeat("a", 40))
@@ -128,7 +128,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 				t.Fatalf("reuse etcd package: %v\n%s", runErr, output)
 			}
 		}
-		target := targetPrefix + "/package-v2-bootstrap-etcd:3.5.21"
+		target := targetPrefix + "/package-v2-bootstrap-etcd:3.6.18"
 		actual, readErr := crane.Digest(target)
 		if readErr != nil || actual != want.String() {
 			t.Fatalf("candidate package digest = %q, %v; want %s", actual, readErr, want)
@@ -146,7 +146,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 	}
 
 	// A stale candidate tag is updated to the verified canonical index.
-	conflict := host + "/conflict/package-v2-bootstrap-etcd:3.5.21"
+	conflict := host + "/conflict/package-v2-bootstrap-etcd:3.6.18"
 	if copyErr := crane.Copy(canonical, conflict); copyErr != nil {
 		t.Fatal(copyErr)
 	}
@@ -193,7 +193,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 		if invalidErr == nil {
 			t.Fatalf("invalid shared package was accepted\n%s", invalidOutput)
 		}
-		if _, lookupErr := crane.Digest(host + "/invalid/package-v2-bootstrap-etcd:3.5.21"); lookupErr == nil {
+		if _, lookupErr := crane.Digest(host + "/invalid/package-v2-bootstrap-etcd:3.6.18"); lookupErr == nil {
 			t.Fatal("invalid shared package was copied")
 		}
 	}
@@ -201,7 +201,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 
 func testEtcdReleaseImage(t *testing.T, arch, revision string) v1.Image {
 	t.Helper()
-	return testVersionedReleaseImage(t, "bootstrap", "etcd", "3.5.21", arch, revision)
+	return testVersionedReleaseImage(t, "bootstrap", "etcd", "3.6.18", arch, revision)
 }
 
 func testVersionedReleaseImage(t *testing.T, kind, packageName, version, arch, revision string) v1.Image {
@@ -235,7 +235,7 @@ func testEtcdReleaseRunner(t *testing.T) func(string, string, string) ([]byte, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testVersionedReleaseRunner(t, script, "bootstrap-etcd", "3.5.21")
+	return testVersionedReleaseRunner(t, script, "bootstrap-etcd", "3.6.18")
 }
 
 func testVersionedReleaseRunner(t *testing.T, script, component, version string) func(string, string, string) ([]byte, error) {

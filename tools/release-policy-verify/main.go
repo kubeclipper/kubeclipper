@@ -42,7 +42,8 @@ type buildManifest struct {
 			Versions []string `json:"versions"`
 		} `json:"k8s"`
 		K8sExtension struct {
-			Versions []string `json:"versions"`
+			EtcdVersion string   `json:"etcdVersion"`
+			Versions    []string `json:"versions"`
 		} `json:"k8sExtension"`
 		KCRuntime struct {
 			Versions []string `json:"versions"`
@@ -272,6 +273,10 @@ func verifyReleaseVersions(manifest *buildManifest) error {
 		return fmt.Errorf("release version %s does not match bootstrap/kubeclipper version %s", manifest.Release, manifest.Bootstrap.KubeClipperVersion)
 	}
 
+	// An AIO node installs both packages into /usr/local/bin.
+	if manifest.Resources.K8sExtension.EtcdVersion != manifest.Bootstrap.EtcdVersion {
+		return fmt.Errorf("k8sExtension.etcdVersion %q must match bootstrap.etcdVersion %q on shared nodes", manifest.Resources.K8sExtension.EtcdVersion, manifest.Bootstrap.EtcdVersion)
+	}
 	versionSets := map[string][]string{
 		"bootstrap/kubeclipper":       {manifest.Bootstrap.KubeClipperVersion},
 		"bootstrap/etcd":              {manifest.Bootstrap.EtcdVersion},

@@ -10,7 +10,7 @@ registries:
   image: ghcr.io/kubeclipper/kubeclipper
 bootstrap:
   kubeclipperVersion: v2.0.12
-  etcdVersion: 3.5.21
+  etcdVersion: 3.6.18
   consoleVersion: v1.6.1-oci.339ebb4
   consoleSourceRevision: 339ebb4b59d8245a2dc0df3a3395b6bb966ea2d1
   registryVersion: 3.1.1
@@ -27,7 +27,7 @@ resources:
   k8sExtension:
     versions:
       - v2
-    etcdVersion: 3.5.21
+    etcdVersion: 3.6.18
     helmVersion: 3.18.6
     nerdctlVersion: 1.4.0
     cniPluginsVersion: 1.3.0

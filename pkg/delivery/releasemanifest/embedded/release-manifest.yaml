@@ -22,9 +22,9 @@ artifacts:
   component:
     kind: bootstrap
     name: etcd
-    version: 3.5.21
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-etcd:3.5.21
-  target: package-v2-bootstrap-etcd:3.5.21
+    version: 3.6.18
+  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-etcd:3.6.18
+  target: package-v2-bootstrap-etcd:3.6.18
   platforms:
   - linux/amd64
   - linux/arm64

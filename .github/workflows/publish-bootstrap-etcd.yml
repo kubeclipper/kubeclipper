@@ -6,7 +6,7 @@ on:
       version:
         description: etcd version.
         required: true
-        default: 3.5.21
+        default: 3.6.18
         type: string
       registry_prefix:
         description: GHCR prefix. Defaults to ghcr.io/<repository-owner>/kubeclipper.
