@@ -1,0 +1,67 @@
+apiVersion: packaging.kubeclipper.io/v1alpha1
+kind: OfflineResourceBuild
+release: v2.0.12
+lockRequired: true
+architectures:
+  - amd64
+  - arm64
+registries:
+  package: ghcr.io/kubeclipper/kubeclipper
+  image: ghcr.io/kubeclipper/kubeclipper
+bootstrap:
+  kubeclipperVersion: v2.0.12
+  etcdVersion: 3.5.21
+  consoleVersion: v1.6.1-oci.339ebb4
+  consoleSourceRevision: 339ebb4b59d8245a2dc0df3a3395b6bb966ea2d1
+  registryVersion: 3.1.1
+  caddyVersion: 2.10.2
+  registry:
+    bootstrapImage: registry:2
+resources:
+  k8s:
+    versions:
+      - v1.38.0
+      - v1.37.4
+      - v1.36.8
+    kubeadmConfVersion: 0.16.2
+  k8sExtension:
+    versions:
+      - v2
+    etcdVersion: 3.5.21
+    helmVersion: 3.18.6
+    nerdctlVersion: 1.4.0
+    cniPluginsVersion: 1.3.0
+    calicoVersion: 3.33.1
+    conntrack:
+      version: 1.4.9
+  kcRuntime:
+    versions:
+      - v2.0.0
+  runtimeImageSets:
+    nfs:
+      versions:
+        - v4.1.0
+  cri:
+    containerd:
+      versions:
+        - 2.3.8
+      runcVersion: 1.3.3
+      crictlVersion: 1.35.0
+  cni:
+    calico:
+      versions:
+        - v3.33.1
+      chartName: tigera-operator
+addons:
+  nvidia-dra-driver-gpu:
+    enabled: false
+    versions:
+      - 25.8.0
+    chartName: nvidia-dra-driver-gpu
+    chartVersion: 25.8.0
+  nvidia-gpu-operator:
+    enabled: false
+    versions:
+      - v25.10.0
+    chartName: gpu-operator
+    chartVersion: 25.10.0
