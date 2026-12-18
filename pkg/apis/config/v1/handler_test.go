@@ -10,10 +10,11 @@ import (
 
 	"github.com/emicklei/go-restful"
 	"github.com/golang/mock/gomock"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	platformmock "github.com/kubeclipper/kubeclipper/pkg/models/platform/mock"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/certs"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestHasSecureWebTerminalKey(t *testing.T) {

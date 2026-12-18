@@ -2,14 +2,16 @@ package kubeadm
 
 import (
 	"context"
-	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	"testing"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
-	"testing"
+
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
 func TestProviderPreservesBorrowedServiceAccount(t *testing.T) {

@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	"github.com/kubeclipper/kubeclipper/pkg/models/core"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"sigs.k8s.io/yaml"
 )
 
 // DefaultImageRegistryName reads the explicit platform default. A missing default

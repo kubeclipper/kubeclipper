@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/client"
-	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typed "k8s.io/client-go/kubernetes/typed/core/v1"
+
+	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/client"
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 )
 
 const MaintenanceAnnotation = "kubeclipper.io/upgrade-owner"

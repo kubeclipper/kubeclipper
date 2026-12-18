@@ -8,6 +8,8 @@ import (
 
 	"github.com/emicklei/go-restful"
 	"github.com/google/uuid"
+	apimachineryErrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	builder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
@@ -15,7 +17,6 @@ import (
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/validation"
 	"github.com/kubeclipper/kubeclipper/pkg/server/restplus"
-	apimachineryErrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 func (h *handler) UpgradeCluster(request *restful.Request, response *restful.Response) {

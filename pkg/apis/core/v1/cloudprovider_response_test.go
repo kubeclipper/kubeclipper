@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/kubeclipper/kubeclipper/pkg/authorization/authorizer"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kubeclipper/kubeclipper/pkg/authorization/authorizer"
 
 	"github.com/emicklei/go-restful"
 	"github.com/golang/mock/gomock"

@@ -11,6 +11,8 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
 	delivery "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
@@ -20,7 +22,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 	opvalidation "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/validation"
-	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const UpgradeFormat = "rolling-v1"

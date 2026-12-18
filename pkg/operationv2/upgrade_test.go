@@ -7,17 +7,19 @@ import (
 	"sync"
 
 	"github.com/golang/mock/gomock"
+	"k8s.io/apimachinery/pkg/runtime"
+
 	agent "github.com/kubeclipper/kubeclipper/pkg/agent/operationv2"
 	mock "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
-	"k8s.io/apimachinery/pkg/runtime"
 
 	"testing"
 
-	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
 func TestMaintenanceRecovery(t *testing.T) {

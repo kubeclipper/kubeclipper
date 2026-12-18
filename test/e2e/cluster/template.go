@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	nameNFSCSI      = "nfs-csi"
+	nameNFSCSI = "nfs-csi"
 
 	Storage = "storage"
 )

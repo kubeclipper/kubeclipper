@@ -24,9 +24,10 @@ import (
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
 
+	"sigs.k8s.io/yaml"
+
 	cliconfig "github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	registrycli "github.com/kubeclipper/kubeclipper/pkg/cli/registry"
-	"sigs.k8s.io/yaml"
 )
 
 var _ = ginkgo.Describe("[OCI-RegistryLifecycle] [Serial]", func() {

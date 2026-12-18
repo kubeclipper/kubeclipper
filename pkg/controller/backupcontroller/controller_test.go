@@ -29,8 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/cache"
 
-	mock "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
+	mock "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
@@ -62,8 +62,8 @@ func backupWithDeleteOp(name, opName string, status corev1.ClusterBackupStatus) 
 	b := &corev1.Backup{}
 	b.Name = name
 	b.Labels = map[string]string{
-		common.LabelClusterName:          "cluster-a",
-		common.LabelDeleteOperationName:  opName,
+		common.LabelClusterName:         "cluster-a",
+		common.LabelDeleteOperationName: opName,
 	}
 	b.Status.ClusterBackupStatus = status
 	return b
