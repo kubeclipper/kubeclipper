@@ -548,7 +548,8 @@ func PrecheckPortFunc(port int, serviceName string) precheckFunc {
 	}
 }
 
-func generateCommonPreCheckFunc(name string) precheckFunc {
+// PrecheckServiceFunc requires the named systemd service to be absent on the host.
+func PrecheckServiceFunc(name string) precheckFunc {
 	return func(sshConfig *sshutils.SSH, host string) error {
 		command := fmt.Sprintf(
 			"systemctl show --no-pager --property=LoadState --property=ActiveState "+
@@ -729,7 +730,7 @@ func (d *DeployOptions) preCheck() error {
 		if unit == agentUnitName {
 			nodes = d.allNodes
 		}
-		if err := d.precheckService(unit, nodes, generateCommonPreCheckFunc(unit)); err != nil {
+		if err := d.precheckService(unit, nodes, PrecheckServiceFunc(unit)); err != nil {
 			return err
 		}
 	}

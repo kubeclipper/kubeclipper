@@ -399,15 +399,8 @@ func (c *JoinOptions) preCheckKcAgent(ip string) bool {
 		logger.Errorf("node %s is already deployed", ip)
 		return false
 	}
-	// check if kc-agent is running
-	ret, err := sshutils.SSHCmdWithSudo(c.sshConfig, ip, "systemctl --all --type service | grep kc-agent | wc -l")
-	logger.V(2).Info(ret.String())
-	if err != nil {
+	if err := deploy.PrecheckServiceFunc("kc-agent")(c.sshConfig, ip); err != nil {
 		logger.Errorf("check node %s failed: %s", ip, err.Error())
-		return false
-	}
-	if ret.StdoutToString("") != "0" {
-		logger.Errorf("kc-agent service exist on %s, please clean old environment", ip)
 		return false
 	}
 	return true

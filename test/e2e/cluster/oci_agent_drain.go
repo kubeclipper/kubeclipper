@@ -210,7 +210,13 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	probe.check(ctx, kube, config, "before")
 
 	ginkgo.By("Joining the same VM, checking its new certificate and refusing an old-identity status update")
-	rejoin(ctx)
+	func() {
+		unit := "oci-agent-drain-" + id
+		runOCIHostCommand(ctx, host, "sudo -n systemd-run --quiet --unit="+unit+
+			" --description='Unrelated test service mentioning kc-agent' /bin/sleep 360")
+		defer runOCIHostCommand(context.Background(), host, "sudo -n systemctl stop "+unit+".service")
+		rejoin(ctx)
+	}()
 	deployment = readDeploy(ctx)
 	stillOtherAgents(deployment)
 	newID := deployment.Agents[address].AgentID
