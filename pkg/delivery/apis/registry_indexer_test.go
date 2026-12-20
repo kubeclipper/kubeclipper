@@ -50,16 +50,16 @@ func TestHelmChartVersionMapping(t *testing.T) {
 
 func TestPackageRepository(t *testing.T) {
 	for _, tc := range []struct{ kind, name, want string }{
-		{"bootstrap", "kubeclipper", "package-v2-bootstrap-kubeclipper"},
-		{"cri", "containerd", "package-v2-containerd"},
-		{"cni", "calico", "package-v2-calico"},
-		{"k8s", "k8s", "package-v2-k8s"},
+		{"bootstrap", "kubeclipper", "package-kubeclipper"},
+		{"cri", "containerd", "package-containerd"},
+		{"cni", "calico", "package-calico"},
+		{"k8s", "k8s", "package-k8s"},
 	} {
 		if got := PackageRepository(tc.kind, tc.name); got != tc.want || !IsPackageRepository(got) {
 			t.Fatalf("PackageRepository(%q, %q) = %q, want %q", tc.kind, tc.name, got, tc.want)
 		}
 	}
-	for _, repository := range []string{"library/nginx", "package-", "package-v2-bootstrap-", "package-cri/containerd", "kubeclipper/packages/cri/containerd"} {
+	for _, repository := range []string{"library/nginx", "package-", "package-", "package-cri/containerd", "kubeclipper/packages/cri/containerd"} {
 		if IsPackageRepository(repository) {
 			t.Fatalf("accepted invalid package repository %q", repository)
 		}
@@ -75,10 +75,10 @@ func TestSupportPolicyRepositories(t *testing.T) {
 		},
 	}}
 	want := []string{
-		"package-v2-calico",
-		"package-v2-containerd",
-		"package-v2-k8s",
-		"package-v2-kubectl-terminal",
+		"package-calico",
+		"package-containerd",
+		"package-k8s",
+		"package-kubectl-terminal",
 	}
 	if got := SupportPolicyRepositories(policy); !reflect.DeepEqual(got, want) {
 		t.Fatalf("SupportPolicyRepositories() = %v, want %v", got, want)
@@ -88,7 +88,7 @@ func TestSupportPolicyRepositories(t *testing.T) {
 func TestDerivePackageEntryFromManifest(t *testing.T) {
 	entry, err := DerivePackageEntryFromManifest(PackageRef{
 		Registry:   "registry.local:5000",
-		Repository: "package-v2-containerd",
+		Repository: "package-containerd",
 		Tag:        "2.1.0",
 		Digest:     testDigest,
 	}, PackageManifest{
@@ -118,7 +118,7 @@ func TestDerivePackageEntryFromManifest(t *testing.T) {
 	if entry.OS != "linux" || entry.Arch != "amd64" {
 		t.Fatalf("entry platform = %s/%s", entry.OS, entry.Arch)
 	}
-	if entry.Transport.Ref != "registry.local:5000/package-v2-containerd:2.1.0" {
+	if entry.Transport.Ref != "registry.local:5000/package-containerd:2.1.0" {
 		t.Fatalf("transport ref = %q", entry.Transport.Ref)
 	}
 	if entry.Transport.Digest != testDigest {
@@ -138,7 +138,7 @@ func TestDerivePackageEntryFromManifest(t *testing.T) {
 func TestDerivePackageEntryFromManifestRejectsIdentityMismatch(t *testing.T) {
 	_, err := DerivePackageEntryFromManifest(PackageRef{
 		Registry:   "registry.local",
-		Repository: "package-v2-containerd",
+		Repository: "package-containerd",
 		Tag:        "2.1.0",
 		Digest:     testDigest,
 	}, PackageManifest{
@@ -160,7 +160,7 @@ func TestDerivePackageEntryFromManifestRejectsIdentityMismatch(t *testing.T) {
 func TestDerivePackageEntryFromManifestRejectsMissingArch(t *testing.T) {
 	_, err := DerivePackageEntryFromManifest(PackageRef{
 		Registry:   "registry.local",
-		Repository: "package-v2-containerd",
+		Repository: "package-containerd",
 		Tag:        "2.1.0",
 		Digest:     testDigest,
 	}, PackageManifest{
