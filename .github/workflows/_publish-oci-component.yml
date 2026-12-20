@@ -37,7 +37,6 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     env:
-      KC_CONSOLE_RELEASE_REPOSITORY: ${{ vars.KC_CONSOLE_RELEASE_REPOSITORY || format('{0}/console', github.repository_owner) }}
       OSS_DOWNLOAD_URL: ${{ vars.OSS_DOWNLOAD_URL || 'https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc' }}
     steps:
       - name: Checkout
@@ -123,22 +122,6 @@ jobs:
             exit 1
           }
 
-          if [[ "$component" == bootstrap-console ]]; then
-            console_revision="$(python3 - "$version" <<'PY'
-          import re, sys, yaml
-          with open('packaging/resources.yaml', encoding='utf-8') as stream:
-              bootstrap = yaml.safe_load(stream)['bootstrap']
-          if sys.argv[1] != bootstrap['consoleVersion']:
-              raise SystemExit('console version must match packaging/resources.yaml')
-          revision = bootstrap.get('consoleSourceRevision', '')
-          if not re.fullmatch(r'[0-9a-f]{40}', revision):
-              raise SystemExit('consoleSourceRevision must be a full Git commit')
-          print(revision)
-          PY
-            )"
-            echo "console_revision=$console_revision" >> "$GITHUB_OUTPUT"
-          fi
-
           {
             echo "component=$component"
             echo "version=$version"
@@ -146,35 +129,6 @@ jobs:
             echo "registry_prefix=${registry_prefix%/}"
             echo "versioned_package=$versioned_package"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Checkout pinned Console source
-        if: inputs.component == 'bootstrap-console'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.KC_CONSOLE_RELEASE_REPOSITORY || format('{0}/console', github.repository_owner) }}
-          ref: ${{ steps.settings.outputs.console_revision }}
-          path: .console-source
-          fetch-depth: 1
-
-      - name: Set up Node for Console
-        if: inputs.component == 'bootstrap-console'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18.20.8'
-
-      - name: Build pinned Console archive
-        if: inputs.component == 'bootstrap-console'
-        env:
-          EXPECTED_REVISION: ${{ steps.settings.outputs.console_revision }}
-        run: |
-          set -euo pipefail
-          cd .console-source
-          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-          corepack enable
-          yarn install --frozen-lockfile
-          bash -e build.sh true
-          tar -czf "$RUNNER_TEMP/kc-console.tar.gz" -C dist .
-          echo "KC_CONSOLE_ARCHIVE=$RUNNER_TEMP/kc-console.tar.gz" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
         uses: docker/login-action@v4
@@ -258,7 +212,8 @@ jobs:
           case "$COMPONENT" in
             bootstrap-kubeclipper) ref="$REGISTRY_PREFIX/package-v2-bootstrap-kubeclipper:$VERSION" ;;
             bootstrap-etcd) ref="$REGISTRY_PREFIX/package-v2-bootstrap-etcd:$VERSION" ;;
-            bootstrap-console) ref="$REGISTRY_PREFIX/package-v2-bootstrap-console:$VERSION" ;;
+            # The mirror step verified the pinned Console source, revision and both architectures.
+            bootstrap-console) exit 0 ;;
             bootstrap-registry) ref="$REGISTRY_PREFIX/package-v2-bootstrap-registry:$VERSION" ;;
             resource-k8s) ref="$REGISTRY_PREFIX/package-v2-k8s:$VERSION" ;;
             resource-containerd) ref="$REGISTRY_PREFIX/package-v2-containerd:$VERSION" ;;

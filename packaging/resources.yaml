@@ -11,10 +11,11 @@ registries:
 bootstrap:
   kubeclipperVersion: v2.0.0
   etcdVersion: 3.6.18
-  consoleVersion: v1.6.1-oci.339ebb4
-  consoleSourceRevision: 339ebb4b59d8245a2dc0df3a3395b6bb966ea2d1
+  consoleVersion: v2.0.0-oci.7b6109ef1dda
+  consoleRepository: lixd/console
+  consoleSourceRevision: 7b6109ef1dda8b39476e25404024b9fd6a52eaf6
+  consoleImageDigest: sha256:05b59a44cdfbc5f0a9ac982444a2fcc9b8dba798b08dc26aa188ce1a60c2b4fd
   registryVersion: 3.1.1
-  caddyVersion: 2.10.2
   registry:
     bootstrapImage: registry:2
 resources:

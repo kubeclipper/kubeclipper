@@ -83,6 +83,9 @@ for arch in architectures.split():
             or package.get("schemaVersion") != 2 or package.get("platform") != {"os": "linux", "arch": arch}
             or (package.get("kind"), package.get("name"), package.get("version")) != (kind, name, version)):
         raise SystemExit(f"versioned package {arch} has incompatible KC metadata")
+    if kind == "bootstrap" and name == "console":
+        if sorted(f.get("name", "") for f in package["contents"]) != ["caddy", "kc-console"]:
+            raise SystemExit("expected the Console archive and Caddy")
     layers = [f.get("layerDigest") for f in package.get("contents", []) if not f.get("transport", {}).get("type")]
     diff_ids = config.get("rootfs", {}).get("diff_ids", [])
     if (not layers or len(set(layers)) != len(layers) or len(layers) != len(diff_ids)
@@ -126,6 +129,31 @@ copy_package() {
   done
   [[ "$(crane digest "$destination")" == "$expected" ]] || die "versioned package digest changed after copy: $destination"
 }
+
+# Console owns this package. Never rebuild it or resolve a mutable source tag.
+if [[ "$component" == bootstrap-console ]]; then
+  pin="$(python3 - "${KC_BUILD_MANIFEST:-$SCRIPT_DIR/../../packaging/resources.yaml}" "$version" <<'PYTHON'
+import re, sys, yaml
+with open(sys.argv[1], encoding="utf-8") as stream:
+    bootstrap = yaml.safe_load(stream)["bootstrap"]
+if sys.argv[2] != bootstrap["consoleVersion"]:
+    raise SystemExit("Console version differs from packaging/resources.yaml")
+revision = bootstrap["consoleSourceRevision"]
+digest = bootstrap["consoleImageDigest"]
+if not re.fullmatch("[0-9a-f]{40}", revision) or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+    raise SystemExit("invalid Console revision or image digest")
+repository = bootstrap["consoleRepository"]
+if not re.fullmatch("[a-z0-9-]+/console", repository):
+    raise SystemExit("invalid Console GitHub repository")
+print(revision, digest, repository)
+PYTHON
+)"
+  read -r revision digest console_repo <<< "$pin"
+  pinned="ghcr.io/$console_repo/$repository@$digest"
+  KC_SOURCE_URL="https://github.com/$console_repo" verify_package "$pinned" "" "$revision"
+  copy_package "$pinned" "$target" "$digest"
+  exit 0
+fi
 
 digest="$(digest_if_present "$canonical")"
 build_prefix="$target_prefix"

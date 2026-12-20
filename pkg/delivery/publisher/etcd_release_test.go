@@ -259,7 +259,6 @@ func testVersionedReleaseRunner(t *testing.T, script, component, version string)
 
 func TestOtherVersionedPackagesReuseOriginalIndex(t *testing.T) {
 	cases := []struct{ component, kind, name, version string }{
-		{"bootstrap-console", "bootstrap", "console", "v1.6.1"},
 		{"bootstrap-registry", "bootstrap", "registry", "3.1.1"},
 		{"resource-k8s", "k8s", "k8s", "v1.37.0"},
 		{"resource-containerd", "cri", "containerd", "2.2.4"},

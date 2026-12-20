@@ -115,7 +115,7 @@ not run an aggregate release build:
 | --- | --- | --- |
 | `publish-bootstrap-kubeclipper.yml` | Push to `main`, `master`, `release-*`, a `v*` tag, or manual | KubeClipper server/agent package image |
 | `publish-bootstrap-etcd.yml` | Manual | Versioned etcd package index, always amd64 + arm64 |
-| `publish-bootstrap-console.yml` | Manual | Caddy/console package image |
+| `kubeclipper/console` → `publish-oci.yml` | Console push or manual | Caddy/Console package image |
 | `publish-bootstrap-registry.yml` | Manual | Distribution Registry package image |
 | `publish-resource-k8s.yml` | Manual | Kubernetes package image and runtime images |
 | `publish-resource-containerd.yml` | Manual | containerd package image |
@@ -311,9 +311,7 @@ Resource builders continue preparing runtime image lists when a package is
 reused. Component copies update stale destination tags and verify the digest.
 Use a new version when earlier releases still depend on the old content.
 
-Build and publish the four standard OCI package images independently. Each
-script prepares its own inputs from source or public release assets, then pushes
-the resulting package image. `--registry-prefix` defaults to
+Build the KC, etcd and registry packages and mirror the prebuilt Console image. `--registry-prefix` defaults to
 `ghcr.io/kubeclipper/kubeclipper`.
 
 ```bash
@@ -325,7 +323,7 @@ scripts/open-packaging/publish-bootstrap-etcd.sh \
   --arch amd64
 
 scripts/open-packaging/publish-bootstrap-console.sh \
-  --version v2.0.0 \
+  --version "$(awk '$1 == "consoleVersion:" {print $2}' packaging/resources.yaml)" \
   --arch amd64
 
 scripts/open-packaging/publish-bootstrap-registry.sh \
@@ -341,10 +339,7 @@ Default inputs:
   `kubeclipper-agent` from this source tree.
 - `publish-bootstrap-etcd.sh` downloads `etcd`, `etcdctl`, and `etcdutl` from
   the etcd GitHub release.
-- `publish-bootstrap-console.sh` downloads `caddy` from the Caddy GitHub
-  release and downloads `kc-console.tar.gz` from the matching
-  `kubeclipper/console` GitHub release. The package content name is
-  `kc-console`.
+- `publish-bootstrap-console.sh` verifies and mirrors the Console repository’s pinned two-platform image by digest. It requires crane and PyYAML.
 - `publish-bootstrap-registry.sh` downloads `registry` from
   `distribution/distribution` GitHub release.
 
@@ -632,7 +627,7 @@ scripts/open-packaging/publish-bootstrap-etcd.sh \
   --arch amd64
 scripts/open-packaging/publish-bootstrap-console.sh \
   --registry-prefix 10.0.0.10:5000 \
-  --version v2.0.0 \
+  --version "$(awk '$1 == "consoleVersion:" {print $2}' packaging/resources.yaml)" \
   --arch amd64
 scripts/open-packaging/publish-bootstrap-registry.sh \
   --registry-prefix 10.0.0.10:5000 \
@@ -681,7 +676,7 @@ that implements `/v2/_catalog` because GHCR does not expose that API.
 
 ### Console fork 制品
 
-当前 fork 候选的 Console 版本和前端提交固定在 `packaging/resources.yaml` 的 `bootstrap.consoleVersion` 和 `bootstrap.consoleSourceRevision`。GitHub Actions 默认从当前仓库 owner 的 `console` 仓库检出该提交并构建；可用 `KC_CONSOLE_RELEASE_REPOSITORY` 覆盖，用户 fork 对应 `lixd/console`。发布脚本校验归档中 `version.json` 的前端提交与配置一致，不一致或缺失时拒绝发布。手动发布可通过 `KC_CONSOLE_ARCHIVE` 指定已构建归档；未设置时下载对应版本的 GitHub release，并执行相同校验。新版本仍需实际发布并完成 qualification 后才能作为制品使用。
+Console 仓库编译前端并将 Caddy 和静态文件发布为双架构 OCI 镜像。更新 packaging/resources.yaml 中的 consoleRepository、consoleVersion、consoleSourceRevision 和 consoleImageDigest，并同步内嵌清单中的版本。KC 通过索引摘要复制镜像，校验两个架构的来源、版本和提交。AIO 使用同一镜像，仅在浏览器联测时检出对应版本的测试代码。
 
 Package repositories use one flat name: `package-v2-bootstrap-<name>` for platform
 bootstrap assets and `package-<name>` for component packages, including charts.

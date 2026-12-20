@@ -371,6 +371,7 @@ publish_bootstrap_line() {
 
 if [[ "$push" == true ]]; then
   if [[ "$include_bootstrap" == true ]]; then
+    export KC_BUILD_MANIFEST="$manifest"
     while IFS=$'\t' read -r name version arch; do
       publish_bootstrap_line "$name" "$version" "$arch"
     done < <(bootstrap_matrix)

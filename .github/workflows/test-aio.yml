@@ -25,7 +25,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      KC_CONSOLE_RELEASE_REPOSITORY: ${{ vars.KC_CONSOLE_RELEASE_REPOSITORY || format('{0}/console', github.repository_owner) }}
       KC_E2E_DEPENDENCY_URL: ${{ inputs.dependency_manifest_url || vars.KC_E2E_DEPENDENCY_MANIFEST_URL }}
       KC_E2E_DEPENDENCY_SHA256: ${{ inputs.dependency_manifest_sha256 || vars.KC_E2E_DEPENDENCY_MANIFEST_SHA256 }}
 
@@ -90,38 +89,19 @@ jobs:
           import yaml
 
           with open('packaging/resources.yaml', encoding='utf-8') as stream:
-              revision = yaml.safe_load(stream)['bootstrap']['consoleSourceRevision']
+              bootstrap = yaml.safe_load(stream)['bootstrap']
+          revision = bootstrap['consoleSourceRevision']
+          repo = bootstrap['consoleRepository']
+          if not re.fullmatch(r'[a-z0-9-]+/console', repo):
+              raise SystemExit('invalid Console repository')
           if not re.fullmatch(r'[0-9a-f]{40}', revision):
               raise SystemExit('consoleSourceRevision must be a full Git commit')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
+              stream.write(f'repository={repo}\n')
               stream.write(f'revision={revision}\n')
           PY
 
-      - name: Checkout pinned Console source
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ env.KC_CONSOLE_RELEASE_REPOSITORY }}
-          ref: ${{ steps.console.outputs.revision }}
-          path: dist/.console-source
-          fetch-depth: 1
-
-      - name: Set up Node for Console
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18.20.8'
-
-      - name: Build pinned Console archive
-        env:
-          EXPECTED_REVISION: ${{ steps.console.outputs.revision }}
-        run: |
-          set -euo pipefail
-          cd dist/.console-source
-          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-          corepack enable
-          yarn install --frozen-lockfile
-          bash -e build.sh true
-          tar -czf "$RUNNER_TEMP/kc-console.tar.gz" -C dist .
-          echo "KC_CONSOLE_ARCHIVE=$RUNNER_TEMP/kc-console.tar.gz" >> "$GITHUB_ENV"
+      - uses: imjasonh/setup-crane@v0.4
 
       - name: Start local OCI Registry
         run: |
@@ -308,6 +288,21 @@ jobs:
           KC_E2E_SERVER_CA_FILE: /etc/kc-console/pki/ca.crt
         run: bash test/e2e/oci/run-aio-ginkgo.sh ./dist/e2e.test dist/oci-evidence
 
+      - name: Checkout Console browser tests
+        if: steps.lifecycle.outcome == 'success' || steps.lifecycle.outcome == 'failure'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.console.outputs.repository }}
+          ref: ${{ steps.console.outputs.revision }}
+          path: dist/.console-source
+          persist-credentials: false
+
+      - name: Set up Node for Console tests
+        if: steps.lifecycle.outcome == 'success' || steps.lifecycle.outcome == 'failure'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18.20.8'
+
       - name: Run the pinned Console against the same platform
         if: ${{ !cancelled() && env.CYPRESS_ociNodeID != '' && (steps.lifecycle.outcome == 'success' || steps.lifecycle.outcome == 'failure') }}
         working-directory: dist/.console-source
@@ -320,7 +315,10 @@ jobs:
           CYPRESS_ociKubernetesVersion: v1.37.4
           CYPRESS_ociUpgradeVersion: v1.38.0
           CYPRESS_ociImageRegistry: kc-package-registry
-        run: npm run test:e2e:oci
+        run: |
+          corepack enable
+          yarn install --frozen-lockfile
+          npm run test:e2e:oci
 
       - name: Upload OCI lifecycle evidence
         if: always() && env.KC_E2E_DEPENDENCY_URL != ''

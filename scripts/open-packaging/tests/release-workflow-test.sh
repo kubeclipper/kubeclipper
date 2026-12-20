@@ -77,7 +77,7 @@ assert component_publish["env"]["CANONICAL_REGISTRY_PREFIX"] == "ghcr.io/${{ git
 assert "publish-component-release.sh" in component_publish["run"]
 assert component_publish["env"]["VERSIONED_PACKAGE"] == "${{ steps.settings.outputs.versioned_package }}"
 assert component_workflow["concurrency"]["group"] == "publish-${{ inputs.component }}-${{ inputs.version }}"
-for component in ("bootstrap-etcd", "bootstrap-console", "bootstrap-registry", "resource-k8s",
+for component in ("bootstrap-etcd", "bootstrap-registry", "resource-k8s",
                   "resource-containerd", "resource-k8s-extension", "resource-calico"):
     publish_workflow = yaml.safe_load((Path(sys.argv[1]).parent / f"publish-{component}.yml").read_text())
     assert publish_workflow["jobs"]["publish"]["with"]["architecture"] == "all"
@@ -102,31 +102,23 @@ root = Path(sys.argv[1]).resolve().parents[2]
 aio = yaml.safe_load((root / ".github/workflows/test-aio.yml").read_text())
 aio_job = aio["jobs"]["build"]
 aio_steps = aio_job["steps"]
-assert aio_job["env"]["KC_CONSOLE_RELEASE_REPOSITORY"] == component_workflow["jobs"]["publish"]["env"]["KC_CONSOLE_RELEASE_REPOSITORY"]
-aio_checkout = next(step for step in aio_steps if step.get("name") == "Checkout pinned Console source")
-assert aio_checkout["with"]["repository"] == "${{ env.KC_CONSOLE_RELEASE_REPOSITORY }}"
+assert not any("setup-node" in step.get("uses", "") or "build.sh true" in step.get("run", "") for step in component_steps)
+aio_checkout = next(step for step in aio_steps if step.get("name") == "Checkout Console browser tests")
+assert aio_checkout["with"]["repository"] == "${{ steps.console.outputs.repository }}"
 assert aio_checkout["with"]["ref"] == "${{ steps.console.outputs.revision }}"
 assert aio_checkout["with"]["path"] == "dist/.console-source"
 assert "dist" in (root / ".gitignore").read_text().splitlines(), "Console checkout must stay inside ignored build output"
-aio_node = next(step for step in aio_steps if step.get("name") == "Set up Node for Console")
-assert aio_node["with"]["node-version"] == "18.20.8"
-assert aio_node["with"] == next(step["with"] for step in component_steps if step.get("name") == "Set up Node for Console")
-aio_build = next(step for step in aio_steps if step.get("name") == "Build pinned Console archive")
-component_build = next(step for step in component_steps if step.get("name") == "Build pinned Console archive")
-assert aio_build["run"].replace("cd dist/.console-source", "cd .console-source") == component_build["run"], "AIO must use the same pinned Console build and version stamping"
-assert aio_build["env"]["EXPECTED_REVISION"] == "${{ steps.console.outputs.revision }}"
-assert 'bash -e build.sh true' in aio_build["run"]
-assert 'KC_CONSOLE_ARCHIVE=$RUNNER_TEMP/kc-console.tar.gz' in aio_build["run"]
+assert not any("build.sh true" in step.get("run", "") for step in aio_steps)
 aio_pin = next(step["run"] for step in aio_steps if step.get("name") == "Resolve pinned Console revision")
 with tempfile.TemporaryDirectory() as tmp:
     output = Path(tmp, "output")
     subprocess.run(["bash", "-eu", "-c", aio_pin], cwd=root,
                    env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True)
     bootstrap = yaml.safe_load((root / "packaging/resources.yaml").read_text())["bootstrap"]
-    assert output.read_text() == f'revision={bootstrap["consoleSourceRevision"]}\n'
+    assert output.read_text() == f'repository={bootstrap["consoleRepository"]}\nrevision={bootstrap["consoleSourceRevision"]}\n'
 aio_publish = next(step["run"] for step in aio_steps if step.get("name") == "Publish bootstrap package images")
 assert '--version "$(bootstrap_version consoleVersion)"' in aio_publish
-assert aio_steps.index(aio_build) < next(i for i, step in enumerate(aio_steps) if step.get("name") == "Publish bootstrap package images")
+assert aio_steps.index(aio_checkout) > next(i for i, step in enumerate(aio_steps) if step.get("name") == "Publish bootstrap package images")
 aio_deploy = next(step["run"] for step in aio_steps if step.get("name") == "Deploy KubeClipper from OCI")
 aio_login = next(step["run"] for step in aio_steps if step.get("name") == "Login and run fast E2E")
 aio_ssh = aio_login.split("make build-e2e", 1)[0]

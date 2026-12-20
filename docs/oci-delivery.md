@@ -31,12 +31,18 @@ KC package repositories use flat names under the selected registry prefix:
 <registry>/package-v2-bootstrap-kubeclipper:<release>   server/agent/kcctl binaries
 <registry>/package-v2-bootstrap-etcd:3.6.18
 <registry>/package-v2-bootstrap-registry:<ver>
-<registry>/package-v2-bootstrap-console:<release>
+<registry>/package-v2-bootstrap-console:<console-version>
 <registry>/package-v2-k8s:v1.38.0                   kubeadm/kubelet/kubectl bundle
 <registry>/package-v2-containerd:<ver>
 <registry>/package-v2-calico:<ver>
 <registry>/package-v2-k8s-extension:v2              helm, etcdctl, etcdutl, calicoctl and node tools
 ```
+
+The Console repository builds and publishes the multi-platform Caddy and web
+bundle. Pin its repository, version, source commit and index digest in
+`packaging/resources.yaml`. Qualification and AIO verify both platform images
+and copy the index by digest. Only the optional Cypress tests check out the
+Console test source.
 
 Runtime images (the `nfs` v4.1.0 / k8s pause image sets,
 etc.) are *not* packaged artifacts: they are mirrored to
