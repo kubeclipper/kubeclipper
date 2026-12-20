@@ -20,23 +20,25 @@ import (
 	"fmt"
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
 
 type preflightPrinter struct {
-	v1.ClusterPreflightReport
+	Preflight   v1.ClusterPreflightReport          `json:"preflight" yaml:"preflight"`
+	PackagePlan *deliveryapis.ResolvedArtifactPlan `json:"packagePlan" yaml:"packagePlan"`
 }
 
 func (p preflightPrinter) JSONPrint() ([]byte, error) {
-	return printer.JSONPrinter(p.ClusterPreflightReport)
+	return printer.JSONPrinter(p)
 }
 
 func (p preflightPrinter) YAMLPrint() ([]byte, error) {
-	return printer.YAMLPrinter(p.ClusterPreflightReport)
+	return printer.YAMLPrinter(p)
 }
 
 func (p preflightPrinter) TablePrint() (columns []string, rows [][]string) {
-	for _, node := range p.Nodes {
+	for _, node := range p.Preflight.Nodes {
 		name := node.ID
 		if node.IP != "" && node.IP != node.ID {
 			name = fmt.Sprintf("%s (%s)", node.ID, node.IP)

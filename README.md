@@ -168,13 +168,32 @@ KubeClipper provides command line tools 🔧 kcctl to simplify operations.
 You can download the latest version of `kcctl` directly with the following command:
 
 ```bash
-# Install latest release
-curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | bash -
-# In China, you can add env "KC_REGION=cn", we use registry.aliyuncs.com/google_containers instead of k8s.gcr.io
-curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | KC_REGION=cn bash -
-# The latest release is downloaded by default. You can also install a specific version, for example the master development build.
-curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | KC_REGION=cn KC_VERSION=master bash -
+# Fetch the shared installer from OSS; kcctl defaults to GitHub Releases
+curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | bash
+# In China, fetch kcctl from OSS and OCI artifacts from Aliyun
+export KCZONE=cn
+curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | bash
+# Download a specific published release (replace vX.Y.Z)
+curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | KC_VERSION=vX.Y.Z bash
 ```
+
+The installer supports Linux amd64 and arm64 and verifies SHA256.
+Set `KC_BIN_DIR` to choose the install directory and
+`KCZONE=cn` to select its domestic download source. `KC_DOWNLOAD_URL` overrides the
+version download base URL, for example `https://downloads.example.com/kc`.
+GitHub, OSS and custom download sites use the same filenames, including
+`kcctl-linux-amd64` and `kcctl-linux-arm64`, under each release version.
+Each version also provides its installer script with that version as the default.
+`KC_VERSION` overrides the default in either the root or versioned installer.
+`KCZONE=cn` also selects the Aliyun OCI registry for deploy, Registry deploy, export, import and
+upgrade. Explicit `--package-registry <registry>` overrides the registry, and a saved deployment
+registry takes precedence over the environment preset.
+
+For OCI platform upgrades, manifests are downloaded from GitHub by default and OSS with `KCZONE=cn`.
+`KC_DOWNLOAD_URL` overrides both installer and upgrade manifest download bases. The upgrade flag
+`--release-base-url` takes precedence over that variable. Upgrades reuse the saved deployment
+registry, with an explicit `--package-registry` override available. See
+[OCI upgrade instructions](docs/oci-delivery.md#44-platform-upgrade-kcctl-upgrade).
 
 > It is highly recommended that you install the latest release to experience more features. You can
 > also download the specified version on the
@@ -195,8 +214,6 @@ If you want to install AIO mode
 ```bash
 # install default release
 kcctl deploy
-# you can use KC_VERSION to install the specified version, default is latest release
-KC_VERSION=master kcctl deploy
 ```
 
 If you want to install a multi-node environment, use `kcctl deploy -h` for more information.

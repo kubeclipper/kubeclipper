@@ -23,6 +23,7 @@ package cluster
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/kubeclipper/kubeclipper/pkg/models"
@@ -97,7 +98,7 @@ type ClusterReaderEx interface {
 type ClusterWriter interface {
 	CreateCluster(ctx context.Context, cluster *v1.Cluster) (*v1.Cluster, error)
 	UpdateCluster(ctx context.Context, cluster *v1.Cluster) (*v1.Cluster, error)
-	DeleteCluster(ctx context.Context, name string) error
+	DeleteCluster(ctx context.Context, name string, uid types.UID) error
 }
 
 type RegionReader interface {
@@ -222,7 +223,7 @@ type DNSReaderEx interface {
 type DNSWriter interface {
 	CreateDomain(ctx context.Context, domain *v1.Domain) (*v1.Domain, error)
 	UpdateDomain(ctx context.Context, domain *v1.Domain) (*v1.Domain, error)
-	DeleteDomain(ctx context.Context, name string) error
+	DeleteDomain(ctx context.Context, domain *v1.Domain) error
 }
 
 type TemplateReader interface {

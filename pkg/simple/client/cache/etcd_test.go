@@ -59,6 +59,7 @@ func initMockToken(t *testing.T, ctrl *gomock.Controller) (iam.TokenReader, iam.
 	// for create
 	mock.EXPECT().CreateToken(gomock.Any(), tokenMatchFunc(func(token *iamv1.Token) bool {
 		expToken = *token.DeepCopy()
+		expToken.CreationTimestamp = metav1.Now()
 		expireAt := metav1.NewTime(time.Now().Add(time.Second * 4))
 		expToken.Status.ExpiresAt = &expireAt
 		return asserts.Equal("foo", token.Name) &&
@@ -100,4 +101,31 @@ func TestEtcdKVStorage(t *testing.T) {
 	require.NoError(t, err)
 	CacheCommonTest(t, kv)
 
+}
+
+func TestEtcdGetEnforcesTTLBeforeControllerCleanup(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	reader := iammock.NewMockOperator(ctrl)
+	kv, err := NewEtcd(reader, reader)
+	require.NoError(t, err)
+
+	const key = "test-entry"
+	created := metav1.NewTime(time.Now().Add(-30 * time.Second))
+	for _, tc := range []struct {
+		ttl     time.Duration
+		expired bool
+	}{{20 * time.Second, true}, {time.Minute, false}, {NoExpiration, false}} {
+		reader.EXPECT().GetTokenEx(gomock.Any(), key, "0").Return(&iamv1.Token{
+			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: created},
+			Spec:       iamv1.TokenSpec{Token: "value", TTL: newTTL(tc.ttl)},
+		}, nil)
+		value, err := kv.Get(key)
+		if tc.expired {
+			require.ErrorIs(t, err, ErrNotExists)
+			require.Empty(t, value)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, "value", value)
+		}
+	}
 }

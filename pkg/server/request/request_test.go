@@ -213,3 +213,37 @@ func Test_splitPath(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterProxyUsesClusterResourceAuthorization(t *testing.T) {
+	factory := InfoFactory{APIPrefixes: sets.New("api", ClusterProxyPrefix)}
+	for _, tt := range []struct {
+		method, suffix, verb string
+	}{
+		{http.MethodGet, "api/v1/namespaces", "get"},
+		{http.MethodPost, "kubectl-apply", "create"},
+		{http.MethodPost, "kubectl-delete", "create"},
+	} {
+		path := "/cluster-proxy/example/" + tt.suffix
+		req, err := http.NewRequest(tt.method, path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := factory.NewRequestInfo(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Info{
+			IsResourceRequest: true,
+			Path:              path,
+			Verb:              tt.verb,
+			APIPrefix:         ClusterProxyPrefix,
+			APIGroup:          "core.kubeclipper.io",
+			Resource:          "clusters",
+			Subresource:       "proxy",
+			Name:              "example",
+		}
+		if *info != want {
+			t.Errorf("%s %s returned %+v, want %+v", tt.method, path, *info, want)
+		}
+	}
+}

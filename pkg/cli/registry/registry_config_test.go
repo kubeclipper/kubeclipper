@@ -27,7 +27,6 @@ import (
 	"testing"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -523,26 +522,6 @@ func TestRoundTripEmptyConfig(t *testing.T) {
 	}
 	if len(loaded.Registries) != 0 {
 		t.Fatalf("expected empty registries, got %d", len(loaded.Registries))
-	}
-}
-
-func TestImportNeedsNoSSH(t *testing.T) {
-	o := NewRegistryOptions(options.IOStreams{})
-	o.Node = "127.0.0.1"
-	o.Pkg = "kc.tar.gz"
-	if err := o.ValidateArgsPush(); err != nil {
-		t.Fatal(err)
-	}
-	cmd := newCmdRegistryImport(o)
-	if cmd.Flags().Lookup("passwd") != nil || cmd.Flags().Lookup("pkg") == nil {
-		t.Fatal("unexpected registry import flags")
-	}
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "kc", "resource", "kc-extension"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := o.loadImages(dir); err == nil || !strings.Contains(err.Error(), "no importable") {
-		t.Fatalf("expected empty import error, got %v", err)
 	}
 }
 

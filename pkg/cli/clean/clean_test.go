@@ -39,7 +39,7 @@ func useTemporaryDeployConfig(t *testing.T, data string) string {
 	originalPath := options.DefaultDeployConfigPath
 	options.DefaultDeployConfigPath = filepath.Join(t.TempDir(), options.DefaultDeployConfig)
 	t.Cleanup(func() { options.DefaultDeployConfigPath = originalPath })
-	if err := os.WriteFile(options.DefaultDeployConfigPath, []byte(data), 0o600); err != nil {
+	if err := os.WriteFile(options.DefaultDeployConfigPath, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return options.DefaultDeployConfigPath
@@ -58,7 +58,6 @@ agents:
 tempDir: /var/tmp/kc-install
 etcd:
   dataDir: /srv/kc-etcd
-staticServerPath: /srv/kc-static
 opLog:
   dir: /srv/kc-log
 `
@@ -66,7 +65,7 @@ opLog:
 func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 	defaultConfig := useTemporaryDeployConfig(t, "other deployment")
 	explicitConfig := filepath.Join(t.TempDir(), "explicit.yaml")
-	if err := os.WriteFile(explicitConfig, []byte(multiNodeConfig), 0o600); err != nil {
+	if err := os.WriteFile(explicitConfig, []byte(multiNodeConfig), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c := NewCleanOptions(options.IOStreams{})
@@ -98,7 +97,7 @@ func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 	require.Equal(t, "id -u", agent[0])
 	require.Equal(t, "systemctl daemon-reload", combined[8])
 	require.Equal(t, "systemctl daemon-reload", agent[5])
-	for _, dir := range []string{"/srv/kc-etcd", "/srv/kc-static", "/srv/kc-log"} {
+	for _, dir := range []string{"/srv/kc-etcd", "/srv/kc-log"} {
 		require.Contains(t, combined[6], shellArg(dir))
 	}
 	require.Contains(t, combined[7], shellArg("/var/tmp/kc-install/kc"))
@@ -115,7 +114,7 @@ func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 func TestCleanPartialFailureKeepsRecoveryConfig(t *testing.T) {
 	recovery := useTemporaryDeployConfig(t, multiNodeConfig)
 	unrelated := filepath.Join(filepath.Dir(recovery), "other.yaml")
-	if err := os.WriteFile(unrelated, nil, 0o600); err != nil {
+	if err := os.WriteFile(unrelated, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,7 +180,7 @@ func TestCleanBeforePackageInstallationPreservesDataDirs(t *testing.T) {
 	require.NoError(t, c.RunClean())
 	require.Contains(t, removed, options.DefaultKcServerConfigPath)
 	require.Contains(t, removed, options.DefaultKcAgentConfigPath)
-	for _, dir := range []string{"/srv/kc-etcd", "/srv/kc-static", "/srv/kc-log"} {
+	for _, dir := range []string{"/srv/kc-etcd", "/srv/kc-log"} {
 		require.NotContains(t, removed, dir)
 	}
 }
@@ -210,13 +209,13 @@ func TestRemovePackageBinaries(t *testing.T) {
 			staging, bin := t.TempDir(), t.TempDir()
 			installedFiles := map[string]string{"etcd": "installed etcd", "caddy": "installed caddy"}
 			for name, value := range installedFiles {
-				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(value), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(value), 0600))
 			}
 			if test.hasPlatformBinary {
-				require.NoError(t, os.WriteFile(filepath.Join(bin, "kubeclipper-server"), nil, 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(bin, "kubeclipper-server"), nil, 0600))
 			}
 			for name, value := range test.stagedFiles {
-				require.NoError(t, os.WriteFile(filepath.Join(staging, name), []byte(value), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(staging, name), []byte(value), 0600))
 			}
 
 			// #nosec G204 -- the script is constant and gets test paths as positional arguments.
@@ -288,7 +287,7 @@ func TestCleanValidatesTargetsBeforeRunning(t *testing.T) {
 		{"no nodes", "{}", "no target nodes"},
 		{"no SSH credentials", "serverIPs: [192.0.2.10]\n", "requires SSH credentials"},
 		{"shared directory", strings.Replace(multiNodeConfig, "/srv/kc-etcd", "/var/lib", 1), "unsafe etcd.dataDir"},
-		{"relative directory", strings.Replace(multiNodeConfig, "/srv/kc-static", "kc-static", 1), "unsafe staticServerPath"},
+		{"relative directory", strings.Replace(multiNodeConfig, "/srv/kc-log", "kc-log", 1), "unsafe opLog.dir"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			input := useTemporaryDeployConfig(t, test.data)

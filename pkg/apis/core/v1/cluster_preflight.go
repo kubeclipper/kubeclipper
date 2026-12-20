@@ -24,21 +24,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 
 	"github.com/emicklei/go-restful"
 
+	"k8s.io/apimachinery/pkg/runtime"
+
 	"github.com/kubeclipper/kubeclipper/pkg/component"
+	componentcommon "github.com/kubeclipper/kubeclipper/pkg/component/common"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	kcerr "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
-	"github.com/kubeclipper/kubeclipper/pkg/query"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/cri"
-	"github.com/kubeclipper/kubeclipper/pkg/server/restplus"
+	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
 	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/strutil"
 )
 
 const (
@@ -46,41 +46,22 @@ const (
 	maxPreflightResponse        = 64 << 10
 )
 
-func (h *handler) PreflightClusters(request *restful.Request, response *restful.Response) {
-	h.createClusters(request, response, true)
-}
-
-func (h *handler) clusterPreflightAllowsCreate(
-	request *restful.Request, response *restful.Response, c *corev1.Cluster, meta *component.ExtraMetadata, preview, dryRun bool,
-) bool {
-	if dryRun && !preview {
-		return true
+func (h *handler) runClusterPreflight(
+	ctx context.Context, c *corev1.Cluster, meta *component.ExtraMetadata,
+) (corev1.ClusterPreflightReport, error) {
+	plan, err := deliveryapis.DecodeResolvedArtifactPlan(c.Status.PackagePlan)
+	if err != nil {
+		return corev1.ClusterPreflightReport{}, fmt.Errorf("decode the resolved artifact plan: %w", err)
 	}
-	if !corev1.AllowedCRIType.Has(c.ContainerRuntime.Type) {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("%s type CRI is not supported", c.ContainerRuntime.Type))
-		return false
+	containerd, err := componentcommon.RequireResolvedComponent(plan, "cri", c.ContainerRuntime.Type, c.ContainerRuntime.Version)
+	if err != nil {
+		return corev1.ClusterPreflightReport{}, err
 	}
-	report := h.runClusterPreflight(request.Request.Context(), c, meta)
-	if preview {
-		if err := response.WriteHeaderAndEntity(http.StatusOK, report); err != nil {
-			logger.Errorf("write cluster preflight report: %v", err)
-		}
-		return false
-	}
-	acceptWarnings := query.GetBoolValueWithDefault(request, corev1.AcceptPreflightWarningsParam, false)
-	if !report.AllowsCreate(acceptWarnings) {
-		rejectClusterPreflight(response, report)
-		return false
-	}
-	return true
-}
-
-func (h *handler) runClusterPreflight(ctx context.Context, c *corev1.Cluster, meta *component.ExtraMetadata) corev1.ClusterPreflightReport {
 	ctx, cancel := context.WithTimeout(ctx, corev1.ClusterPreflightTimeout)
 	defer cancel()
 
 	var nodes []corev1.NodePreflightResult
-	seen := make(map[string]bool)
+	seen := make(map[string]string)
 	for _, group := range []struct {
 		role  string
 		nodes []component.Node
@@ -89,10 +70,10 @@ func (h *handler) runClusterPreflight(ctx context.Context, c *corev1.Cluster, me
 		{"worker", meta.Workers},
 	} {
 		for _, node := range group.nodes {
-			if seen[node.ID] {
+			if _, ok := seen[node.ID]; ok {
 				continue
 			}
-			seen[node.ID] = true
+			seen[node.ID] = node.UID
 			nodes = append(nodes, corev1.NodePreflightResult{ID: node.ID, IP: node.IPv4, Role: group.role})
 		}
 	}
@@ -106,8 +87,13 @@ func (h *handler) runClusterPreflight(ctx context.Context, c *corev1.Cluster, me
 			defer probes.Done()
 			defer func() { <-slots }()
 			node := &nodes[i]
-			input := nodePreflightInput(c, node.Role == "control-plane")
-			checks, err := h.probeNode(ctx, node.ID, input)
+			controlPlane := node.Role == "control-plane"
+			nodeInput := agentclient.NodePreflightRequest{
+				ControlPlane: controlPlane,
+				DataPaths:    k8s.NodeReadinessPaths(c, controlPlane),
+				Containerd:   &containerd,
+			}
+			checks, err := h.probeNode(ctx, node.ID, seen[node.ID], nodeInput)
 			if err != nil {
 				checks = []corev1.PreflightCheck{{
 					Name: "agent", Status: corev1.PreflightUnverified, Reason: err.Error(),
@@ -126,39 +112,22 @@ func (h *handler) runClusterPreflight(ctx context.Context, c *corev1.Cluster, me
 	for _, node := range nodes {
 		report.Status = report.Status.Combine(node.Status)
 	}
-	return report
+	return report, nil
 }
 
-func nodePreflightInput(c *corev1.Cluster, controlPlane bool) corev1.NodePreflightRequest {
-	input := corev1.NodePreflightRequest{
-		ControlPlane: controlPlane,
-		DataPaths:    []string{c.Kubelet.RootDir},
-		Offline:      c.Offline(),
+func (h *handler) probeNode(ctx context.Context, id, uid string, input agentclient.NodePreflightRequest) ([]corev1.PreflightCheck, error) {
+	if h.preflightClient == nil {
+		return nil, fmt.Errorf("agent preflight client is unavailable")
 	}
-	var runtimeDir string
-	switch c.ContainerRuntime.Type {
-	case corev1.CRIContainerd:
-		runtimeDir = cri.ContainerdDataRootDir(c.ContainerRuntime.DataRootDir)
-		input.ContainerdVersion = &c.ContainerRuntime.Version
-	case corev1.CRIDocker:
-		runtimeDir = strutil.StringDefaultIfEmpty(cri.DefaultDockerDataDir, c.ContainerRuntime.DataRootDir)
-	}
-	if runtimeDir != "" && !slices.Contains(input.DataPaths, runtimeDir) {
-		input.DataPaths = append(input.DataPaths, runtimeDir)
-	}
-	if controlPlane && !slices.Contains(input.DataPaths, c.Etcd.DataDir) {
-		input.DataPaths = append(input.DataPaths, c.Etcd.DataDir)
-	}
-	return input
-}
-
-func (h *handler) probeNode(ctx context.Context, id string, input corev1.NodePreflightRequest) ([]corev1.PreflightCheck, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("agent probe timed out")
 	}
 	node, err := h.clusterOperator.GetNodeEx(ctx, id, "0")
 	if err != nil {
 		return nil, fmt.Errorf("read node for agent probe: %w", err)
+	}
+	if uid == "" || string(node.UID) != uid {
+		return nil, fmt.Errorf("node identity changed or missing during preflight")
 	}
 	endpoint, err := agentclient.Endpoint(node)
 	if err != nil {
@@ -230,7 +199,15 @@ func readNodePreflightChecks(body io.Reader, paths []string) ([]corev1.Preflight
 	return checks, nil
 }
 
-func rejectClusterPreflight(response *restful.Response, report corev1.ClusterPreflightReport) {
+type clusterPreflightRejection struct {
+	kcerr.HTTPError
+	Preflight    *corev1.ClusterPreflightReport `json:"preflight"`
+	PackagePlan  *runtime.RawExtension          `json:"packagePlan"`
+	Confirmation *corev1.PreflightConfirmation  `json:"confirmation"`
+}
+
+func rejectClusterPreflight(response *restful.Response, preview corev1.ClusterCreatePreview, code int) {
+	report := preview.Preflight
 	var reasons []string
 	for _, node := range report.Nodes {
 		for _, check := range node.Checks {
@@ -240,17 +217,19 @@ func rejectClusterPreflight(response *restful.Response, report corev1.ClusterPre
 		}
 	}
 	message := "Cluster preflight did not pass"
-	if report.Status == corev1.PreflightWarning {
+	if report.Status == corev1.PreflightWarning || report.Status == corev1.PreflightPassed {
 		message = "Cluster preflight warnings require confirmation"
 	}
-	rejection := struct {
-		kcerr.HTTPError
-		Preflight corev1.ClusterPreflightReport `json:"preflight"`
-	}{
-		HTTPError: kcerr.HTTPError{Code: http.StatusUnprocessableEntity, Message: message, Reason: strings.Join(reasons, "\n")},
-		Preflight: report,
+	reason := strings.Join(reasons, "\n")
+	if code == http.StatusConflict {
+		message = "Cluster preflight changed; review the new preview and confirm again"
+		reason = "PreflightChanged"
 	}
-	if err := response.WriteHeaderAndEntity(http.StatusUnprocessableEntity, rejection); err != nil {
+	rejection := clusterPreflightRejection{
+		HTTPError: kcerr.HTTPError{Code: code, Message: message, Reason: reason},
+		Preflight: report, PackagePlan: preview.Status.PackagePlan, Confirmation: preview.Confirmation,
+	}
+	if err := response.WriteHeaderAndEntity(code, rejection); err != nil {
 		logger.Errorf("write cluster preflight rejection: %v", err)
 	}
 }

@@ -21,13 +21,13 @@ package v1
 import (
 	"net/http"
 
+	"github.com/kubeclipper/kubeclipper/pkg/authorization/authorizer"
+
 	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
 
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/auth"
 	"github.com/kubeclipper/kubeclipper/pkg/models/core"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/generic"
-
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/kubeclipper/kubeclipper/pkg/server/runtime"
 
@@ -130,18 +130,15 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("Create clusters.").
 		Reads(corev1.Cluster{}).
-		Param(webservice.QueryParameter(query.ParamDryRun, "dry run create clusters").
+		Param(webservice.QueryParameter(query.ParamDryRun, "preview OCI artifacts and node preflight without creating the cluster").
 			Required(false).DataType("boolean")).
 		Param(webservice.QueryParameter(corev1.AcceptPreflightWarningsParam, "accept cluster preflight warnings").
 			Required(false).DataType("boolean")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}))
-
-	webservice.Route(webservice.POST("/clusters/preflight").
-		To(h.PreflightClusters).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Check target nodes for cluster creation.").
-		Reads(corev1.Cluster{}).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.ClusterPreflightReport{}))
+		Param(webservice.HeaderParameter(corev1.PreflightConfirmationHeader, "v1:<planDigest>:<warningDigest> from dryRun; required to accept warnings").Required(false).DataType("string")).
+		Returns(http.StatusBadRequest, "Invalid confirmation header", nil).
+		Returns(http.StatusConflict, "PreflightChanged", clusterPreflightRejection{}).
+		Returns(http.StatusUnprocessableEntity, "Preflight failed, unverified or not acknowledged", clusterPreflightRejection{}).
+		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.ClusterCreatePreview{}))
 
 	webservice.Route(webservice.PUT("/clusters/{name}").
 		To(h.UpdateClusters).
@@ -186,6 +183,9 @@ func SetupWebService(h *handler) *restful.WebService {
 		Param(webservice.PathParameter(query.ParameterName, "cluster name").
 			Required(true).
 			DataType("string")).
+		Param(webservice.QueryParameter("timeout", "operation timeout in seconds").
+			Required(false).
+			DataType("string")).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}).
 		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
 
@@ -199,7 +199,7 @@ func SetupWebService(h *handler) *restful.WebService {
 			DataType("string")).
 		Param(webservice.QueryParameter("proxy", "use kubeClipper proxy").
 			Required(false).DataType("boolean").DefaultValue("false")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), clientcmdapi.Config{}).
+		Returns(http.StatusOK, http.StatusText(http.StatusOK), "").
 		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
 
 	webservice.Route(webservice.PUT("/clusters/{name}/nodes").
@@ -207,6 +207,17 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("Add or remove cluster node.").
 		Reads(clusteroperation.PatchNodes{}).
+		Param(webservice.PathParameter(query.ParameterName, "cluster name").
+			Required(true).
+			DataType("string")).
+		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}).
+		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
+
+	webservice.Route(webservice.PUT("/clusters/{name}/nodes/convert").
+		To(h.ConvertNodes).
+		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
+		Doc("Convert cluster nodes between master and worker roles.").
+		Reads(clusteroperation.PatchConvertNodes{}).
 		Param(webservice.PathParameter(query.ParameterName, "cluster name").
 			Required(true).
 			DataType("string")).
@@ -229,6 +240,7 @@ func SetupWebService(h *handler) *restful.WebService {
 
 	webservice.Route(webservice.POST("/clusters/{name}/backups").
 		To(h.CreateBackup).
+		Param(webservice.HeaderParameter("Idempotency-Key", "Stable request ID; reuse for retries with identical parameters").Required(false)).
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("Create backups.").
 		Reads(corev1.Backup{}).
@@ -276,6 +288,15 @@ func SetupWebService(h *handler) *restful.WebService {
 		Reads(PatchComponents{}).
 		Param(webservice.PathParameter("cluster", "cluster name")).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}).
+		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
+
+	webservice.Route(webservice.POST("/clusters/{name}/extension").
+		To(h.UpgradeClusterExtension).
+		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
+		Doc("Re-install the k8s-extension package on a running cluster (standalone entry, 2.6-11)").
+		Param(webservice.PathParameter(query.ParameterName, "cluster name")).
+		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Operation{}).
+		Returns(http.StatusBadRequest, http.StatusText(http.StatusBadRequest), errors.HTTPError{}).
 		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
 
 	webservice.Route(webservice.POST("/nodes").
@@ -363,6 +384,7 @@ func SetupWebService(h *handler) *restful.WebService {
 		To(h.UpdateNodeStatus).
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreNodeTag}).
 		Doc("Update node status.").
+		Param(webservice.PathParameter(query.ParameterName, "node name")).
 		Reads(corev1.Node{}).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Node{}))
 
@@ -412,6 +434,7 @@ func SetupWebService(h *handler) *restful.WebService {
 		To(h.ResetClusterStatus).
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("reset cluster status.").
+		Param(webservice.QueryParameter("cancelUpgrade", "Cancel the named unpublished upgrade reservation.").Required(false).DataType("string")).
 		Param(webservice.QueryParameter(query.ParamDryRun, "dry run upgrade cluster.").
 			Required(false).DataType("boolean")).
 		Param(webservice.PathParameter(query.ParameterName, "cluster name").
@@ -527,159 +550,72 @@ func SetupWebService(h *handler) *restful.WebService {
 		Param(webservice.QueryParameter(ParameterCols, "terminal cols").
 			Required(false).
 			DefaultValue("150").
-			DataType("string")).
+			DataType("integer")).
 		Param(webservice.QueryParameter(ParameterRows, "terminal rows").
 			Required(false).
 			DefaultValue("35").
-			DataType("string")).
+			DataType("integer")).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), nil).
 		Returns(http.StatusExpectationFailed, http.StatusText(http.StatusExpectationFailed), errors.HTTPError{}).
 		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), errors.HTTPError{}))
 
-	webservice.Route(webservice.GET("/domains").
-		To(h.ListDomains).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("List domains.").
-		Param(webservice.QueryParameter(query.PagingParam, "paging query, e.g. limit=100,page=1").
-			Required(false).
-			DataFormat("limit=%d,page=%d").
-			DefaultValue("limit=10,page=1")).
-		Param(webservice.QueryParameter(query.ParameterLabelSelector, "resource filter by metadata label").
-			Required(false).
-			DataFormat("labelSelector=%s=%s")).
-		Param(webservice.QueryParameter(query.ParameterFieldSelector, "resource filter by field").
-			Required(false).
-			DataFormat("fieldSelector=%s=%s")).
-		Param(webservice.QueryParameter(query.ParamReverse, "resource sort reverse or not").Required(false).
-			DataType("boolean")).
-		Param(webservice.QueryParameter(query.ParameterWatch, "watch request").Required(false).
-			DataType("boolean")).
-		Param(webservice.QueryParameter(query.ParameterTimeoutSeconds, "watch timeout seconds").
-			DataType("integer").
-			DefaultValue("60").
-			Required(false)).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), models.PageableResponse{}))
+	if h != nil && h.dnsEnabled {
+		webservice.Route(webservice.GET("/domains").
+			To(h.ListDomains).
+			Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
+			Doc("List domains.").
+			Param(webservice.QueryParameter(query.PagingParam, "paging query, e.g. limit=100,page=1").
+				Required(false).
+				DataFormat("limit=%d,page=%d").
+				DefaultValue("limit=10,page=1")).
+			Param(webservice.QueryParameter(query.ParameterLabelSelector, "resource filter by metadata label").
+				Required(false).
+				DataFormat("labelSelector=%s=%s")).
+			Param(webservice.QueryParameter(query.ParameterFieldSelector, "resource filter by field").
+				Required(false).
+				DataFormat("fieldSelector=%s=%s")).
+			Param(webservice.QueryParameter(query.ParamReverse, "resource sort reverse or not").Required(false).
+				DataType("boolean")).
+			Param(webservice.QueryParameter(query.ParameterWatch, "watch request").Required(false).
+				DataType("boolean")).
+			Param(webservice.QueryParameter(query.ParameterTimeoutSeconds, "watch timeout seconds").
+				DataType("integer").
+				DefaultValue("60").
+				Required(false)).
+			Returns(http.StatusOK, http.StatusText(http.StatusOK), models.PageableResponse{}))
 
-	webservice.Route(webservice.GET("/domains/{name}").
-		To(h.GetDomain).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Describe domain.").
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Domain{}).
-		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
+		webservice.Route(webservice.GET("/domains/{name}").
+			To(h.GetDomain).
+			Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
+			Doc("Describe domain.").
+			Param(webservice.PathParameter(query.ParameterName, "domain").
+				Required(true).
+				DataType("string")).
+			Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Domain{}).
+			Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
 
-	webservice.Route(webservice.HEAD("/domains").
-		To(h.CheckDomainExists).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("check domains exists.").
-		Param(webservice.QueryParameter(query.ParameterLabelSelector, "resource filter by metadata label").
-			Required(false).
-			DataFormat("labelSelector=%s=%s")).
-		Param(webservice.QueryParameter(query.ParameterFieldSelector, "resource filter by field").
-			Required(false).
-			DataFormat("fieldSelector=%s=%s")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), nil).
-		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
+		webservice.Route(webservice.POST("/domains").To(h.CreateDomains).Doc("Create a DNS domain.").
+			Reads(dnsDomainCreate{}).Returns(http.StatusCreated, http.StatusText(http.StatusCreated), corev1.Domain{}))
+		webservice.Route(webservice.PUT("/domains/{name}").To(h.UpdateDomain).Doc("Update DNS domain settings.").
+			Reads(dnsDomainUpdate{}).Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Domain{}))
+		webservice.Route(webservice.DELETE("/domains/{name}").To(h.DeleteDomain).Doc("Schedule DNS domain removal.").
+			Returns(http.StatusAccepted, http.StatusText(http.StatusAccepted), nil))
 
-	webservice.Route(webservice.POST("/domains").
-		To(h.CreateDomains).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Create domains.").
-		Reads(corev1.Domain{}).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Domain{}).
-		Returns(http.StatusBadRequest, http.StatusText(http.StatusBadRequest), errors.HTTPError{}).
-		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
+		webservice.Route(webservice.POST("/domains/{name}/cleanup").To(h.ConfirmDNSCleanup).Doc("Confirm cleanup of an unavailable DNS target.").
+			Reads(dnsCleanupConfirmation{}).Returns(http.StatusNoContent, http.StatusText(http.StatusNoContent), nil))
 
-	webservice.Route(webservice.DELETE("/domains/{name}").
-		To(h.DeleteDomain).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Delete domain and all record association to this domain.").
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), nil).
-		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
+		webservice.Route(webservice.GET("/domains/{name}/records").To(h.ListRecords).Doc("List DNS records.").
+			Returns(http.StatusOK, http.StatusText(http.StatusOK), dnsRecordList{}))
+		webservice.Route(webservice.GET("/domains/{name}/records/{subdomain}").To(h.GetRecord).Doc("Get a DNS record.").
+			Returns(http.StatusOK, http.StatusText(http.StatusOK), dnsRecordResult{}))
+		webservice.Route(webservice.POST("/domains/{name}/records").To(h.CreateRecords).Doc("Create a DNS record.").
+			Reads(dnsRecordCreate{}).Returns(http.StatusCreated, http.StatusText(http.StatusCreated), dnsRecordResult{}))
+		webservice.Route(webservice.PUT("/domains/{name}/records/{subdomain}").To(h.UpdateRecord).Doc("Update a DNS record.").
+			Reads(dnsRecordUpdate{}).Returns(http.StatusOK, http.StatusText(http.StatusOK), dnsRecordResult{}))
+		webservice.Route(webservice.DELETE("/domains/{name}/records/{subdomain}").To(h.DeleteRecord).Doc("Delete a DNS record.").
+			Returns(http.StatusNoContent, http.StatusText(http.StatusNoContent), nil))
 
-	webservice.Route(webservice.PUT("/domains/{name}").
-		To(h.UpdateDomain).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Update domain.").
-		Reads(corev1.Domain{}).
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Domain{}).
-		Returns(http.StatusBadRequest, http.StatusText(http.StatusBadRequest), errors.HTTPError{}).
-		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
-
-	webservice.Route(webservice.GET("/domains/{name}/records").
-		To(h.ListRecords).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("List records.").
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Param(webservice.QueryParameter(query.ParameterSubDomain, "subdomain").
-			Required(false).
-			DataType("string")).
-		Param(webservice.QueryParameter(query.PagingParam, "paging query, e.g. limit=100,page=1").
-			Required(false).
-			DataFormat("limit=%d,page=%d").
-			DefaultValue("limit=10,page=1")).
-		Param(webservice.QueryParameter(query.ParamReverse, "resource sort reverse or not").Required(false).
-			DataType("boolean")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), models.PageableResponse{}))
-
-	webservice.Route(webservice.GET("/domains/{name}/records/{subdomain}").
-		To(h.GetRecord).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Describe records.").
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Param(webservice.PathParameter(query.ParameterSubDomain, "subdomain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Region{}).
-		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
-
-	webservice.Route(webservice.POST("/domains/{name}/records").
-		To(h.CreateRecords).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Create records.").
-		Reads(corev1.Record{}).
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Record{}).
-		Returns(http.StatusBadRequest, http.StatusText(http.StatusBadRequest), errors.HTTPError{}).
-		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
-
-	webservice.Route(webservice.PUT("/domains/{name}/records").
-		To(h.UpdateRecord).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Update records.").
-		Reads(corev1.Record{}).
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Record{}).
-		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
-
-	webservice.Route(webservice.DELETE("/domains/{name}/records/{subdomain}").
-		To(h.DeleteRecord).
-		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
-		Doc("Delete records.").
-		Param(webservice.PathParameter(query.ParameterName, "domain").
-			Required(true).
-			DataType("string")).
-		Param(webservice.PathParameter(query.ParameterSubDomain, "subdomain").
-			Required(true).
-			DataType("string")).
-		Returns(http.StatusOK, http.StatusText(http.StatusOK), nil).
-		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
+	}
 
 	webservice.Route(webservice.GET("/templates").
 		To(h.ListTemplates).
@@ -789,6 +725,7 @@ func SetupWebService(h *handler) *restful.WebService {
 			DataType("string")).
 		To(h.DescribeBackupPoint).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.BackupPoint{}).
+		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), errors.HTTPError{}).
 		Returns(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), errors.HTTPError{}))
 
 	webservice.Route(webservice.POST("/backuppoints").
@@ -1146,14 +1083,28 @@ func SetupWebService(h *handler) *restful.WebService {
 func AddToContainer(c *restful.Container, clusterOperator cluster.Operator,
 	operationV2Store operationv2.Store, platformOperator platform.Operator, leaseOperator lease.Operator,
 	coreOperator core.Operator, tokenOperator auth.TokenManagementInterface,
-	conf *generic.ServerRunOptions) error {
+	conf *generic.ServerRunOptions, authz authorizer.Authorizer, dnsEnabled bool) error {
 	h := newHandler(conf, clusterOperator, leaseOperator, operationV2Store, platformOperator, coreOperator, tokenOperator)
 	var err error
 	h.preflightClient, err = agentclient.NewClient(conf.CACertFile, conf.TLSCertFile, conf.TLSPrivateKey, corev1.ClusterPreflightTimeout)
 	if err != nil {
 		return err
 	}
+	h.authz = authz
+	h.dnsEnabled = dnsEnabled
 	webservice := SetupWebService(h)
 	c.Add(webservice)
 	return nil
+}
+
+// ClusterConfirmationCORS advertises the POST headers to the front proxy.
+// Origin authorization remains with the proxy; never reflect arbitrary origins.
+func ClusterConfirmationCORS(req *restful.Request, resp *restful.Response, chain *restful.FilterChain) {
+	if req.Request.Method == http.MethodOptions && req.Request.URL.Path == runtime.APIRootPath+"/"+GroupVersion.String()+"/clusters" && req.HeaderParameter("Access-Control-Request-Method") == http.MethodPost {
+		resp.AddHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, "+corev1.PreflightConfirmationHeader)
+		resp.AddHeader("Access-Control-Allow-Methods", http.MethodPost)
+		resp.WriteHeader(http.StatusNoContent)
+		return
+	}
+	chain.ProcessFilter(req, resp)
 }

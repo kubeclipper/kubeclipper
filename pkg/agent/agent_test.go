@@ -65,6 +65,32 @@ func TestInitialNodePublishesConfiguredAgentLogPort(t *testing.T) {
 	}
 }
 
+func TestInitialNodeUsesExplicitKubernetesIPDetector(t *testing.T) {
+	cfg := config.New()
+	server := &Server{Config: cfg}
+	defaultStatus := server.initialNode().Status
+	if defaultStatus.Ipv4DefaultIP == "" {
+		t.Skip("no management IPv4 address available on the test host")
+	}
+	if defaultStatus.NodeIpv4DefaultIP != defaultStatus.Ipv4DefaultIP {
+		t.Fatal("the default Kubernetes address should inherit the management address")
+	}
+
+	cfg.NodeIPDetect = "interface=^kc-test-nonexistent$"
+	cfg.Metadata.FloatIP = "192.0.2.11"
+	node := server.initialNode()
+	if got := node.Annotations[common.AnnotationMetadataFloatIP]; got != cfg.Metadata.FloatIP {
+		t.Fatalf("registered floating IP = %q, want %q", got, cfg.Metadata.FloatIP)
+	}
+	status := node.Status
+	if status.Ipv4DefaultIP != defaultStatus.Ipv4DefaultIP {
+		t.Fatal("the Kubernetes IP detector must not replace the management address")
+	}
+	if status.NodeIpv4DefaultIP != "" {
+		t.Fatalf("an unmatched explicit detector published the management address as Kubernetes IP: %s", status.NodeIpv4DefaultIP)
+	}
+}
+
 func TestNewNodeLease(t *testing.T) {
 	server := &Server{Config: &config.Config{AgentID: "agent-1"}}
 	lease := server.newNodeLease(nil)

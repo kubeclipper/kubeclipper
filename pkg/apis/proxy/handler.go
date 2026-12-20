@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/transport"
 
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
+	"github.com/kubeclipper/kubeclipper/pkg/server/request"
 )
 
 type Action string
@@ -45,7 +46,7 @@ const (
 )
 
 const (
-	ProxyHandlerPrefix = "/cluster-proxy/"
+	ProxyHandlerPrefix = "/" + request.ClusterProxyPrefix + "/"
 )
 
 type handler struct {
@@ -173,9 +174,9 @@ func makeUpgradeTransport(config *rest.Config, keepalive time.Duration) (proxy.U
 }
 
 func parseClusterFromPath(p string) (clusterName string, action Action, proxyURL string) {
-	// /cluster/{clusterName}/{resource}
-	// /cluster/{clusterName}/kubectl-apply
-	// /cluster/{clusterName}/kubectl-delete
+	// /cluster-proxy/{clusterName}/{resource}
+	// /cluster-proxy/{clusterName}/kubectl-apply
+	// /cluster-proxy/{clusterName}/kubectl-delete
 	p = strings.TrimPrefix(p, ProxyHandlerPrefix)
 	parts := strings.SplitN(p, "/", 2)
 

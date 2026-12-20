@@ -23,12 +23,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
 
@@ -56,16 +60,11 @@ import (
 const (
 	annotationValTrue      = "true"
 	clusterLongDescription = `
-  Create cluster using command line`
+  Validate the cluster configuration on the server, then submit the cluster for creation.`
 	createClusterExample = `
-  # Create cluster offline. The default value of offline is true, so it can be omitted.
+  # Create cluster using the platform default image registry.
   kcctl create cluster --name demo --master 192.168.10.123
 
-  # Create cluster online
-  kcctl create cluster --name demo --master 192.168.10.123 --offline false
-
-  # Check the selected nodes without creating the cluster
-  kcctl create cluster --name demo --master 192.168.10.123 --dry-run
 
   # Create cluster with taint manage
   kcctl create cluster --name demo --master 192.168.10.123 --untaint-master
@@ -144,13 +143,13 @@ IP_AUTODETECTION_METHOD=can-reach=www.google.com
 IP6_AUTODETECTION_METHOD=can-reach=www.google.com`
 
 type CreateClusterOptions struct {
+	DryRun                  bool
+	AcceptPreflightWarnings bool
+	componentMetadata       *kc.ComponentMeta
 	BaseOptions
-	DryRun                           bool
-	AcceptPreflightWarnings          bool
 	Masters                          []string
 	Workers                          []string
 	UntaintMaster                    bool
-	Offline                          bool
 	ImageRegistry                    string
 	CRIRegistries                    []string
 	CRI                              string
@@ -179,7 +178,7 @@ type CreateClusterOptions struct {
 }
 
 var (
-	allowedCRI = sets.NewString("containerd", "docker")
+	allowedCRI = sets.NewString("containerd")
 	allowedCNI = sets.NewString("calico")
 )
 
@@ -191,7 +190,6 @@ func NewCreateClusterOptions(streams options.IOStreams) *CreateClusterOptions {
 			IOStreams:  streams,
 		},
 		UntaintMaster:     false,
-		Offline:           true,
 		CRI:               "containerd",
 		CNI:               "calico",
 		createdByIP:       false,
@@ -207,29 +205,40 @@ func NewCreateClusterOptions(streams options.IOStreams) *CreateClusterOptions {
 func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 	o := NewCreateClusterOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "cluster (--name) <name> (-m|--master) <id or ip> [(--offline <false> | <true>)] [(--cri <docker> | <containerd>)] [(--cni <calico> | <others> )] [flags]",
+		Use:                   "cluster (--name) <name> (-m|--master) <id or ip> [(--cri <containerd>)] [(--cni <calico> | <others> )] [flags]",
 		DisableFlagsInUseLine: true,
 		Short:                 "create kubeclipper cluster resource",
 		Long:                  clusterLongDescription,
 		Example:               createClusterExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete(o.CliOpts))
-			utils.CheckErr(o.PreRun())
-			utils.CheckErr(o.ValidateArgs(cmd))
-			utils.CheckErr(o.RunCreate())
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.Complete(o.CliOpts); err != nil {
+				return err
+			}
+			if err := o.PreRun(); err != nil {
+				return err
+			}
+			if err := o.ValidateArgs(cmd); err != nil {
+				return err
+			}
+			return o.RunCreate()
 		},
 	}
+	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "show the OCI artifact plan and node checks without creating the cluster")
+	cmd.Flags().BoolVar(&o.AcceptPreflightWarnings, "accept-preflight-warnings", false,
+		"allow cluster creation when node preflight reports only warnings")
 	cmd.Flags().StringVar(&o.Name, "name", "", "k8s cluster name")
 	cmd.Flags().StringSliceVarP(&o.Masters, "master", "m", o.Masters, "k8s master node id or ip")
 	cmd.Flags().StringSliceVar(&o.Workers, "worker", o.Workers, "k8s worker node id or ip")
 	cmd.Flags().BoolVar(&o.UntaintMaster, "untaint-master", o.UntaintMaster, "untaint master node after cluster create")
-	cmd.Flags().BoolVar(&o.Offline, "offline", o.Offline, "create cluster online(false) or offline(true)")
 	cmd.Flags().StringVar(
 		&o.ImageRegistry, "image-registry", o.ImageRegistry,
-		"Choose a Registry resource to pull Kubernetes images from")
+		"Registry resource for Kubernetes, Calico and other component images (defaults to the platform registry)")
 	cmd.Flags().StringSliceVar(&o.CRIRegistries, "cri-registry", o.CRIRegistries, "specify internal cri registry name to add registry config to containerd,run command [kcctl get registry] to show internal cri registry")
-	cmd.Flags().StringVar(&o.CRI, "cri", o.CRI, "k8s cri type, docker or containerd")
+	cmd.Flags().StringVar(&o.CRI, "cri", o.CRI, "k8s cri type, containerd")
 	cmd.Flags().StringVar(&o.CRIVersion, "cri-version", o.CRIVersion, "k8s cri version")
 	cmd.Flags().StringVar(&o.K8sVersion, "k8s-version", o.K8sVersion, "k8s version")
 	cmd.Flags().StringVar(&o.CNI, "cni", o.CNI, "k8s cni type, calico or others")
@@ -248,9 +257,6 @@ func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 	cmd.Flags().StringVar(&o.PodSubnet, "pod-subnet", o.PodSubnet, "podSubnet is the subnet used by Pods. Defaults to '172.25.0.0/16'")
 	cmd.Flags().StringVar(&o.KubeadmInitIgnorePreflightErrors, "kubeadm-init-ignore-preflight-errors", o.KubeadmInitIgnorePreflightErrors, "A list of checks whose errors will be shown as warnings. Example: 'IsPrivilegedUser,Swap'. Value 'all' ignores errors from all checks.,kubeadm init --ignore-preflight-errors=xxx")
 	cmd.Flags().BoolVar(&o.OnlyInstallKubernetesComp, "only-install-kubernetes-component", o.OnlyInstallKubernetesComp, "only install kubernetes component, not install cni")
-	cmd.Flags().BoolVar(&o.DryRun, "dry-run", o.DryRun, "Check the selected nodes without creating the cluster")
-	cmd.Flags().BoolVar(&o.AcceptPreflightWarnings, "accept-preflight-warnings", o.AcceptPreflightWarnings,
-		"Allow cluster creation when preflight reports only warnings")
 	cmd.Flags().StringSliceVar(&o.FeatureGatesString, "feature-gates", o.FeatureGatesString, "k8s feature gates, format as: --feature-gates=xxx=true|false")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
@@ -299,32 +305,107 @@ func (l *CreateClusterOptions) Complete(opts *options.CliOptions) error {
 }
 
 func (l *CreateClusterOptions) PreRun() error {
+	if l.K8sVersion == "" {
+		k8s := l.listK8s("")
+		if len(k8s) == 0 {
+			return errors.New("no valid k8s-version")
+		}
+		l.K8sVersion = k8s[0]
+		logger.Infof("use default k8s version %s", l.K8sVersion)
+	}
+	// The delivery policy pairs every Kubernetes version with the component
+	// versions it allows. Defaults must come from that pairing, otherwise the
+	// first published component version (belonging to another Kubernetes
+	// rule) is sent and the server rejects the combination.
+	var metas *kc.ComponentMeta
+	if l.CRIVersion == "" || l.CNIVersion == "" {
+		metas = l.componentMeta()
+	}
 	if l.CRIVersion == "" {
-		l.CRIVersion = utils.DefaultVersion(l.CRI, l.listCRI(""))
-		if l.CRIVersion == "" {
+		versions := policySlotVersions(metas, l.K8sVersion, "cri", l.CRI)
+		if len(versions) == 0 {
+			// No rule covers this Kubernetes version: fall back to the first
+			// published version; the server answers with a readable 400.
+			versions = l.listCRI("")
+		}
+		if len(versions) == 0 {
 			return errors.New("no valid cri-version")
 		}
+		l.CRIVersion = versions[0]
 		logger.Infof("use default %s version %s", l.CRI, l.CRIVersion)
 	}
 	if l.CNIVersion == "" {
-		l.CNIVersion = utils.DefaultVersion(l.CNI, l.listCNI(""))
-		if l.CNIVersion == "" {
+		versions := policySlotVersions(metas, l.K8sVersion, "cni", l.CNI)
+		if len(versions) == 0 {
+			versions = l.listCNI("")
+		}
+		if len(versions) == 0 {
 			return errors.New("no valid cni-version")
 		}
+		l.CNIVersion = versions[0]
 		logger.Infof("use default %s version %s", l.CNI, l.CNIVersion)
-	}
-	if l.K8sVersion == "" {
-		l.K8sVersion = utils.DefaultVersion("k8s", l.listK8s(""))
-		if l.K8sVersion == "" {
-			return errors.New("no valid k8s-version")
-		}
-		logger.Infof("use default k8s version %s", l.K8sVersion)
 	}
 	return nil
 }
 
+func (l *CreateClusterOptions) componentMeta() *kc.ComponentMeta {
+	if l.componentMetadata != nil {
+		return l.componentMetadata
+	}
+	metas, err := l.Client.GetComponentMeta(context.TODO(), l.metaQuery())
+	if err != nil {
+		logger.Errorf("get component meta failed: %s. please check .kc/config", err)
+		return nil
+	}
+	l.componentMetadata = metas
+	return metas
+}
+
+func (l *CreateClusterOptions) metaQuery() url.Values { return nil }
+
+// policySlotVersions returns the versions of the given slot component that
+// the delivery policy allows for the Kubernetes version, policy defaults
+// first. Returns nil when no rule covers the version or the meta is missing.
+func policySlotVersions(metas *kc.ComponentMeta, k8sVersion, slot, componentName string) []string {
+	if metas == nil {
+		return nil
+	}
+	defaults := sets.NewString()
+	others := sets.NewString()
+	for _, rule := range metas.Rules {
+		if version, _ := rule["version"].(string); version != k8sVersion {
+			continue
+		}
+		control, _ := rule["version_control"].(map[string]interface{})
+		entries, _ := control[slot].([]interface{})
+		for _, raw := range entries {
+			entry, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			name, _ := entry["name"].(string)
+			ver, _ := entry["version"].(string)
+			if name != componentName || ver == "" {
+				continue
+			}
+			if isDefault, _ := entry["default"].(bool); isDefault {
+				defaults.Insert(ver)
+				continue
+			}
+			others.Insert(ver)
+		}
+	}
+	if defaults.Len() == 0 && others.Len() == 0 {
+		return nil
+	}
+	return append(defaults.List(), others.List()...)
+}
+
 func (l *CreateClusterOptions) ValidateArgs(cmd *cobra.Command) error {
 	if !allowedCRI.Has(l.CRI) {
+		if l.CRI == "docker" {
+			return utils.UsageErrorf(cmd, "Docker CRI is not supported, use containerd (the Docker CRI entry was removed; dockershim has no supported Kubernetes release)")
+		}
 		return utils.UsageErrorf(cmd, "unsupported cri,support %v now", allowedCRI.List())
 	}
 	if !allowedCNI.Has(l.CNI) {
@@ -346,6 +427,9 @@ func (l *CreateClusterOptions) ValidateArgs(cmd *cobra.Command) error {
 	}
 	k8sVersions := l.listK8s("")
 	if !sliceutil.HasString(k8sVersions, l.K8sVersion) {
+		if missing := l.missingPackagesMessage(); missing != "" {
+			return utils.UsageErrorf(cmd, "k8s version %s unavailable, %s", l.K8sVersion, missing)
+		}
 		return utils.UsageErrorf(cmd, "unsupported k8s version,support %v now", k8sVersions)
 	}
 	criVersions := l.listCRI("")
@@ -356,8 +440,21 @@ func (l *CreateClusterOptions) ValidateArgs(cmd *cobra.Command) error {
 	if !sliceutil.HasString(cniVersions, l.CNIVersion) {
 		return utils.UsageErrorf(cmd, "unsupported cni version,support %v now", cniVersions)
 	}
+	// R6/R7 found overlapping pod/service CIDRs were accepted pre-creation
+	// and left the cluster stuck in Installing; reject them here.
+	if err := netutil.ValidateSubnetOverlap([]string{l.PodSubnet}, []string{l.ServiceSubnet}); err != nil {
+		return utils.UsageErrorf(cmd, "%v", err)
+	}
 
+	if l.ImageRegistry == "" {
+		meta := l.componentMeta()
+		if meta == nil || meta.DefaultImageRegistry == "" {
+			return utils.UsageErrorf(cmd, "platform default image registry is not configured; specify --image-registry")
+		}
+		l.ImageRegistry = meta.DefaultImageRegistry
+	}
 	criRegistries := l.listCRIRegistry()
+
 	if l.ImageRegistry != "" && !sliceutil.HasString(criRegistries, l.ImageRegistry) {
 		return utils.UsageErrorf(cmd, "image registry [%s] not found,has %v now,use [kcctl get registry] to show", l.ImageRegistry, criRegistries)
 	}
@@ -454,41 +551,89 @@ func (l *CreateClusterOptions) RunCreate() error {
 	}
 	c := l.newCluster()
 	ctx := context.TODO()
-	report, err := l.Client.PreflightCluster(ctx, c)
+	preview, err := l.Client.PreflightCluster(ctx, c)
+	if err != nil {
+		return fmt.Errorf("cluster preflight failed: %w", err)
+	}
+	if preview.Confirmation == nil || !v1.ValidPreflightConfirmation(preview.Confirmation.HeaderValue()) {
+		return fmt.Errorf("server did not return a supported preflight confirmation; check server version")
+	}
+	if preview.Preflight == nil {
+		return fmt.Errorf("server did not return a node preflight report")
+	}
+	plan, err := deliveryapis.DecodeResolvedArtifactPlan(preview.Status.PackagePlan)
 	if err != nil {
 		return err
 	}
-	if l.DryRun {
-		if printErr := l.PrintFlags.Print(preflightPrinter{*report}, l.Out); printErr != nil {
+	report := preflightPrinter{Preflight: *preview.Preflight, PackagePlan: plan}
+	if l.PrintFlags.Format() == "table" {
+		if printErr := printClusterPreflight(l.Out, plan); printErr != nil {
 			return printErr
 		}
-		if !report.AllowsCreate(true) {
-			return fmt.Errorf("cluster preflight %s", report.Status)
+		if printErr := l.PrintFlags.Print(report, l.Out); printErr != nil {
+			return printErr
 		}
+	} else if l.DryRun {
+		return l.PrintFlags.Print(report, l.Out)
+	}
+	if l.DryRun {
 		return nil
 	}
-	if !report.AllowsCreate(l.AcceptPreflightWarnings) {
-		return l.printPreflightFailure(*report)
+	if !preview.Preflight.AllowsCreate(l.AcceptPreflightWarnings) {
+		if preview.Preflight.Status == v1.PreflightWarning {
+			return fmt.Errorf("node preflight warnings require --accept-preflight-warnings")
+		}
+		return fmt.Errorf("node preflight %s; run with --dry-run to see the node report", preview.Preflight.Status)
 	}
-	resp, err := l.Client.CreateClusterWithOptions(ctx, c, l.AcceptPreflightWarnings)
+	resp, err := l.Client.CreateClusterWithPreflightWarnings(ctx, c, l.AcceptPreflightWarnings, preview.Confirmation)
 	if err != nil {
-		var preflight *kc.ClusterPreflightError
-		if errors.As(err, &preflight) {
-			return l.printPreflightFailure(preflight.Report)
+		var preflightErr *kc.ClusterPreflightError
+		if errors.As(err, &preflightErr) && preflightErr.Code == 409 && preflightErr.Confirmation != nil {
+			updated, decodeErr := deliveryapis.DecodeResolvedArtifactPlan(preflightErr.PackagePlan)
+			if decodeErr != nil {
+				return errors.Join(err, decodeErr)
+			}
+			if l.PrintFlags.Format() == "table" {
+				if printErr := printClusterPreflight(l.Out, updated); printErr != nil {
+					return errors.Join(err, printErr)
+				}
+			}
+			if printErr := l.PrintFlags.Print(preflightPrinter{Preflight: preflightErr.Report, PackagePlan: updated}, l.Out); printErr != nil {
+				return errors.Join(err, printErr)
+			}
+			return fmt.Errorf("%w; plan %s -> %s, warnings %s -> %s; review and rerun kcctl", err, preview.Confirmation.PlanDigest, preflightErr.Confirmation.PlanDigest, preview.Confirmation.WarningDigest, preflightErr.Confirmation.WarningDigest)
+		}
+		if errors.As(err, &preflightErr) && l.PrintFlags.Format() == "table" {
+			if printErr := l.PrintFlags.Print(preflightPrinter{Preflight: preflightErr.Report}, l.Out); printErr != nil {
+				return errors.Join(err, printErr)
+			}
 		}
 		return err
 	}
-	return l.PrintFlags.Print(resp, l.IOStreams.Out)
-}
-
-func (l *CreateClusterOptions) printPreflightFailure(report v1.ClusterPreflightReport) error {
-	if err := l.PrintFlags.Print(preflightPrinter{report}, l.ErrOut); err != nil {
+	if err := l.PrintFlags.Print(resp, l.IOStreams.Out); err != nil {
 		return err
 	}
-	if report.Status == v1.PreflightWarning {
-		return fmt.Errorf("cluster preflight warnings require confirmation. Rerun with --accept-preflight-warnings to continue")
+	if l.PrintFlags.Format() == "table" {
+		_, err = fmt.Fprintf(l.Out, "cluster %s creation requested; view progress with: kcctl operation list --cluster %s\n", l.Name, l.Name)
 	}
-	return fmt.Errorf("cluster preflight %s", report.Status)
+	return err
+}
+
+func printClusterPreflight(out io.Writer, plan *deliveryapis.ResolvedArtifactPlan) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "OCI artifact plan")
+	if plan != nil && len(plan.Components) > 0 {
+		fmt.Fprintln(w, "COMPONENT\tVERSION\tARCH")
+		for _, component := range plan.Components {
+			arch := component.Arch
+			if arch == "" {
+				arch = plan.Arch
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\n", component.Name, component.Version, arch)
+		}
+	}
+	fmt.Fprintln(w)
+	return w.Flush()
 }
 
 func (l *CreateClusterOptions) transformNodeIP() error {
@@ -529,9 +674,7 @@ func (l *CreateClusterOptions) transformNodeIP() error {
 
 func (l *CreateClusterOptions) newCluster() *v1.Cluster {
 	var annotations = map[string]string{}
-	if l.Offline {
-		annotations[common.AnnotationOffline] = annotationValTrue
-	}
+
 	if l.OnlyInstallKubernetesComp {
 		annotations[common.AnnotationOnlyInstallKubernetesComp] = annotationValTrue
 	}
@@ -619,7 +762,14 @@ func (l *CreateClusterOptions) newCluster() *v1.Cluster {
 				Labels: nil,
 				Taints: []v1.Taint{
 					{
-						Key:    "node-role.kubernetes.io/master",
+						// kubeadm already applies the control-plane taint;
+						// re-applying it here is idempotent and keeps the
+						// node tainted for workloads. The legacy master taint
+						// must NOT be added: modern kubeadm-rendered addons
+						// (coredns) tolerate control-plane only, so a
+						// single-master cluster would deadlock at the health
+						// check with both taints present (R21).
+						Key:    "node-role.kubernetes.io/control-plane",
 						Value:  "",
 						Effect: v1.TaintEffectNoSchedule,
 					},
@@ -646,20 +796,17 @@ func (l *CreateClusterOptions) newCluster() *v1.Cluster {
 	}
 
 	switch l.CRI {
-	case "docker":
-		c.ContainerRuntime = v1.ContainerRuntime{
-			Type:       v1.CRIDocker,
-			Version:    l.CRIVersion,
-			Registries: criRegistry,
-		}
 	case "containerd":
-		fallthrough
-	default:
 		c.ContainerRuntime = v1.ContainerRuntime{
 			Type:       v1.CRIContainerd,
 			Version:    l.CRIVersion,
 			Registries: criRegistry,
 		}
+	default:
+		// Unreachable through ValidateArgs (the gate above rejects
+		// unsupported CRI types first); kept as a hard stop so future
+		// callers cannot silently build a non-containerd cluster object.
+		panic(fmt.Sprintf("unsupported cri %q passed the validation gate", l.CRI))
 	}
 	return c
 }
@@ -715,31 +862,72 @@ func (l *CreateClusterOptions) listImageRegistry(toComplete string) []string {
 	for i := range registries.Items {
 		registry := &registries.Items[i]
 		if strings.HasPrefix(registry.Name, toComplete) {
-			completions = append(completions, fmt.Sprintf("%s\t%s://%s", registry.Name, registry.Scheme, registry.Host))
+			completions = append(completions, fmt.Sprintf("%s\t%s://%s", registry.Name, registry.Scheme, registry.ImageRepository()))
 		}
 	}
 	return completions
 }
 
 func (l *CreateClusterOptions) componentVersions(component, toComplete string) []string {
-	var metas *kc.ComponentMeta
-	var err error
-	if l.Offline {
-		metas, err = l.Client.GetComponentMeta(context.TODO(), map[string][]string{"online": {"false"}})
-	} else {
-		metas, err = l.Client.GetComponentMeta(context.TODO(), map[string][]string{"online": {"true"}})
-	}
-	if err != nil {
-		logger.Errorf("get component meta failed: %s. please check .kc/config", err)
+	metas := l.componentMeta()
+	if metas == nil {
 		return nil
 	}
 	set := sets.NewString()
+	if component == "k8s" {
+		// Kubernetes versions come from the delivery rules, which only list
+		// versions whose required component slots are all publishable, so a
+		// partially populated registry does not offer versions that would be
+		// rejected by the server anyway.
+		for _, rule := range metas.Rules {
+			if kind, _ := rule["type"].(string); kind != "k8s" {
+				continue
+			}
+			if version, _ := rule["version"].(string); strings.HasPrefix(version, toComplete) {
+				set.Insert(version)
+			}
+		}
+		return set.List()
+	}
 	for _, resource := range metas.Addons {
 		if resource.Name == component && strings.HasPrefix(resource.Version, toComplete) {
 			set.Insert(resource.Version)
 		}
 	}
 	return set.List()
+}
+
+// missingPackagesMessage explains why the requested Kubernetes version is not
+// offered: the delivery policy requires components whose packages are absent
+// from the configured OCI package registry. Returns "" when the server did
+// not report version-specific missing packages.
+func (l *CreateClusterOptions) missingPackagesMessage() string {
+	metas := l.componentMeta()
+	if metas == nil {
+		return ""
+	}
+	missing := sets.NewString()
+	for _, item := range metas.Unavailable {
+		if item.KubernetesVersion != l.K8sVersion {
+			continue
+		}
+		pkg := item.Name
+		if item.Version != "" {
+			pkg = fmt.Sprintf("%s %s", pkg, item.Version)
+		}
+		if item.Arch != "" {
+			pkg = fmt.Sprintf("%s (%s)", pkg, item.Arch)
+		}
+		missing.Insert(pkg)
+	}
+	if missing.Len() == 0 {
+		return ""
+	}
+	target := "the OCI package registry"
+	if metas.Registry != "" {
+		target = fmt.Sprintf("OCI package registry %s", metas.Registry)
+	}
+	return fmt.Sprintf("missing packages: %s; publish or sync them to %s first", strings.Join(missing.List(), ", "), target)
 }
 
 func (l *CreateClusterOptions) listNode(toComplete string, exclude []string) []string {

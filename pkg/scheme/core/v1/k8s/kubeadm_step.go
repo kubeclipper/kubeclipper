@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,8 +39,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
+	componentcommon "github.com/kubeclipper/kubeclipper/pkg/component/common"
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/preflight"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/strutil"
 )
 
@@ -120,7 +123,7 @@ func (runnable *Runnable) Validate() error {
 
 func (runnable *Runnable) GetInstallSteps(ctx context.Context) ([]v1.Step, error) {
 	metadata := component.GetExtraMetadata(ctx)
-	return runnable.makeInstallSteps(&metadata)
+	return runnable.makeInstallSteps(ctx, &metadata)
 }
 
 func (runnable *Runnable) GetUninstallSteps(ctx context.Context) ([]v1.Step, error) {
@@ -144,7 +147,7 @@ func (runnable *Runnable) GetUpgradeSteps(ctx context.Context) ([]v1.Step, error
 	}, nil
 }
 
-func (runnable *Runnable) makeInstallSteps(metadata *component.ExtraMetadata) ([]v1.Step, error) {
+func (runnable *Runnable) makeInstallSteps(ctx context.Context, metadata *component.ExtraMetadata) ([]v1.Step, error) {
 	// 1. package download and install
 	// 2. print kubeadm config(template step type)
 	// 3. kubeadm init cluster
@@ -157,7 +160,10 @@ func (runnable *Runnable) makeInstallSteps(metadata *component.ExtraMetadata) ([
 	nodes := utils.UnwrapNodeList(metadata.GetAllNodes())
 	masters := utils.UnwrapNodeList(metadata.Masters)
 
-	var installSteps []v1.Step
+	installSteps := []v1.Step{nodeReadinessStep(masters, &c, true)}
+	if len(metadata.Workers) > 0 {
+		installSteps = append(installSteps, nodeReadinessStep(utils.UnwrapNodeList(metadata.Workers), &c, false))
+	}
 	steps, err := EnvSetupSteps(nodes)
 	if err != nil {
 		return nil, err
@@ -165,14 +171,24 @@ func (runnable *Runnable) makeInstallSteps(metadata *component.ExtraMetadata) ([
 	installSteps = append(installSteps, steps...)
 
 	ext := Extension{}
-	steps, err = ext.InitStepper(&c).InstallSteps(nodes)
+	steps, err = ext.InitStepper(&c).InstallStepsWithContext(ctx, nodes)
 	if err != nil {
 		return nil, err
 	}
 	installSteps = append(installSteps, steps...)
 
 	pack := Package{}
-	steps, err = pack.InitStepper(&c).InstallSteps(nodes)
+	pack.InitStepper(&c)
+	resolved, err := componentcommon.RequireResolvedComponent(
+		component.GetResolvedArtifactPlan(ctx), K8s, K8s, runnable.KubernetesVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	pack.Arch = resolved.Arch
+	pack.Transport = resolved.Transport
+	pack.Contents = resolved.Contents
+	steps, err = pack.InstallSteps(nodes)
 	if err != nil {
 		return nil, err
 	}
@@ -235,6 +251,15 @@ func (runnable *Runnable) makeInstallSteps(metadata *component.ExtraMetadata) ([
 			return nil, err
 		}
 		installSteps = append(installSteps, steps...)
+		heal := &Health{}
+		if err = heal.InitStepper(c.KubernetesVersion, DefaultKubeConfigPath); err != nil {
+			return nil, err
+		}
+		serviceAccountStep, err := heal.registerServiceAccountStep([]v1.StepNode{masters[0]})
+		if err != nil {
+			return nil, err
+		}
+		installSteps = append(installSteps, serviceAccountStep)
 		return installSteps, nil
 	}
 
@@ -244,14 +269,14 @@ func (runnable *Runnable) makeInstallSteps(metadata *component.ExtraMetadata) ([
 		return nil, err
 	}
 	cniStepper := cf.Create().InitStep(metadata, &c.CNI, &c.Networking)
-	if metadata.Offline {
-		steps, err = cniStepper.LoadImage(nodes)
-		if err != nil {
-			return nil, err
-		}
-		installSteps = append(installSteps, steps...)
+
+	if stepper, ok := cniStepper.(interface {
+		InstallStepsWithContext(context.Context, []v1.StepNode, string) ([]v1.Step, error)
+	}); ok {
+		steps, err = stepper.InstallStepsWithContext(ctx, []v1.StepNode{masters[0]}, runnable.KubernetesVersion)
+	} else {
+		steps, err = cniStepper.InstallSteps([]v1.StepNode{masters[0]}, runnable.KubernetesVersion)
 	}
-	steps, err = cniStepper.InstallSteps([]v1.StepNode{masters[0]}, runnable.KubernetesVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +397,6 @@ func (runnable *Runnable) makeUninstallSteps(metadata *component.ExtraMetadata) 
 }
 
 func (stepper *Package) InitStepper(c *v1.Cluster) *Package {
-	stepper.Offline = c.Offline()
 	stepper.Version = c.KubernetesVersion
 	stepper.CriType = c.ContainerRuntime.Type
 	stepper.ImageRegistry = c.ResolvedImageRegistry
@@ -451,7 +475,6 @@ func (stepper *KubeadmConfig) InitStepper(c *v1.Cluster, metadata *component.Ext
 	stepper.ControlPlaneEndpoint = cpEndpoint
 	stepper.CertSANs = c.GetAllCertSANs()
 	stepper.ImageRegistry = c.ResolvedImageRegistry
-	stepper.Offline = metadata.Offline
 	stepper.FeatureGates = c.FeatureGates
 	// TODO: No vip is currently introduced as controlPlaneEndpoint
 	stepper.AdvertiseAddress = metadata.Masters[0].NodeIPv4
@@ -652,16 +675,17 @@ func (stepper *Health) InstallSteps(nodes []v1.StepNode) ([]v1.Step, error) {
 	if err != nil {
 		return nil, err
 	}
-	registerSaCommands, err := stepper.getRegisterServiceAccountCommands()
+	registerSaStep, err := stepper.registerServiceAccountStep(nodes)
 	if err != nil {
 		return nil, err
 	}
 
 	return []v1.Step{
 		{
-			ID:         strutil.GetUUID(),
-			Name:       "checkHealth",
-			Timeout:    metav1.Duration{Duration: 10 * time.Minute},
+			ID:   strutil.GetUUID(),
+			Name: "checkHealth",
+			// Cold Registry pulls can outlast the old ten-minute health window.
+			Timeout:    metav1.Duration{Duration: 30 * time.Minute},
 			ErrIgnore:  false,
 			RetryTimes: 0,
 			Nodes:      nodes,
@@ -674,16 +698,25 @@ func (stepper *Health) InstallSteps(nodes []v1.StepNode) ([]v1.Step, error) {
 				},
 			},
 		},
-		{
-			ID:         strutil.GetUUID(),
-			Name:       "registerServiceAccount",
-			Timeout:    metav1.Duration{Duration: 2 * time.Minute},
-			ErrIgnore:  false,
-			RetryTimes: 1,
-			Nodes:      nodes,
-			Action:     v1.ActionInstall,
-			Commands:   registerSaCommands,
-		}}, nil
+		registerSaStep,
+	}, nil
+}
+
+func (stepper *Health) registerServiceAccountStep(nodes []v1.StepNode) (v1.Step, error) {
+	commands, err := stepper.getRegisterServiceAccountCommands()
+	if err != nil {
+		return v1.Step{}, err
+	}
+	return v1.Step{
+		ID:         strutil.GetUUID(),
+		Name:       "registerServiceAccount",
+		Timeout:    metav1.Duration{Duration: 2 * time.Minute},
+		ErrIgnore:  false,
+		RetryTimes: 1,
+		Nodes:      nodes,
+		Action:     v1.ActionInstall,
+		Commands:   commands,
+	}, nil
 }
 
 // ClusterAccessStep returns the internal step used by the cluster controller
@@ -788,24 +821,8 @@ func (stepper *Health) UninstallSteps(network *v1.Networking, nodes ...v1.StepNo
 		}, nil
 	}
 
-	// iptables mode
-	return []v1.Step{
-		{
-			ID:         strutil.GetUUID(),
-			Name:       "flushRules",
-			Timeout:    metav1.Duration{Duration: 10 * time.Second},
-			ErrIgnore:  true,
-			RetryTimes: 1,
-			Nodes:      nodes,
-			Action:     v1.ActionUninstall,
-			Commands: []v1.Command{
-				{
-					Type:         v1.CommandShell,
-					ShellCommand: []string{bashCommand, shellCommandFlag, "iptables -F && iptables -t nat -F && iptables -t mangle -F && iptables -X"},
-				},
-			},
-		},
-	}, nil
+	// cleanCalicoNetwork removes only KUBE-/cali- rules in both proxy modes.
+	return nil, nil
 }
 
 func (stepper *Certification) InitStepper() *Certification {
@@ -1083,8 +1100,8 @@ func Clear(c *v1.Cluster, metadata *component.ExtraMetadata) ([]v1.Step, error) 
 	// clean CNI config
 	steps = append(steps,
 		doCommandRemoveStep("cleanCNIConfig", nodes, CniDefaultConfigDir),
-		doCommandRemoveStep("removeCNIData", nodes, CniDefaultConfigDir),
-		doCommandRemoveStep("removeCNIRunData", nodes, CniDefaultConfigDir))
+		doCommandRemoveStep("removeCNIData", nodes, "/var/lib/cni", "/var/lib/calico"),
+	)
 
 	// clean Kubernetes config
 	steps = append(steps,
@@ -1407,4 +1424,40 @@ func (d *KubeadmConfigUpdater) Uninstall(_ context.Context, _ component.Options)
 
 func (d *KubeadmConfigUpdater) NewInstance() component.ObjectMeta {
 	return new(KubeadmConfigUpdater)
+}
+
+// NodeReadinessPaths lists installation directories for the target node's role.
+func NodeReadinessPaths(c *v1.Cluster, controlPlane bool) []string {
+	paths := []string{"/usr/local", "/tmp"}
+	if controlPlane {
+		dir := strutil.StringDefaultIfEmpty(EtcdDefaultDataDir, c.Etcd.DataDir)
+		if !slices.Contains(paths, dir) {
+			paths = append(paths, dir)
+		}
+	}
+	for _, dir := range []string{
+		strutil.StringDefaultIfEmpty(KubeletDefaultDataDir, c.Kubelet.RootDir),
+		strutil.StringDefaultIfEmpty("/var/lib/containerd", c.ContainerRuntime.DataRootDir),
+	} {
+		if !slices.Contains(paths, dir) {
+			paths = append(paths, dir)
+		}
+	}
+	return paths
+}
+
+// nodeReadinessStep runs before environment changes and package installation.
+func nodeReadinessStep(nodes []v1.StepNode, c *v1.Cluster, controlPlane bool) v1.Step {
+	// TimeSyncCommand exits its shell; run it in a subshell so hostname is checked.
+	script := "set -e\n" + preflight.DiskCommand(NodeReadinessPaths(c, controlPlane)...) + "(\n" + preflight.TimeSyncCommand + ")\n"
+	if !c.Kubelet.IPAsName {
+		script += `
+name=$(hostname | tr '[:upper:]' '[:lower:]')
+if [ "${#name}" -gt 253 ] || ! printf '%s\n' "$name" | LC_ALL=C grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'; then
+  echo "invalid Kubernetes node hostname: $name" >&2
+  exit 13
+fi
+`
+	}
+	return v1.Step{ID: strutil.GetUUID(), Name: "nodeReadinessPrecheck", Timeout: metav1.Duration{Duration: 10 * time.Second}, Nodes: nodes, Action: v1.ActionInstall, Commands: []v1.Command{{Type: v1.CommandShell, ShellCommand: []string{binBashCommand, shellCommandFlag, script}}}}
 }

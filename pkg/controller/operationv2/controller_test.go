@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func TestSameSecondOperationsUseEtcdRevisionOrder(t *testing.T) {
 func TestReconcileStepBarrierAndOutput(t *testing.T) {
 	store := newFakeStore()
 	op := testOperation("install", "op-1", testNow,
-		oneStep("token", 0, "node-1"),
+		oneStep("token", 0, "node-1", "node-3"),
 		operations.OperationStep{
 			ID:       "join",
 			Executor: "noop",
@@ -111,17 +112,32 @@ func TestReconcileStepBarrierAndOutput(t *testing.T) {
 	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow }}
 
 	reconcileOK(t, r, op.Name) // Lock and Running.
-	reconcileOK(t, r, op.Name) // First-step Task.
-	first := store.onlyTask(t)
-	if first.Spec.StepID != "token" {
-		t.Fatalf("created step %q before token", first.Spec.StepID)
+	reconcileOK(t, r, op.Name) // First-step Tasks.
+	firstTasks := store.taskSlice()
+	if len(firstTasks) != 2 {
+		t.Fatalf("first-step tasks = %d, want 2", len(firstTasks))
 	}
-	store.setTaskTerminal(first.Name, operations.TaskSucceeded, map[string]string{"joinToken": "abcdef.0123456789"})
+	taskByNode := make(map[string]string, len(firstTasks))
+	for _, task := range firstTasks {
+		if task.Spec.StepID != "token" {
+			t.Fatalf("created step %q before token", task.Spec.StepID)
+		}
+		taskByNode[task.Spec.NodeRef.Name] = task.Name
+	}
+	if taskByNode["node-1"] == "" || taskByNode["node-3"] == "" {
+		t.Fatalf("first-step task targets = %v, want node-1 and node-3", taskByNode)
+	}
+	store.setTaskTerminal(taskByNode["node-1"], operations.TaskSucceeded, map[string]string{"joinToken": "abcdef.0123456789"})
+	reconcileOK(t, r, op.Name)
+	if got := len(store.tasks); got != 2 {
+		t.Fatalf("created the dependent task before node-3 completed: %d tasks", got)
+	}
+	store.setTaskTerminal(taskByNode["node-3"], operations.TaskSucceeded, nil)
 	reconcileOK(t, r, op.Name)
 
 	tasks := store.taskSlice()
-	if len(tasks) != 2 {
-		t.Fatalf("tasks=%d, want 2", len(tasks))
+	if len(tasks) != 3 {
+		t.Fatalf("tasks=%d, want 3", len(tasks))
 	}
 	var join *operations.OperationTask
 	for index := range tasks {
@@ -650,5 +666,227 @@ func TestMapTargetOperationsUsesTargetUIDIndex(t *testing.T) {
 	sort.Strings(names)
 	if len(names) != 2 || names[0] != "op-self" || names[1] != "op-sibling" {
 		t.Fatalf("mapped requests = %v, want the operation itself and its same-target sibling only", names)
+	}
+}
+
+func TestRunningOperationProceedsDespiteEarlierPendingOperation(t *testing.T) {
+	store := newFakeStore()
+	// Mirror the reported deadlock: the delete operation started (Running,
+	// holding the target lock) and the cluster controller then created an
+	// earlier kubeconfig sync operation that cannot run behind that lock.
+	syncOp := testOperation("sync-kubeconfig", "op-sync", testNow, oneStep("step", 0, "node-1"))
+	store.addOperation(syncOp)
+
+	deleteOp := runningOperation("delete", oneStep("step", 0, "node-1"))
+	deleteOp.UID = "op-delete"
+	deleteOp.CreationTimestamp = metav1.NewTime(testNow)
+	store.addOperation(deleteOp)
+	store.addOwnedLock(deleteOp)
+
+	// The delete deadline already passed while the operation was gated.
+	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow.Add(2 * time.Hour) }}
+
+	result := reconcileOK(t, r, "delete")
+	if result.RequeueAfter != 0 {
+		t.Fatalf("running operation was starved by the ordering gate: %+v", result)
+	}
+	if got := store.operation("delete").Status.Phase; got != operations.OperationTimedOut {
+		t.Fatalf("delete phase = %s, want TimedOut", got)
+	}
+	if len(store.locks) != 0 {
+		t.Fatalf("lock was not released after the timeout: %v", store.locks)
+	}
+
+	// With the lock released the earlier operation must now start.
+	reconcileOK(t, r, "sync-kubeconfig")
+	if got := store.operation("sync-kubeconfig").Status.Phase; got != operations.OperationRunning {
+		t.Fatalf("sync phase = %s, want Running after the lock was released", got)
+	}
+}
+
+func TestErrIgnoreStepFailureDoesNotFailOperation(t *testing.T) {
+	store := newFakeStore()
+	// step-1 carries ErrIgnore and its single attempt fails; step-2 must still
+	// run and the operation must finish Succeeded.
+	ignored := testOperation("ignored", "op-1", testNow, oneStep("step-1", 0, "node-1"))
+	ignored.Spec.Steps[0].ErrIgnore = true
+	ignored.Spec.Steps = append(ignored.Spec.Steps, oneStep("step-2", 0, "node-1"))
+	store.addOperation(ignored)
+
+	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow.Add(time.Minute) }}
+	reconcileOK(t, r, "ignored") // creates the step-1 task
+	reconcileOK(t, r, "ignored") // task running → nothing yet
+
+	failed := store.tasks[TaskName("op-1", 0, "step-1", "node-1", 0)]
+	if failed == nil {
+		t.Fatal("step-1 task was not created")
+	}
+	failed.Status.Phase = operations.TaskFailed
+	failed.Status.Result = &operations.TaskResult{Reason: operations.TaskReasonExecutionFailed, Message: "drain blocked"}
+
+	reconcileOK(t, r, "ignored") // failed attempt consumed → create step-2 task
+	reconcileOK(t, r, "ignored") // step-2 task completes
+	store.tasks[TaskName("op-1", 0, "step-2", "node-1", 0)].Status.Phase = operations.TaskSucceeded
+
+	reconcileOK(t, r, "ignored")
+	if got := store.operation("ignored").Status.Phase; got != operations.OperationSucceeded {
+		t.Fatalf("operation phase = %s, want Succeeded (ErrIgnore step failure must not fail the operation)", got)
+	}
+}
+
+// R7: cancellation of a wedged running task used to wait out the entire
+// operation deadline (up to 90 minutes) before converging. Cancellation must
+// pull the deadline in to the termination grace so the running task is
+// terminated and the lock released shortly after the cancel request.
+func TestCancellationBoundsRunningTaskWait(t *testing.T) {
+	store := newFakeStore()
+	step := oneStep("install", 0, "node-1")
+	op := runningOperation("wedged", step) // deadline = testNow + 1h
+	op.Spec.DesiredState = operations.OperationDesiredStateCancelled
+	store.addOperation(op)
+	store.addOwnedLock(op)
+	task := testTask(op, &step, step.Targets[0], operations.TaskRunning)
+	store.addTask(task)
+	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow }}
+
+	reconcileOK(t, r, op.Name)
+	shortened := store.operation(op.Name).Status.Deadline
+	if shortened == nil || !shortened.Time.After(testNow) || shortened.Time.Before(testNow.Add(time.Minute)) {
+		t.Fatalf("deadline = %v, want pulled in to ~termination grace", shortened)
+	}
+	if got := store.task(task.Name).Status.Phase; got != operations.TaskRunning {
+		t.Fatalf("task stopped before grace: %s", got)
+	}
+
+	// Past the shortened deadline + grace, the running task is terminated and
+	// the operation converges to Canceled with the lock released.
+	now := shortened.Add(operations.ServerTerminationGrace)
+	r.Now = func() time.Time { return now }
+	reconcileOK(t, r, op.Name)
+	if got := store.task(task.Name).Status.Phase; got != operations.TaskTimedOut {
+		t.Fatalf("task phase=%s, want TimedOut after bounded grace", got)
+	}
+	reconcileOK(t, r, op.Name)
+	if got := store.operation(op.Name).Status.Phase; got != operations.OperationCancelled {
+		t.Fatalf("operation phase=%s, want Canceled", got)
+	}
+	if _, err := store.GetLock(context.Background(), LockName(op.Spec.TargetRef.Kind, op.Spec.TargetRef.UID), ""); !errNotFound(err) {
+		t.Fatalf("lock still present after cancellation: %v", err)
+	}
+}
+
+func errNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "not found")
+}
+
+func TestPendingOperationEvictsStaleTerminalLockHolder(t *testing.T) {
+	store := newFakeStore()
+	// Mirror the R21 deadlock: the lock is held by an operation that already
+	// reached a terminal phase. A terminal operation never reconciles again,
+	// so it can never release the lock; every later operation on the target
+	// would stay Pending forever. The waiter must evict the stale holder.
+	ghost := testOperation("ghost", "op-ghost", testNow)
+	ghost.Status.Phase = operations.OperationSucceeded
+	store.addOperation(ghost)
+	store.addOwnedLock(ghost)
+
+	waiter := testOperation("waiter", "op-waiter", testNow.Add(time.Second))
+	store.addOperation(waiter)
+	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow.Add(time.Minute) }}
+
+	reconcileOK(t, r, waiter.Name)
+	if got := store.operation(waiter.Name).Status.Phase; got != operations.OperationRunning {
+		t.Fatalf("waiter phase = %s, want Running after evicting the stale holder", got)
+	}
+	lock := store.locks[LockName("Cluster", "cluster-1")]
+	if lock.Spec.HolderRef.UID != waiter.UID {
+		t.Fatalf("lock holder = %s, want the waiter", lock.Spec.HolderRef.UID)
+	}
+}
+
+func TestPendingOperationEvictsVanishedLockHolder(t *testing.T) {
+	store := newFakeStore()
+	ghost := testOperation("ghost", "op-ghost", testNow)
+	store.addOwnedLock(ghost)
+	delete(store.operations, ghost.Name) // holder vanished entirely
+
+	waiter := testOperation("waiter", "op-waiter", testNow.Add(time.Second))
+	store.addOperation(waiter)
+	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow.Add(time.Minute) }}
+
+	reconcileOK(t, r, waiter.Name)
+	if got := store.operation(waiter.Name).Status.Phase; got != operations.OperationRunning {
+		t.Fatalf("waiter phase = %s, want Running after evicting the vanished holder", got)
+	}
+}
+
+func TestPendingOperationKeepsWaitingOnActiveLockHolder(t *testing.T) {
+	store := newFakeStore()
+	// An ACTIVE holder must never be evicted: it is still executing and will
+	// release the lock through its own terminal path.
+	active := runningOperation("active", oneStep("step", 0, "node-1"))
+	active.UID = "op-active"
+	active.CreationTimestamp = metav1.NewTime(testNow)
+	store.addOperation(active)
+	store.addOwnedLock(active)
+
+	waiter := testOperation("waiter", "op-waiter", testNow.Add(time.Second))
+	store.addOperation(waiter)
+	r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow.Add(time.Minute) }}
+
+	result, err := r.Reconcile(context.Background(), requestFor(waiter.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter == 0 {
+		t.Fatalf("waiter did not wait behind the active holder: %+v", result)
+	}
+	lock := store.locks[LockName("Cluster", "cluster-1")]
+	if lock.Spec.HolderRef.UID != active.UID {
+		t.Fatalf("active holder was evicted: holder=%s", lock.Spec.HolderRef.UID)
+	}
+	if got := store.operation(waiter.Name).Status.Phase; got != operations.OperationPending {
+		t.Fatalf("waiter phase = %s, want Pending", got)
+	}
+}
+
+func TestPendingTaskPayloadConflictFailsClosed(t *testing.T) {
+	for _, raw := range []string{`{"command":"altered"}`, `{"command":"original","dryRun":true}`} {
+		store := newFakeStore()
+		step := oneStep("verify", 0, "node-1", "node-2")
+		step.Payload = runtime.RawExtension{Raw: []byte(`{"command":"original"}`)}
+		op := runningOperation("payload-conflict", step)
+		store.addOperation(op)
+		store.addOwnedLock(op)
+		for i, node := range step.Targets {
+			task := testTask(op, &step, node, operations.TaskPending)
+			if i == 0 {
+				task.Spec.Payload = runtime.RawExtension{Raw: []byte(raw)}
+			}
+			store.addTask(task)
+		}
+		r := &OperationReconciler{Store: store, Now: func() time.Time { return testNow }}
+		reconcileOK(t, r, op.Name)
+		reconcileOK(t, r, op.Name)
+		got := store.operation(op.Name)
+		if got.Status.Reason != operations.OperationReasonInvalidExecutionFacts {
+			t.Fatalf("status=%#v", got.Status)
+		}
+		for _, task := range store.taskSlice() {
+			if task.Status.Phase != operations.TaskCancelled {
+				t.Fatalf("task phase=%s", task.Status.Phase)
+			}
+		}
+	}
+}
+
+func TestPendingTaskPayloadJSONFormattingIsNotConflict(t *testing.T) {
+	step := oneStep("verify", 0, "node-1")
+	step.Payload = runtime.RawExtension{Raw: []byte(`{"a":1,"b":2}`)}
+	op := runningOperation("payload-format", step)
+	task := testTask(op, &step, step.Targets[0], operations.TaskPending)
+	task.Spec.Payload = runtime.RawExtension{Raw: []byte("{\n  \"b\": 2, \"a\": 1\n}")}
+	if _, _, err := validateAndCurrentStep(op, []operations.OperationTask{*task}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -26,9 +26,10 @@ jobs:
         with:
           fetch-depth: 0
       - name: Setup Golang with cache
-        uses: magnetikonline/action-golang-cache@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
       - name: Get tag or branch
         id: extract_branch
         shell: bash
@@ -47,4 +48,4 @@ jobs:
 
       - name: Build
         run:
-          KUBE_BUILD_PLATFORMS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64" make build
+          KUBE_BUILD_PLATFORMS="linux/amd64 linux/arm64" make build

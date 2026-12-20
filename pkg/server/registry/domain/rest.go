@@ -37,7 +37,7 @@ func NewStorage(scheme *runtime.Scheme, optsGetter generic.RESTOptionsGetter) (r
 		NewListFunc: func() runtime.Object {
 			return &v1.DomainList{}
 		},
-		DefaultQualifiedResource: v1.Resource("domains"),
+		DefaultQualifiedResource: v1.Resource("clusterdnsdomains"),
 		KeyRootFunc:              nil,
 		KeyFunc:                  nil,
 		ObjectNameFunc:           nil,

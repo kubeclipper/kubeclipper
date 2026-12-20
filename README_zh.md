@@ -158,13 +158,28 @@ KubeClipper 本身并不会占用太多资源，但是为了后续更好的运�
 KubeClipper 提供了命令行工具🔧 kcctl 以简化运维工作，您可以直接使用以下命令下载最新版 kcctl：
 
 ```bash
-# 安装最新的 release 版本
-curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | bash -
-# 如果你在中国，可以在安装时使用 `KC_REGION=cn` 环境变量，此时我们会使用 `registry.aliyuncs.com/google_containers` 代替 `k8s.gcr.io`
-curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | KC_REGION=cn bash -
-# 默认会下载最新版本，你也可以通过指定 KC_VERSION 下载所需版本，比如安装 master 开发版本
-curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | KC_REGION=cn KC_VERSION=master bash -
+# 脚本统一从 OSS 获取，kcctl 默认从 GitHub Release 下载
+curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | bash
+# 国内用户从 OSS 下载 kcctl，OCI 物料使用阿里云仓库
+export KCZONE=cn
+curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | bash
+# 下载指定版本，请将 vX.Y.Z 替换为已发布版本
+curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh | KC_VERSION=vX.Y.Z bash
 ```
+
+安装脚本支持 Linux amd64、arm64，并校验 SHA256。
+`KC_BIN_DIR` 可指定安装目录，`KCZONE=cn` 选择脚本的国内下载源，
+`KC_DOWNLOAD_URL` 可覆盖版本下载前缀，例如 `https://downloads.example.com/kc`。
+GitHub、OSS 和自定义下载站使用同名文件，各版本目录包含
+`kcctl-linux-amd64`、`kcctl-linux-arm64`、校验文件、发布清单和该版本的安装脚本。
+版本脚本默认安装对应版本，根脚本默认安装最新稳定版，均可通过 `KC_VERSION` 覆盖。
+`KCZONE=cn` 同时选择阿里云 OCI 仓库。部署、Registry 部署、导出、导入和升级均使用该预设。
+显式 `--package-registry <仓库>` 可以覆盖仓库地址；部署配置中的已有仓库优先于环境预设。
+
+OCI 平台升级默认从 GitHub 下载发布清单，`KCZONE=cn` 时从 OSS 下载。
+`KC_DOWNLOAD_URL` 可同时覆盖安装脚本和升级清单的下载前缀，升级命令的 `--release-base-url`
+优先于该环境变量。升级复用已有部署配置中的仓库，`--package-registry` 可显式覆盖。详见
+[OCI 升级说明](docs/oci-delivery.md#44-platform-upgrade-kcctl-upgrade)。
 
 > 强烈建议您安装最新的发布版本，体验更多功能特性。\
 > 您也可以在 **[GitHub Release Page](https://github.com/kubeclipper/kubeclipper/releases)**
@@ -185,8 +200,6 @@ kcctl version
 ```bash
 # 安装默认版本
 kcctl deploy
-# 通过指定 KC_VERSION 的值，指定安装的版本，比如安装 master 分支
-KC_VERSION=master kcctl deploy
 ```
 
 如果想安装多节点环境，可以使用 `kcctl deploy -h` 获取更多帮助信息。

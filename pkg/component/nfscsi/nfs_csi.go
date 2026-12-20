@@ -168,15 +168,6 @@ func (n NFS) GetComponentMeta(lang component.Lang) component.Meta {
 			Priority:     8,
 			Dependencies: []string{"enabled"},
 		},
-		"imageRepoMirror": {
-			Title:        loc.MustLocalize(&i18n.LocalizeConfig{MessageID: "nfs.imageRepoMirror"}),
-			Properties:   nil,
-			Type:         component.JSONSchemaTypeString,
-			Default:      nil,
-			Description:  "nfs image repository mirror, the component official repository is used by default",
-			Priority:     9,
-			Dependencies: []string{"enabled"},
-		},
 	}
 
 	return component.Meta{
@@ -284,24 +275,9 @@ func (n *NFS) InitSteps(ctx context.Context) error {
 	metadata := component.GetExtraMetadata(ctx)
 	n.Replicas = len(metadata.Masters.GetNodeIDs())
 	n.KubeletRootDir = metadata.KubeletDataDir
-	// when the component does not specify an ImageRepoMirror, the cluster ImageRegistry is inherited
-	if n.ImageRepoMirror == "" {
-		n.ImageRepoMirror = metadata.ImageRegistry
-	}
-	if metadata.Offline && n.ImageRepoMirror == "" {
-		// TODO: arch is unnecessary, version can be configured
-		imager := &common.Imager{
-			PkgName: nfs,
-			Version: "v4.1.0",
-			CriName: metadata.CRI,
-			Offline: metadata.Offline,
-		}
-		steps, err := imager.InstallSteps(metadata.GetAllNodes())
-		if err != nil {
-			return err
-		}
-		n.installSteps = append(n.installSteps, steps...)
-	}
+	// Platform components use the cluster image registry.
+	n.ImageRepoMirror = metadata.ImageRegistry
+
 	bytes, err := json.Marshal(n)
 	if err != nil {
 		return err
@@ -403,17 +379,57 @@ func (n *NFS) UnInstall(ctx context.Context) error {
 	return nil
 }
 
-// GetImageRepoMirror return ImageRepoMirror
-func (n *NFS) GetImageRepoMirror() string {
-	return n.ImageRepoMirror
-}
-
 func initI18nForComponentMeta() error {
 	return component.AddI18nMessages(component.I18nMessages{
 		{
 			ID:      "nfs-csi.metaTitle",
 			English: "NFS CSI Setting",
 			Chinese: "NFS CSI 设置",
+		},
+		{
+			ID:      "nfs.metaTitle",
+			English: "NFS Setting",
+			Chinese: "NFS 设置",
+		},
+		{
+			ID:      "nfs.serverAddr",
+			English: "ServerAddr",
+			Chinese: "服务地址",
+		},
+		{
+			ID:      "nfs.sharedPath",
+			English: "SharedPath",
+			Chinese: "共享路径",
+		},
+		{
+			ID:      "nfs.scName",
+			English: "StorageClassName",
+			Chinese: "存储类名",
+		},
+		{
+			ID:      "nfs.isDefaultSC",
+			English: "IsDefault",
+			Chinese: "是否默认存储类",
+		},
+		{
+			ID:      "nfs.reclaimPolicy",
+			English: "ReclaimPolicy",
+			Chinese: "回收策略",
+		},
+		{
+			ID:      "nfs.archiveOnDelete",
+			English: "ArchiveOnDelete",
+			Chinese: "删除时是否归档",
+		},
+		{
+			ID:      "nfs.mountOptions",
+			English: "MountOptions",
+			Chinese: "挂载选项",
+		},
+		{
+			ID:      "nfs.replicas",
+			English: "Replicas",
+			Chinese: "副本数",
 		},
 	})
 }

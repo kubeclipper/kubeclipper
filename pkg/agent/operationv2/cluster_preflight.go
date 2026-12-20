@@ -37,6 +37,8 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/preflight"
 )
 
 const (
@@ -45,7 +47,7 @@ const (
 	recommendedMemory     = 2 << 30
 	recommendedDisk       = 15 << 30
 	maxPreflightBody      = 16 << 10
-	maxPreflightPaths     = 3
+	maxPreflightPaths     = 5
 	kubeletTCPPort        = 10250
 	tcpListenState        = 0x0A // TCP_LISTEN in /proc/net/tcp and /proc/net/tcp6.
 )
@@ -59,7 +61,7 @@ func serveClusterPreflight(response http.ResponseWriter, request *http.Request) 
 		http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var input corev1.NodePreflightRequest
+	var input agentclient.NodePreflightRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, maxPreflightBody))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil || len(input.DataPaths) > maxPreflightPaths {
@@ -86,7 +88,7 @@ func serveClusterPreflight(response http.ResponseWriter, request *http.Request) 
 	}
 }
 
-func checkNodeEnvironment(ctx context.Context, input corev1.NodePreflightRequest) []corev1.PreflightCheck {
+func checkNodeEnvironment(ctx context.Context, input agentclient.NodePreflightRequest) []corev1.PreflightCheck {
 	cpuCount := runtime.NumCPU()
 	cpu := corev1.PreflightCheck{Name: "cpu", Status: corev1.PreflightPassed, Actual: fmt.Sprint(cpuCount)}
 	if input.ControlPlane {
@@ -108,7 +110,7 @@ func checkNodeEnvironment(ctx context.Context, input corev1.NodePreflightRequest
 	}
 	return append(checks,
 		checkNodePorts(input.ControlPlane, procfs.DefaultMountPoint),
-		checkContainerdGlibc(ctx, input.ContainerdVersion, input.Offline),
+		checkContainerdGlibc(ctx, input.Containerd),
 	)
 }
 
@@ -172,6 +174,8 @@ func checkNodeMemory(total uint64, err error, controlPlane bool) corev1.Prefligh
 		check.Reason = "insufficient control-plane memory"
 	case total < recommendedMemory:
 		check.Status = corev1.PreflightWarning
+		check.ReasonCode = "BelowRecommended"
+		check.ThresholdBytes = recommendedMemory
 		check.Reason = "below the recommended total memory"
 	}
 	if total > 0 {
@@ -224,11 +228,14 @@ func checkNodeDisk(ctx context.Context, dataPath string) corev1.PreflightCheck {
 	}
 	check.Actual = formatGiB(usage.Free)
 	switch {
-	case usage.Free == 0:
+	case usage.Free < preflight.MinFreeDiskMB<<20:
 		check.Status = corev1.PreflightFailed
-		check.Reason = "the filesystem has no available space"
+		check.Expected = fmt.Sprintf("at least %d MiB", preflight.MinFreeDiskMB)
+		check.Reason = "below the minimum free disk space for installation"
 	case usage.Free < recommendedDisk:
 		check.Status = corev1.PreflightWarning
+		check.ReasonCode = "BelowRecommended"
+		check.ThresholdBytes = recommendedDisk
 		check.Reason = "below the recommended free disk space"
 	}
 	return check

@@ -84,6 +84,12 @@ func (e *etcdKV) Get(key string) (value string, err error) {
 		}
 		return "", err
 	}
+	// The controller can delete an expired token late. Reads must enforce
+	// the deadline even while the object still exists in storage.
+	if ttl := token.Spec.TTL; ttl != nil && *ttl != 0 &&
+		!time.Now().Before(token.CreationTimestamp.Add(time.Duration(*ttl)*time.Second)) {
+		return "", ErrNotExists
+	}
 	return token.Spec.Token, nil
 }
 

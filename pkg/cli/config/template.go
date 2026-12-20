@@ -46,7 +46,7 @@ const KcCaddyTmpl = `{
 }
 :{{.ConsolePort}} {
 	root * /etc/kc-console/dist
-	encode zstd gzip
+	encode gzip
 	log {
 		output stdout
 	}
@@ -211,17 +211,12 @@ authentication:
   multipleLogin: true
   jwtSecret: {{printf "%q" .JwtSecret}}
   initialPassword: {{printf "%q" .InitialPassword}}
+  oauthOptions:
+{{.OAuthOptions}}
 audit:
   retentionPeriod: {{.RetentionPeriod}}
   maximumEntries: {{.MaximumEntries}}
   auditLevel: {{.AuditLevel}}
-staticServer:
-  bindAddress: {{.ServerAddress}}
-  insecurePort: {{.StaticServerPort}}
-  securePort: 0
-  tlsCertFile: ""
-  tlsPrivateKey: ""
-  path: {{printf "%q" .StaticServerPath}}
 log:
   logFile: ""
   logFileMaxSizeMB: 100
@@ -261,10 +256,6 @@ metadata:
 {{- end}}
 registerNode: true
 nodeStatusUpdateFrequency: 1m
-downloader:
-  address: {{.StaticServerAddress}}
-  tlsCertFile: ""
-  tlsPrivateKey: ""
 log:
   logFile: ""
   logFileMaxSizeMB: 100
@@ -289,8 +280,6 @@ backupStore:
   type: fs
   provider:
     rootdir: /opt/kc/backups
-imageProxy:
-  kcImageRepoMirror: {{printf "%q" .KcImageRepoMirror}}
 `
 
 const DockerDaemonTmpl = `

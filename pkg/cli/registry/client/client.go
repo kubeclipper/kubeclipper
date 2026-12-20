@@ -20,59 +20,17 @@ package client
 
 import (
 	"fmt"
-	"io"
-	"os"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/match"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/pkg/errors"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 )
-
-func Push(file, registryStr, tagSuffix string) error {
-	manifest, err := tarball.LoadManifest(pathOpener(file))
-	if err != nil {
-		return errors.WithMessage(err, "load manifest")
-	}
-	for i, descriptor := range manifest {
-		for _, t := range descriptor.RepoTags {
-			tag, err := name.NewTag(t)
-			if err != nil {
-				return errors.WithMessage(err, "new tag")
-			}
-			img, err := tarball.Image(pathOpener(file), &tag)
-			if err != nil {
-				return errors.WithMessage(err, "image")
-			}
-			// push to specify registry
-			repository := tag.RepositoryStr()
-			target := fmt.Sprintf("%s/%s:%s%s", registryStr, repository, tag.TagStr(), tagSuffix)
-			logger.V(2).Infof("[%v/%v] push %s -> %s\n", i+1, len(manifest), t, target)
-			if err = crane.Push(img, target, crane.Insecure); err != nil {
-				return errors.WithMessage(err, "push")
-			}
-
-			// if image without organization，we push twice。
-			// e.g. nginx:1.20,once is library/nginx:1.20,once is nginx:1.20.
-			// NOTE：because ks specify library in yaml,so we must add library,
-			// but some image doesn't specify library in yaml,so we must push without library
-			// for compatible，we push twice.
-			split := strings.Split(repository, "/")
-			if len(split) == 2 && split[0] == "library" {
-				repository = split[1]
-				target = fmt.Sprintf("%s/%s:%s%s", registryStr, repository, tag.TagStr(), tagSuffix)
-				logger.V(2).Infof("[%v/%v] push %s -> %s\n", i+1, len(manifest), t, target)
-				if err = crane.Push(img, target, crane.Insecure); err != nil {
-					return errors.WithMessage(err, "push")
-				}
-			}
-		}
-	}
-	return nil
-}
 
 // Delete docker registry doesn't support tag deletion and we have to delete by digest
 // e.g.  crane delete --insecure "localhost:5000/caas4/nfsplugin@$(crane digest localhost:5000/caas4/nfsplugin:v4.1.0)"
@@ -84,6 +42,102 @@ func Delete(registry, repository, tag string) error {
 	return crane.Delete(fmt.Sprintf("%s/%s@%s", registry, repository, digest), crane.Insecure)
 }
 
+func DeleteRef(ref, digest string) error {
+	if ref == "" {
+		return fmt.Errorf("delete ref is empty")
+	}
+	if digest != "" {
+		if strings.Contains(ref, "@") {
+			return crane.Delete(ref, crane.Insecure)
+		}
+		deletedFromIndex, err := DeletePackageManifestFromIndex(ref, digest)
+		if err != nil {
+			return err
+		}
+		if deletedFromIndex {
+			return nil
+		}
+		return crane.Delete(fmt.Sprintf("%s@%s", ref, digest), crane.Insecure)
+	}
+	reference, err := name.ParseReference(ref, name.Insecure)
+	if err != nil {
+		return errors.WithMessage(err, "parse ref")
+	}
+	if digestRef, ok := reference.(name.Digest); ok {
+		return crane.Delete(digestRef.Name(), crane.Insecure)
+	}
+	tag, ok := reference.(name.Tag)
+	if !ok {
+		return fmt.Errorf("unsupported ref %q", ref)
+	}
+	resolvedDigest, err := crane.Digest(tag.Name(), crane.Insecure)
+	if err != nil {
+		return errors.WithMessage(err, "get digest")
+	}
+	return crane.Delete(fmt.Sprintf("%s@%s", tag.Repository.Name(), resolvedDigest), crane.Insecure)
+}
+
+func DeletePackageManifestFromIndex(ref, digest string) (bool, error) {
+	opts := crane.GetOptions(crane.Insecure)
+	reference, err := name.ParseReference(ref, opts.Name...)
+	if err != nil {
+		return false, errors.WithMessage(err, "parse ref")
+	}
+	tag, ok := reference.(name.Tag)
+	if !ok {
+		return false, nil
+	}
+	desc, err := crane.Get(ref, crane.Insecure)
+	if err != nil {
+		return false, err
+	}
+	switch desc.MediaType {
+	case types.OCIImageIndex, types.DockerManifestList:
+	default:
+		return false, nil
+	}
+	index, err := desc.ImageIndex()
+	if err != nil {
+		return false, err
+	}
+	updated, removed, remaining, err := RemoveManifestFromIndex(index, digest)
+	if err != nil || !removed {
+		return removed, err
+	}
+	if remaining == 0 {
+		return true, crane.Delete(fmt.Sprintf("%s@%s", tag.Repository.Name(), desc.Digest.String()), crane.Insecure)
+	}
+	return true, remote.WriteIndex(tag, updated, opts.Remote...)
+}
+
+func RemoveManifestFromIndex(index v1.ImageIndex, digest string) (v1.ImageIndex, bool, int, error) {
+	hash, err := v1.NewHash(digest)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return nil, false, 0, err
+	}
+	removed := false
+	for _, descriptor := range manifest.Manifests {
+		if descriptor.Digest == hash {
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		return index, false, len(manifest.Manifests), nil
+	}
+	updated := mutate.RemoveManifests(index, match.Digests(hash))
+	updated = mutate.IndexMediaType(updated, manifest.MediaType)
+	updatedManifest, err := updated.IndexManifest()
+	if err != nil {
+		return nil, false, 0, err
+	}
+	return updated, true, len(updatedManifest.Manifests), nil
+}
+
 // Catalog return repositories in registry.
 func Catalog(registry string) ([]string, error) {
 	return crane.Catalog(registry, crane.Insecure)
@@ -92,10 +146,4 @@ func Catalog(registry string) ([]string, error) {
 // ListTags return repositories in registry.
 func ListTags(registry, repository string) ([]string, error) {
 	return crane.ListTags(fmt.Sprintf("%s/%s", registry, repository), crane.Insecure)
-}
-
-func pathOpener(path string) tarball.Opener {
-	return func() (io.ReadCloser, error) {
-		return os.Open(path)
-	}
 }

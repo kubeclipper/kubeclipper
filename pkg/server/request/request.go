@@ -29,6 +29,8 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 )
 
+const ClusterProxyPrefix = "cluster-proxy"
+
 type Resolver interface {
 	NewRequestInfo(req *http.Request) (*Info, error)
 }
@@ -70,8 +72,8 @@ eg: /api/core.kubeclipper.io/v1/nodes/node1
 
 
 Kubernetes proxy paths
-/cluster/{cluster-name}/{k8s-resource}
-eg: /cluster/test-cluster/api/v1/namespaces
+/cluster-proxy/{cluster-name}/{k8s-resource}
+eg: /cluster-proxy/test-cluster/api/v1/namespaces
 
 NonResource paths
 /healthz
@@ -120,7 +122,7 @@ func (i *InfoFactory) NewRequestInfo(req *http.Request) (*Info, error) {
 		requestInfo.APIVersion = currentParts[2]
 		requestInfo.IsResourceRequest = true
 		currentParts = currentParts[3:]
-	case "cluster":
+	case ClusterProxyPrefix:
 		requestInfo.Name = currentParts[1]
 		requestInfo.APIGroup = "core.kubeclipper.io"
 		requestInfo.IsResourceRequest = true

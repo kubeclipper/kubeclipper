@@ -17923,13 +17923,17 @@ spec:
             periodSeconds: 10`
 
 const calicoV3261 = `installation:
-  registry: {{with .CNI.ImageRegistry}}{{.}}{{end}}
+  registry: {{with .CNI.ImageRegistry}}{{registryHost .}}/{{end}}
+  {{if registryPath .CNI.ImageRegistry}}
+  imagePath: {{registryPath .CNI.ImageRegistry}}
+  imagePrefix: calico-
+  {{end}}
   kubeletVolumePluginPath: {{ if .KubeletDataDir }}{{ .KubeletDataDir }}{{ else }}/var/lib/kubelet{{ end }}
   cni:
     type: Calico
     ipam:
       type: Calico
-  {{if eq .CNI.Calico.Mode "BGP"}}
+  {{if or (eq .CNI.Calico.Mode "BGP") (eq .CNI.Calico.Mode "Overlay-IPIP-All") (eq .CNI.Calico.Mode "Overlay-IPIP-Cross-Subnet")}}
   bgp: Enabled
   {{else}}
   bgp: Disabled
@@ -17990,7 +17994,7 @@ apiServer:
   enabled: true
 
 tigeraOperator:
-  image: tigera/operator
+  image: {{if registryPath .CNI.ImageRegistry}}tigera-operator{{else}}tigera/operator{{end}}
   version: v1.30.4
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
 calicoctl:
@@ -18000,14 +18004,18 @@ calicoctl:
 const calicoV3296 = `installation:
   enabled: true
   kubernetesProvider: ""
-  registry: {{with .CNI.ImageRegistry}}{{.}}{{end}}
+  registry: {{with .CNI.ImageRegistry}}{{registryHost .}}/{{end}}
+  {{if registryPath .CNI.ImageRegistry}}
+  imagePath: {{registryPath .CNI.ImageRegistry}}
+  imagePrefix: calico-
+  {{end}}
   kubeletVolumePluginPath: {{ if .KubeletDataDir }}{{ .KubeletDataDir }}{{ else }}/var/lib/kubelet{{ end }}
   cni:
     type: Calico
     ipam:
       type: Calico
   calicoNetwork:
-    {{if eq .CNI.Calico.Mode "BGP"}}
+    {{if or (eq .CNI.Calico.Mode "BGP") (eq .CNI.Calico.Mode "Overlay-IPIP-All") (eq .CNI.Calico.Mode "Overlay-IPIP-Cross-Subnet")}}
     bgp: Enabled
     {{else}}
     bgp: Disabled
@@ -18102,7 +18110,7 @@ podLabels: {}
 dnsConfig: {}
 
 tigeraOperator:
-  image: tigera/operator
+  image: {{if registryPath .CNI.ImageRegistry}}tigera-operator{{else}}tigera/operator{{end}}
   version: v1.36.14
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
 calicoctl:
@@ -18113,16 +18121,22 @@ calicoctl:
 kubernetesServiceEndpoint:
   host: ""
   port: "6443"`
-
-// Both operator charts use the same Installation and optional feature settings.
-const calicoOperatorValues = `  kubeletVolumePluginPath: "None"
+const calicoOperatorBase = `installation:
+  enabled: true
+  kubernetesProvider: ""
+  registry: {{with .CNI.ImageRegistry}}{{registryHost .}}/{{end}}
+  {{if registryPath .CNI.ImageRegistry}}
+  imagePath: {{registryPath .CNI.ImageRegistry}}
+  imagePrefix: calico-
+  {{end}}
+  kubeletVolumePluginPath: "None"
   imagePullSecrets: []
   cni:
     type: Calico
     ipam:
       type: Calico
   calicoNetwork:
-    {{if eq .CNI.Calico.Mode "BGP"}}
+    {{if or (eq .CNI.Calico.Mode "BGP") (eq .CNI.Calico.Mode "Overlay-IPIP-All") (eq .CNI.Calico.Mode "Overlay-IPIP-Cross-Subnet")}}
     bgp: Enabled
     {{else}}
     bgp: Disabled
@@ -18233,15 +18247,10 @@ podLabels: {}
 # Custom DNS configuration for the tigera/operator pod
 dnsConfig: {}
 
+tigeraOperator:
+  image: {{if registryPath .CNI.ImageRegistry}}tigera-operator{{else}}tigera/operator{{end}}
 `
-
-const calicoV3315 = `installation:
-  enabled: true
-  kubernetesProvider: ""
-  registry: {{with .CNI.ImageRegistry}}{{.}}{{end}}
-` + calicoOperatorValues + `tigeraOperator:
-  image: tigera/operator
-  version: v1.40.8
+const calicoV3315 = calicoOperatorBase + `  version: v1.40.8
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
 calicoctl:
   image: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}/calico/ctl
@@ -18252,17 +18261,8 @@ kubernetesServiceEndpoint:
   host: ""
   port: "6443"`
 
-// Calico 3.33 ships calicoctl in the unified calico image.
-const calicoV3331 = `installation:
-  enabled: true
-  kubernetesProvider: ""
-{{- with .CNI.ImageRegistry}}
-  registry: {{.}}/
-{{- end}}
-` + calicoOperatorValues + `tigeraOperator:
-  image: tigera/operator
-  version: v1.44.1
+const calicoV3331 = calicoOperatorBase + `  version: v1.44.1
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
 calicoctl:
-  image: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}/calico/calico
+  image: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}/{{if registryPath .CNI.ImageRegistry}}calico-calico{{else}}calico/calico{{end}}
   tag: v3.33.1`

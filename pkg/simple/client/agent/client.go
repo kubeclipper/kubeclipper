@@ -27,8 +27,15 @@ import (
 	"time"
 
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 )
+
+type NodePreflightRequest struct {
+	ControlPlane bool                            `json:"controlPlane"`
+	DataPaths    []string                        `json:"dataPaths"`
+	Containerd   *deliveryapis.ResolvedComponent `json:"containerd"`
+}
 
 func NewClient(caFile, certFile, keyFile string, timeout time.Duration) (*http.Client, error) {
 	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)

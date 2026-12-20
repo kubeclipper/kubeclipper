@@ -28,7 +28,7 @@ func TestCreateClusterPreflightCLI(t *testing.T) {
 	}{
 		{"dry run passes", v1.PreflightPassed, true, false, 0, ""},
 		{"dry run reports warning", v1.PreflightWarning, true, false, 0, ""},
-		{"dry run fails", v1.PreflightFailed, true, false, 0, "failed"},
+		{"dry run fails", v1.PreflightFailed, true, false, 0, ""},
 		{"warning requires consent", v1.PreflightWarning, false, false, 0, "--accept-preflight-warnings"},
 		{"accepts warning", v1.PreflightWarning, false, true, http.StatusOK, ""},
 		{"accept does not bypass unverified", v1.PreflightUnverified, false, true, 0, "unverified"},
@@ -45,12 +45,15 @@ func TestCreateClusterPreflightCLI(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if requests.Add(1) == 1 {
-					assert.True(t, strings.HasSuffix(req.URL.Path, "/clusters/preflight"), "first request must be preflight")
+					assert.True(t, strings.HasSuffix(req.URL.Path, "/clusters") && req.URL.Query().Get("dryRun") == "true", "first request must be preflight")
 				}
 				w.Header().Set("Content-Type", "application/json")
 				encoder := json.NewEncoder(w)
-				if strings.HasSuffix(req.URL.Path, "/preflight") {
-					assert.NoError(t, encoder.Encode(report))
+				if req.URL.Query().Get("dryRun") == "true" {
+					confirmation := v1.PreflightConfirmation{
+						SchemaVersion: "v1", PlanDigest: strings.Repeat("a", 64), WarningDigest: strings.Repeat("b", 64),
+					}
+					assert.NoError(t, encoder.Encode(map[string]any{"preflight": report, "confirmation": confirmation}))
 					return
 				}
 				if tc.createStatus == 0 {
@@ -68,15 +71,15 @@ func TestCreateClusterPreflightCLI(t *testing.T) {
 					changed := report
 					changed.Status = v1.PreflightFailed
 					assert.NoError(t, encoder.Encode(map[string]any{
-						"code": tc.createStatus, "preflight": changed,
+						"code": tc.createStatus, "message": "preflight failed", "preflight": changed,
 					}))
 				}
 			}))
 			defer server.Close()
 			client, err := kc.NewClientWithOpts(kc.WithEndpoint(server.URL), kc.WithHTTPClient(server.Client()))
 			require.NoError(t, err)
-			var stdout, stderr bytes.Buffer
-			opts := NewCreateClusterOptions(options.IOStreams{Out: &stdout, ErrOut: &stderr})
+			var stdout bytes.Buffer
+			opts := NewCreateClusterOptions(options.IOStreams{Out: &stdout})
 			opts.Client, opts.DryRun, opts.AcceptPreflightWarnings = client, tc.dryRun, tc.accept
 			opts.Name, opts.Masters = "demo", []string{"node-one"}
 			err = opts.RunCreate()
@@ -90,7 +93,7 @@ func TestCreateClusterPreflightCLI(t *testing.T) {
 			if tc.dryRun {
 				require.Contains(t, stdout.String(), "192.0.2.10")
 			} else if tc.wantError != "" {
-				require.Contains(t, stderr.String(), "GLIBC_2.34")
+				require.Contains(t, stdout.String(), "GLIBC_2.34")
 			}
 		})
 	}

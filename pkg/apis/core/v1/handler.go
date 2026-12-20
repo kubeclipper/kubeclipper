@@ -21,16 +21,20 @@ package v1
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/kubeclipper/kubeclipper/pkg/authorization/authorizer"
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,21 +51,27 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apimachineryErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apimachinery/pkg/runtime"
 	r "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	clusterproxy "github.com/kubeclipper/kubeclipper/pkg/apis/proxy"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/auth"
 	"github.com/kubeclipper/kubeclipper/pkg/client/clientrest"
 	"github.com/kubeclipper/kubeclipper/pkg/clustermanage"
 	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
 	"github.com/kubeclipper/kubeclipper/pkg/component"
+	componentutils "github.com/kubeclipper/kubeclipper/pkg/component/utils"
+	componentvalidation "github.com/kubeclipper/kubeclipper/pkg/component/validation"
 	"github.com/kubeclipper/kubeclipper/pkg/controller"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/client"
 	"github.com/kubeclipper/kubeclipper/pkg/controller/cloudprovidercontroller"
+	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	"github.com/kubeclipper/kubeclipper/pkg/models/core"
@@ -73,7 +83,8 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
-	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/validation"
+	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
+	operationvalidation "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/validation"
 	apirequest "github.com/kubeclipper/kubeclipper/pkg/server/request"
 	"github.com/kubeclipper/kubeclipper/pkg/server/restplus"
 	bs "github.com/kubeclipper/kubeclipper/pkg/simple/backupstore"
@@ -90,6 +101,8 @@ var (
 )
 
 type handler struct {
+	dnsEnabled       bool
+	authz            authorizer.Authorizer
 	genericConfig    *generic.ServerRunOptions
 	preflightClient  *http.Client
 	clusterOperator  cluster.Operator
@@ -97,6 +110,7 @@ type handler struct {
 	operationV2Store operationv2store.Store
 	platformOperator platform.Operator
 	coreOperator     core.Operator
+	deliveryIndexer  RegistryPackageInventoryIndexer
 	tokenOperator    auth.TokenManagementInterface
 }
 
@@ -122,6 +136,7 @@ func newHandler(conf *generic.ServerRunOptions, clusterOperator cluster.Operator
 		platformOperator: platformOperator,
 		leaseOperator:    leaseOperator,
 		coreOperator:     coreOperator,
+		deliveryIndexer:  nil,
 		tokenOperator:    tokenOperator,
 	}
 }
@@ -139,6 +154,48 @@ func (h *handler) createOperationV2(
 	return err
 }
 
+func (h *handler) admitComponentOperation(ctx context.Context, clusterObject *v1.Cluster, plan *v1.Operation) (*v1.Cluster, error) {
+	op, err := operationv2builder.FromCoreOperation(ctx, plan, clusterObject, h.clusterOperator)
+	if err != nil {
+		return nil, err
+	}
+	if attachErr := operationv2builder.AttachComponentPlan(clusterObject, op); attachErr != nil {
+		return nil, attachErr
+	}
+	updated, err := h.clusterOperator.UpdateCluster(ctx, clusterObject)
+	if err == nil {
+		return updated, nil
+	}
+	return h.readComponentAdmission(clusterObject, op, err)
+}
+
+func (h *handler) readComponentAdmission(clusterObject *v1.Cluster, op *operations.Operation, updateErr error) (*v1.Cluster, error) {
+	// The write may have committed even if the request was canceled or its
+	// response was lost. Check the stable reservation using a fresh context.
+	const readbackTimeout = 5 * time.Second
+	readCtx, cancel := context.WithTimeout(context.Background(), readbackTimeout)
+	defer cancel()
+	current, readErr := h.clusterOperator.GetClusterEx(readCtx, clusterObject.Name, "")
+	if readErr == nil && current.UID == clusterObject.UID &&
+		current.Annotations[operationv2builder.ComponentOwnerAnnotation] == op.Name &&
+		current.Annotations[operationv2builder.ComponentPlanAnnotation] == clusterObject.Annotations[operationv2builder.ComponentPlanAnnotation] {
+		return current, nil
+	}
+	if readErr == nil && current.UID == clusterObject.UID {
+		published, opErr := h.operationV2Store.GetOperation(readCtx, op.Name, "")
+		if opErr == nil && operationv2builder.SameComponentPlan(published, op) {
+			return current, nil
+		}
+		if opErr != nil && !apimachineryErrors.IsNotFound(opErr) {
+			return nil, fmt.Errorf("component admission result unknown: update: %w; operation readback: %w", updateErr, opErr)
+		}
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("component admission result unknown: update: %w; readback: %w", updateErr, readErr)
+	}
+	return nil, updateErr
+}
+
 func (h *handler) ListClusters(request *restful.Request, response *restful.Response) {
 	q := query.ParseQueryParameter(request)
 	if q.Watch {
@@ -152,12 +209,20 @@ func (h *handler) ListClusters(request *restful.Request, response *restful.Respo
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
+		if !internalClusterRead(request.Request) {
+			for i := range result.Items {
+				result.Items[i] = *clusterReadResponse(&result.Items[i])
+			}
+		}
 		_ = response.WriteHeaderAndEntity(http.StatusOK, result)
 	} else {
 		result, err := h.clusterOperator.ListClusterEx(request.Request.Context(), q)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
+		}
+		for i, item := range result.Items {
+			result.Items[i] = clusterReadResponse(item.(*v1.Cluster))
 		}
 		_ = response.WriteHeaderAndEntity(http.StatusOK, result)
 	}
@@ -176,6 +241,9 @@ func (h *handler) DescribeCluster(request *restful.Request, response *restful.Re
 		return
 	}
 
+	if !internalClusterRead(request.Request) {
+		c = clusterReadResponse(c)
+	}
 	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
 }
 
@@ -203,6 +271,10 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
+	if c.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", c.Status.Upgrade.OperationName))
+		return
+	}
 	// backing up old masters and workers
 	nodeSet := c.GetAllNodes()
 
@@ -228,7 +300,8 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 	}
 
 	if err = pn.MakeCompare(c); err != nil {
-		if errors.Is(err, clusteroperation.ErrInvalidNodesOperation) || errors.Is(err, clusteroperation.ErrInvalidNodesRole) {
+		if errors.Is(err, clusteroperation.ErrInvalidNodesOperation) || errors.Is(err, clusteroperation.ErrInvalidNodesRole) ||
+			errors.Is(err, clusteroperation.ErrInvalidNodesTopology) {
 			restplus.HandleBadRequest(response, request, err)
 			return
 		}
@@ -261,7 +334,7 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 				restplus.HandleBadRequest(response, request, fmt.Errorf("this node(%s) is disabled", n.IPv4))
 				return
 			}
-			if nodeSet.Has(n.ID) {
+			if n.Role != "" || nodeSet.Has(n.ID) {
 				restplus.HandleBadRequest(response, request, fmt.Errorf("this node(%s) is already in use", n.IPv4))
 				return
 			}
@@ -272,6 +345,45 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 		case clusteroperation.NodesOperationRemove:
 			if !nodeSet.Has(n.ID) {
 				restplus.HandleBadRequest(response, request, fmt.Errorf("the node(%s) is not part of this cluster and cannot be removed", n.IPv4))
+				return
+			}
+		}
+	}
+
+	// Add-node operations are materialized later by the cluster controller. Reuse
+	// the package plan selected when the cluster was created/upgraded; resolving
+	// again here could select a different digest or architecture.
+	if pn.Operation == clusteroperation.NodesOperationAdd {
+		pn.ResolvedArtifactPlan, err = deliveryapis.DecodeResolvedArtifactPlan(c.Status.PackagePlan)
+		if err != nil {
+			restplus.HandleInternalError(response, request, err)
+			return
+		}
+		if pn.ResolvedArtifactPlan == nil {
+			restplus.HandleBadRequest(response, request, fmt.Errorf("cluster package plan is not initialized"))
+			return
+		}
+		if pn.ResolvedArtifactPlan.KubernetesVersion == "" || pn.ResolvedArtifactPlan.KubernetesVersion != c.KubernetesVersion {
+			restplus.HandleBadRequest(response, request, fmt.Errorf(
+				"cluster package plan version %q does not match cluster version %q",
+				pn.ResolvedArtifactPlan.KubernetesVersion, c.KubernetesVersion,
+			))
+			return
+		}
+		if pn.ResolvedArtifactPlan.Arch == "" {
+			restplus.HandleBadRequest(response, request, fmt.Errorf("cluster package plan architecture is not initialized"))
+			return
+		}
+		for _, node := range nodes {
+			if node.Arch == "" {
+				restplus.HandleBadRequest(response, request, fmt.Errorf("node %q architecture is not reported", node.ID))
+				return
+			}
+			if node.Arch != pn.ResolvedArtifactPlan.Arch {
+				restplus.HandleBadRequest(response, request, fmt.Errorf(
+					"node %q architecture %q does not match cluster package plan architecture %q",
+					node.ID, node.Arch, pn.ResolvedArtifactPlan.Arch,
+				))
 				return
 			}
 		}
@@ -302,19 +414,135 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
 }
 
-func (h *handler) watchCluster(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
+// ConvertNodes flips existing cluster nodes between the master and worker
+// roles (2.2-04). The converted nodes stay in the cluster; a promotion joins
+// them into the control plane, a demotion resets and rejoins them as workers.
+func (h *handler) ConvertNodes(request *restful.Request, response *restful.Response) {
+	pcn := &clusteroperation.PatchConvertNodes{}
+	if err := request.ReadEntity(pcn); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
+	if err := pcn.Validate(); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
+	// cluster name in path
+	clu := request.PathParameter("name")
+	timeoutSecs := v1.DefaultOperationTimeoutSecs
+	if v := request.QueryParameter("timeout"); v != "" {
+		timeoutSecs = v
+	}
+
+	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
+	ctx := request.Request.Context()
+	c, err := h.clusterOperator.GetClusterEx(ctx, clu, "0")
+	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+			return
+		}
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+
+	if c.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", c.Status.Upgrade.OperationName))
+		return
+	}
+	// the conversion mutates etcd membership and the apiserver set, so it must
+	// not overlap any in-flight node topology operation (add/remove/convert)
+	operationList, err := h.operationV2Store.ListOperations(ctx, c.UID, "")
+	if err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
+	for i := range operationList.Items {
+		switch operationList.Items[i].Spec.Action {
+		case v1.OperationAddNodes, v1.OperationRemoveNodes, v1.OperationConvertNodes:
+			if !operationList.Items[i].Status.Phase.IsTerminal() {
+				restplus.HandleBadRequest(response, request, fmt.Errorf(
+					"operation %s is still in flight, node role conversion must wait until it settles",
+					operationList.Items[i].Name))
+				return
+			}
+		}
+	}
+
+	if err = pcn.MakeCompare(c); err != nil {
+		if errors.Is(err, clusteroperation.ErrInvalidNodesOperation) || errors.Is(err, clusteroperation.ErrInvalidNodesRole) ||
+			errors.Is(err, clusteroperation.ErrInvalidNodesTopology) || errors.Is(err, clusteroperation.ErrZeroNode) {
+			restplus.HandleBadRequest(response, request, err)
+			return
+		}
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+
+	// validate the resolved node objects: disabled agents cannot execute steps,
+	// and the resolved info rides in ExtraData for the operation builder
+	converted, err := h.getNodeInfo(ctx, pcn.Nodes, false)
+	if err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	for _, n := range converted {
+		if n.Disable {
+			restplus.HandleBadRequest(response, request, fmt.Errorf("this node(%s) is disabled", n.IPv4))
+			return
+		}
+	}
+	pcn.ConvertNodes = converted
+
+	if !dryRun {
+		pendingOperation, err := buildPendingOperation(v1.OperationConvertNodes, buildOperationSponsor(h.genericConfig), timeoutSecs, c.ResourceVersion, pcn)
+		if err != nil {
+			restplus.HandleInternalError(response, request, err)
+			return
+		}
+
+		c.Status.Phase = v1.ClusterUpdating
+		c.PendingOperations = append(c.PendingOperations, pendingOperation)
+		if c, err = h.clusterOperator.UpdateCluster(ctx, c); err != nil {
+			restplus.HandleInternalError(response, request, err)
+			return
+		}
+	}
+
+	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
+}
+
+// defaultWatchTimeout mirrors the apiserver convention of randomizing the
+// watch timeout between MinTimeoutSeconds and 2×MinTimeoutSeconds so that
+// concurrent watchers do not reconnect in lockstep. The float result must be
+// scaled by time.Second: converting the raw seconds float to time.Duration
+// yields a nanosecond-scale timeout that closes the watch stream immediately
+// (the R7 N9 root cause).
+func defaultWatchTimeout(q *query.Query) time.Duration {
 	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
+		return time.Duration(*q.TimeoutSeconds) * time.Second
 	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	return time.Duration(float64(query.MinTimeoutSeconds)*(rand.Float64()+1.0)) * time.Second
+}
+
+func (h *handler) watchCluster(req *restful.Request, resp *restful.Response, q *query.Query) {
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchClusters(req.Request.Context(), q)
 	if err != nil {
 		restplus.HandleInternalError(resp, req, err)
 		return
+	}
+	if !internalClusterRead(req.Request) {
+		watcher = watch.Filter(watcher, func(event watch.Event) (watch.Event, bool) {
+			if cached, ok := event.Object.(runtime.CacheableObject); ok {
+				event.Object = cached.GetObject()
+			}
+			if cluster, ok := event.Object.(*v1.Cluster); ok {
+				event.Object = clusterReadResponse(cluster)
+			}
+			return event, true
+		})
 	}
 	restplus.ServeWatch(watcher, v1.SchemeGroupVersion.WithKind("Cluster"), req, resp, timeout)
 }
@@ -326,6 +554,10 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 		timeoutSecs = v
 	} else {
 		timeoutSecs = v1.DefaultOperationTimeoutSecs
+	}
+	if err := validateOperationTimeout(timeoutSecs); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
 	}
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
 	force := query.GetBoolValueWithDefault(request, query.ParameterForce, false)
@@ -339,11 +571,27 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 		return
 	}
 
+	if c.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", c.Status.Upgrade.OperationName))
+		return
+	}
 	if _, ok := c.Labels[common.LabelClusterProviderName]; ok {
 		restplus.HandleBadRequest(response, request, errors.New("can't delete cluster which belongs to provider"))
 		return
 	}
-	if !allowedDeleteStatus.Has(string(c.Status.Phase)) {
+	var reservedName string
+	if c.Status.Phase == v1.ClusterTerminating {
+		active, reserved, stateErr := h.clusterDeletionState(request.Request.Context(), c)
+		if stateErr != nil {
+			restplus.HandleInternalError(response, request, stateErr)
+			return
+		}
+		if active {
+			response.WriteHeader(http.StatusOK)
+			return
+		}
+		reservedName = reserved
+	} else if !allowedDeleteStatus.Has(string(c.Status.Phase)) {
 		restplus.HandleBadRequest(response, request, fmt.Errorf("can't delete cluster when cluster is %s", c.Status.Phase))
 		return
 	}
@@ -360,7 +608,25 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 		return
 	}
 
-	extraMeta, err := h.getClusterMetadata(request.Request.Context(), c, force)
+	if force {
+		// Force delete releases the cluster from the platform without running
+		// the uninstall operation: the cluster finalizer chain clears node
+		// occupation labels, cron backups and operation history, while
+		// host-side cleanup (kubeadm reset etc.) is left to the operator.
+		// This is the escape hatch for clusters whose uninstall operation
+		// cannot be built or keeps failing.
+		logger.Warn("force delete cluster, skip uninstall operation", zap.String("cluster", name))
+		if !dryRun {
+			if err = h.clusterOperator.DeleteCluster(request.Request.Context(), name, c.UID); err != nil {
+				restplus.HandleInternalError(response, request, err)
+				return
+			}
+		}
+		response.WriteHeader(http.StatusOK)
+		return
+	}
+
+	extraMeta, err := h.getClusterNodeMetadata(request.Request.Context(), c, false)
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) || err == ErrNodesRegionDifferent {
 			restplus.HandleBadRequest(response, request, err)
@@ -370,36 +636,30 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 		return
 	}
 
-	if force && len(extraMeta.Masters) == 0 {
-		logger.Warn("force delete cluster when master node not found, delete cluster directly", zap.String("cluster", name))
-		if !dryRun {
-			err = h.clusterOperator.DeleteCluster(request.Request.Context(), name)
-			if err != nil {
-				restplus.HandleInternalError(response, request, err)
-				return
-			}
-		}
-		response.WriteHeader(http.StatusOK)
-		return
-	}
-
 	extraMeta.OperationType = v1.OperationDeleteCluster
-	op, err := h.parseOperationFromCluster(extraMeta, c, v1.ActionUninstall, h.clusterOperator)
+	op, err := h.parseOperationFromCluster(extraMeta, c, v1.ActionUninstall)
 	if err != nil {
-		restplus.HandleInternalError(response, request, err)
+		// The cluster phase is untouched here, so the request stays retryable.
+		restplus.HandleBadRequest(response, request, fmt.Errorf("build cluster uninstall operation: %w", err))
 		return
 	}
 	op.Labels[common.LabelTimeoutSeconds] = timeoutSecs
 	op.Labels[common.LabelOperationAction] = v1.OperationDeleteCluster
 	op.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
+	if reservedName != "" {
+		op.Name = reservedName
+	}
+	converted, err := operationv2builder.FromCoreOperation(request.Request.Context(), op, c, h.clusterOperator)
+	if err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
+	if errs := operationvalidation.ValidateOperation(converted); len(errs) != 0 {
+		restplus.HandleBadRequest(response, request, errs.ToAggregate())
+		return
+	}
 	if !dryRun {
-		c.Status.Phase = v1.ClusterTerminating
-		_, err = h.clusterOperator.UpdateCluster(request.Request.Context(), c)
-		if err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-		err = h.createOperationV2(request.Request.Context(), c, op)
+		err = h.submitClusterDeletion(request.Request.Context(), c, converted)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
@@ -409,15 +669,18 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 }
 
 func (h *handler) CreateClusters(request *restful.Request, response *restful.Response) {
-	h.createClusters(request, response, false)
-}
-
-func (h *handler) createClusters(request *restful.Request, response *restful.Response, preflightOnly bool) {
+	headers := request.Request.Header.Values(v1.PreflightConfirmationHeader)
+	if len(headers) > 1 || (len(headers) == 1 && !v1.ValidPreflightConfirmation(headers[0])) {
+		restplus.HandleBadRequest(response, request, fmt.Errorf("invalid %s", v1.PreflightConfirmationHeader))
+		return
+	}
 	c := v1.Cluster{}
 	if err := request.ReadEntity(&c); err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
+	c.Status.Upgrade = nil
+	c.Annotations = componentReservedAnnotations(nil, c.Annotations)
 
 	if c.Labels[common.LabelBackupPoint] != "" {
 		_, err := h.clusterOperator.GetBackupPointEx(request.Request.Context(), c.Labels[common.LabelBackupPoint], "0")
@@ -436,9 +699,13 @@ func (h *handler) createClusters(request *restful.Request, response *restful.Res
 	if v := request.QueryParameter("timeout"); v != "" {
 		timeoutSecs = v
 	}
-	c.Complete()
+	c.Status = v1.ClusterStatus{}
+	if err := utils.CompleteClusterImageRegistry(request.Request.Context(), &c, h.coreOperator, h.clusterOperator); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
 	// validate node exist
-	extraMeta, err := h.getClusterMetadata(request.Request.Context(), &c, false)
+	extraMeta, err := h.getClusterNodeMetadata(request.Request.Context(), &c, false)
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) || err == ErrNodesRegionDifferent {
 			restplus.HandleBadRequest(response, request, err)
@@ -452,54 +719,111 @@ func (h *handler) createClusters(request *restful.Request, response *restful.Res
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
-	if !h.clusterPreflightAllowsCreate(request, response, &c, extraMeta, preflightOnly, dryRun) {
-		return
-	}
-	h.createClusterWithOperation(request, response, &c, extraMeta, timeoutSecs, dryRun)
-}
-
-func (h *handler) createClusterWithOperation(
-	request *restful.Request, response *restful.Response, c *v1.Cluster, extraMeta *component.ExtraMetadata, timeoutSecs string, dryRun bool,
-) {
-	var err error
 	// TODO: This logic has been implemented in the clusterController
-	c.Status.Registries, err = h.getClusterCRIRegistries(request.Request.Context(), c)
+	extraMeta.OperationType = v1.OperationCreateCluster
+	op, err := h.parseOperationFromCluster(extraMeta, &c, v1.ActionInstall)
 	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
+		var resolverErr *deliveryapis.ResolverError
+		if errors.As(err, &resolverErr) {
+			// Delivery policy rejections (unsupported Kubernetes version,
+			// component choice or constraint violation) are client mistakes:
+			// answer with a readable 400 instead of a 500.
+			restplus.HandleBadRequest(response, request, err)
+			return
+		}
+		restplus.HandleInternalError(response, request, err)
 		return
 	}
 
-	extraMeta.OperationType = v1.OperationCreateCluster
-	op, err := h.parseOperationFromCluster(extraMeta, c, v1.ActionInstall, h.clusterOperator)
+	report, err := h.runClusterPreflight(request.Request.Context(), &c, extraMeta)
+	if err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	visible, err := previewCluster(&c)
+	if err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	confirmation, err := createConfirmation(visible, extraMeta, report, timeoutSecs)
+	if err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	preview := v1.ClusterCreatePreview{Cluster: *visible, Preflight: &report, Confirmation: confirmation}
+	if dryRun {
+		if writeErr := response.WriteHeaderAndEntity(http.StatusOK, preview); writeErr != nil {
+			logger.Errorf("write cluster preflight preview: %v", writeErr)
+		}
+		return
+	}
+	acceptWarnings := query.GetBoolValueWithDefault(request, v1.AcceptPreflightWarningsParam, false)
+	if !report.AllowsCreate(true) || (acceptWarnings && len(headers) == 0) {
+		rejectClusterPreflight(response, preview, http.StatusUnprocessableEntity)
+		return
+	}
+	if len(headers) == 1 && headers[0] != confirmation.HeaderValue() {
+		rejectClusterPreflight(response, preview, http.StatusConflict)
+		return
+	}
+	if !report.AllowsCreate(acceptWarnings) {
+		rejectClusterPreflight(response, preview, http.StatusUnprocessableEntity)
+		return
+	}
+
+	c.Status.Phase = v1.ClusterInstalling
+	_, err = h.clusterOperator.CreateCluster(context.TODO(), &c)
 	if err != nil {
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
 
-	// TODO: make dry run path to etcd
-	if !dryRun {
-		c.Status.Phase = v1.ClusterInstalling
-		_, err = h.clusterOperator.CreateCluster(context.TODO(), c)
-		if err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-	}
-
 	op.Labels[common.LabelTimeoutSeconds] = timeoutSecs
 	op.Labels[common.LabelOperationAction] = v1.OperationCreateCluster
 	op.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
-	if !dryRun {
-		err = h.createOperationV2(context.TODO(), c, op)
-		if err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
+	err = h.createOperationV2(context.TODO(), &c, op)
+	if err != nil {
+		// The cluster object is already persisted. Leaving it Installing
+		// would make it undeletable (Installing is not an allowed delete
+		// status); mark it failed so the user can delete the leftovers.
+		// Re-read on each attempt: the cluster controller may have updated
+		// the object (e.g. adding the finalizer) in between.
+		if updErr := h.markClusterInstallFailed(context.TODO(), c.Name); updErr != nil {
+			logger.Error("compensate cluster phase to InstallFailed failed",
+				zap.String("cluster", c.Name), zap.Error(updErr))
 		}
+		restplus.HandleInternalError(response, request, err)
+		return
 	}
 
-	if err = response.WriteHeaderAndEntity(http.StatusOK, c); err != nil {
-		logger.Errorf("write created cluster: %v", err)
-	}
+	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
+}
+
+// setClusterPhase re-reads the cluster and moves it to the given phase,
+// retrying on conflict. A whole-object replace of a stale snapshot would
+// otherwise clobber concurrent controller updates, notably the cluster
+// finalizer, and turn the deferred delete below into an unclean hard delete.
+func (h *handler) setClusterPhase(ctx context.Context, name string, phase v1.ClusterPhase) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		fresh, getErr := h.clusterOperator.GetClusterEx(ctx, name, "0")
+		if getErr != nil {
+			return getErr
+		}
+		if fresh.Status.Phase == phase || !fresh.ObjectMeta.DeletionTimestamp.IsZero() {
+			return nil
+		}
+		fresh = fresh.DeepCopy()
+		fresh.Status.Phase = phase
+		_, updErr := h.clusterOperator.UpdateCluster(ctx, fresh)
+		return updErr
+	})
+}
+
+// markClusterInstallFailed best-effort moves a freshly created cluster out of
+// Installing when its install operation could not be created, so the cluster
+// is deletable instead of stuck as an undeletable zombie.
+func (h *handler) markClusterInstallFailed(ctx context.Context, name string) error {
+	return h.setClusterPhase(ctx, name, v1.ClusterInstallFailed)
 }
 
 func (h *handler) UpdateClusters(request *restful.Request, response *restful.Response) {
@@ -536,22 +860,28 @@ func (h *handler) UpdateClusters(request *restful.Request, response *restful.Res
 		}
 	}
 
-	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
-	if !dryRun {
-		clu, err := h.clusterOperator.GetCluster(context.TODO(), name)
-		if err != nil {
-			if apimachineryErrors.IsNotFound(err) {
-				restplus.HandleNotFound(response, request, err)
-				return
-			}
-			restplus.HandleInternalError(response, request, err)
+	clu, err := h.clusterOperator.GetCluster(request.Request.Context(), name)
+	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
 			return
 		}
-
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	if clu.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", clu.Status.Upgrade.OperationName))
+		return
+	}
+	if c.ImageRegistry != clu.ImageRegistry {
+		restplus.HandleBadRequest(response, request, fmt.Errorf("cluster imageRegistry cannot be changed"))
+		return
+	}
+	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
+	if !dryRun {
 		// update fields
 		clu.Labels = c.Labels
-		clu.Annotations = c.Annotations
-		clu.ImageRegistry = c.ImageRegistry
+		clu.Annotations = componentReservedAnnotations(clu.Annotations, c.Annotations)
 		clu.ContainerRuntime.Registries = c.ContainerRuntime.Registries
 		if _, err = utils.GetClusterCRIRegistriesWithContext(request.Request.Context(), clu, h.clusterOperator); err != nil {
 			restplus.HandleBadRequest(response, request, err)
@@ -567,17 +897,38 @@ func (h *handler) UpdateClusters(request *restful.Request, response *restful.Res
 	response.WriteHeader(http.StatusOK)
 }
 
+func componentReservedAnnotations(existing, requested map[string]string) map[string]string {
+	result := make(map[string]string, len(requested)+2)
+	maps.Copy(result, requested)
+	for _, key := range []string{operationv2builder.ComponentOwnerAnnotation, operationv2builder.ComponentPlanAnnotation,
+		operationv2builder.ComponentErrorAnnotation} {
+		delete(result, key)
+		if value, ok := existing[key]; ok {
+			result[key] = value
+		}
+	}
+	return result
+}
+
 func (h *handler) UpdateClusterCertification(request *restful.Request, response *restful.Response) {
 	cluName := request.PathParameter(query.ParameterName)
 	ctx := request.Request.Context()
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
+	timeoutSecs := v1.DefaultOperationTimeoutSecs
+	if v := request.QueryParameter("timeout"); v != "" {
+		timeoutSecs = v
+	}
 	c, err := h.clusterOperator.GetCluster(ctx, cluName)
 	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
 
-	extraMeta, err := h.getClusterMetadata(ctx, c, false)
+	if c.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("recover cluster upgrade %s first", c.Status.Upgrade.OperationName))
+		return
+	}
+	extraMeta, err := h.getClusterNodeMetadata(ctx, c, false)
 	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
@@ -591,7 +942,7 @@ func (h *handler) UpdateClusterCertification(request *restful.Request, response 
 	op.Name = uuid.New().String()
 	op.Labels = map[string]string{
 		common.LabelClusterName:      c.Name,
-		common.LabelTimeoutSeconds:   v1.DefaultOperationTimeoutSecs,
+		common.LabelTimeoutSeconds:   timeoutSecs,
 		common.LabelOperationAction:  v1.OperationUpdateCertification,
 		common.LabelOperationSponsor: buildOperationSponsor(h.genericConfig),
 	}
@@ -612,6 +963,78 @@ func (h *handler) UpdateClusterCertification(request *restful.Request, response 
 	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
 }
 
+// UpgradeClusterExtension re-installs the k8s-extension package on a running
+// cluster without a full node operation: the standalone entry for 2.6-11. The
+// steps are built from the cluster's own packagePlan snapshot, so the
+// operation cannot drift to a different artifact than the cluster was created
+// with, and other clusters' plans are untouched (R29).
+func (h *handler) UpgradeClusterExtension(request *restful.Request, response *restful.Response) {
+	name := request.PathParameter(query.ParameterName)
+	ctx := request.Request.Context()
+	clu, err := h.clusterOperator.GetClusterEx(ctx, name, "")
+	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+			return
+		}
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	if clu.Status.Phase != v1.ClusterRunning {
+		restplus.HandleBadRequest(response, request, fmt.Errorf(
+			"cluster %q is %s; the extension can only be upgraded on a running cluster", name, clu.Status.Phase))
+		return
+	}
+
+	extraMeta, err := h.getClusterMetadata(ctx, clu, false)
+	if err != nil {
+		if apimachineryErrors.IsNotFound(err) || errors.Is(err, ErrNodesRegionDifferent) {
+			restplus.HandleBadRequest(response, request, err)
+			return
+		}
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	plan, err := deliveryapis.DecodeResolvedArtifactPlan(clu.Status.PackagePlan)
+	if err != nil {
+		restplus.HandleBadRequest(response, request, fmt.Errorf("cluster package plan is not initialized: %v", err))
+		return
+	}
+
+	ctx = component.WithExtraMetadata(ctx, *extraMeta)
+	ctx = component.WithResolvedArtifactPlan(ctx, plan)
+	ext := k8s.Extension{}
+	steps, err := ext.InitStepper(clu).InstallStepsWithContext(ctx, componentutils.UnwrapNodeList(extraMeta.GetAllNodes()))
+	if err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	if len(steps) == 0 {
+		restplus.HandleBadRequest(response, request, errors.New("the current operation steps is empty and cannot be performed"))
+		return
+	}
+
+	op := &v1.Operation{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: uuid.New().String(),
+			Labels: map[string]string{
+				common.LabelClusterName:      name,
+				common.LabelTopologyRegion:   extraMeta.Masters[0].Region,
+				common.LabelTimeoutSeconds:   v1.DefaultOperationTimeoutSecs,
+				common.LabelOperationAction:  v1.OperationUpgradeExtension,
+				common.LabelOperationSponsor: buildOperationSponsor(h.genericConfig),
+			},
+		},
+		Steps: steps,
+	}
+
+	if _, err := h.admitComponentOperation(ctx, clu.DeepCopy(), op); err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	_ = response.WriteHeaderAndEntity(http.StatusOK, op)
+}
+
 func (h *handler) GetKubeConfig(request *restful.Request, response *restful.Response) {
 	name := request.PathParameter(query.ParameterName)
 	proxyMode := strings.ToLower(request.QueryParameter("proxy")) == "true"
@@ -619,6 +1042,10 @@ func (h *handler) GetKubeConfig(request *restful.Request, response *restful.Resp
 	ctx := request.Request.Context()
 	clu, err := h.clusterOperator.GetCluster(ctx, name)
 	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+			return
+		}
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
@@ -652,6 +1079,13 @@ func (h *handler) GetKubeConfig(request *restful.Request, response *restful.Resp
 
 		masters, err := extraMeta.Masters.AvailableKubeMasters()
 		if err != nil {
+			// The control plane is not answering yet (still installing) or
+			// currently down: a transient state, not an internal failure (R26).
+			if errors.Is(err, component.ErrNoReachableMaster) {
+				restplus.HandlerErrorWithCustomCode(response, request, http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+					http.StatusText(http.StatusServiceUnavailable), err)
+				return
+			}
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
@@ -662,7 +1096,11 @@ func (h *handler) GetKubeConfig(request *restful.Request, response *restful.Resp
 
 		_ = masters
 		_ = externalAddress
-		restplus.HandleInternalError(response, request, fmt.Errorf("cluster kubeconfig is not ready"))
+		// The cluster exists but its kubeconfig is not available yet (still
+		// installing, or the control plane is unreachable): that is a
+		// transient state, not an internal failure (R25).
+		restplus.HandlerErrorWithCustomCode(response, request, http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			http.StatusText(http.StatusServiceUnavailable), fmt.Errorf("cluster kubeconfig is not ready"))
 		return
 	}
 
@@ -684,7 +1122,7 @@ func (h *handler) getProxyKubeConfig(ctx context.Context, clusterName string) ([
 	// FIXME floatIP or domain?
 	host := fmt.Sprintf("%s:%d", h.genericConfig.BindAddress, port)
 
-	serverURL := fmt.Sprintf("%s://%s/cluster/%s", scheme, host, clusterName)
+	serverURL := fmt.Sprintf("%s://%s%s%s", scheme, host, clusterproxy.ProxyHandlerPrefix, clusterName)
 	user, ok := apirequest.UserFrom(ctx)
 	if !ok {
 		return nil, fmt.Errorf("not get user info")
@@ -803,6 +1241,18 @@ func (h *handler) UpdateNodeStatus(request *restful.Request, response *restful.R
 
 func (h *handler) DescribeNode(request *restful.Request, response *restful.Response) {
 	name := request.PathParameter(query.ParameterName)
+	// Same identity boundary as register/status-update: an agent may only
+	// read its own Node. The shared agent ClusterRole grants cluster-wide
+	// "get" on nodes (a ClusterRole cannot be name-scoped per agent), so the
+	// handler enforces the boundary; without it any agent could read every
+	// other node's full data (R21).
+	if requestUser, ok := apirequest.UserFrom(request.Request.Context()); ok && strings.HasPrefix(requestUser.GetName(), "system:kc-agent:") {
+		agentID := strings.TrimPrefix(requestUser.GetName(), "system:kc-agent:")
+		if name != agentID {
+			restplus.HandleForbidden(response, request, fmt.Errorf("agent %q cannot access Node %q", agentID, name))
+			return
+		}
+	}
 	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
 	c, err := h.clusterOperator.GetNodeEx(request.Request.Context(), name, resourceVersion)
 	if err != nil {
@@ -818,67 +1268,53 @@ func (h *handler) DescribeNode(request *restful.Request, response *restful.Respo
 }
 
 func (h *handler) DisableNode(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	ctx := request.Request.Context()
-
-	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
-	node, err := h.clusterOperator.GetNodeEx(ctx, name, resourceVersion)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			restplus.HandleNotFound(response, request, err)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-
-	err = h.syncNodeDisable(node, true)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-
-	updateNode, err := h.clusterOperator.UpdateNode(ctx, node)
-	if err != nil {
-		if apimachineryErrors.IsConflict(err) {
-			restplus.HandleBadRequest(response, request, fmt.Errorf("the node %s has been modified; please apply "+
-				"your changes to the latest version and try again", node.Name))
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, updateNode)
+	h.setNodeDisabled(request, response, true)
 }
 
 func (h *handler) EnableNode(request *restful.Request, response *restful.Response) {
+	h.setNodeDisabled(request, response, false)
+}
+
+func (h *handler) setNodeDisabled(request *restful.Request, response *restful.Response, disabled bool) {
 	name := request.PathParameter(query.ParameterName)
 	ctx := request.Request.Context()
-	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
-	node, err := h.clusterOperator.GetNodeEx(ctx, name, resourceVersion)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			restplus.HandleNotFound(response, request, err)
-			return
+	resourceVersion := request.QueryParameter(query.ParameterResourceVersion)
+	var updated *v1.Node
+	var rejected bool
+	update := func() error {
+		node, err := h.clusterOperator.GetNodeEx(ctx, name, resourceVersion)
+		if err != nil {
+			return err
 		}
-		restplus.HandleInternalError(response, request, err)
-		return
+		if err := h.syncNodeDisable(node, disabled); err != nil {
+			rejected = true
+			return err
+		}
+		updated, err = h.clusterOperator.UpdateNode(ctx, node)
+		return err
 	}
 
-	err = h.syncNodeDisable(node, false)
-	if err != nil {
+	var err error
+	if resourceVersion == "" {
+		// Agent status updates can race with the label change. Read the latest
+		// Node and recheck availability on every attempt.
+		err = retry.RetryOnConflict(retry.DefaultBackoff, update)
+	} else {
+		err = update()
+	}
+	switch {
+	case err == nil:
+		_ = response.WriteHeaderAndEntity(http.StatusOK, updated)
+	case rejected:
 		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	updateNode, err := h.clusterOperator.UpdateNode(ctx, node)
-	if err != nil {
-		if apimachineryErrors.IsConflict(err) {
-			restplus.HandleBadRequest(response, request, fmt.Errorf("the node %s has been modified; please apply "+
-				"your changes to the latest version and try again", node.Name))
-		}
+	case apimachineryErrors.IsNotFound(err):
+		restplus.HandleNotFound(response, request, err)
+	case apimachineryErrors.IsConflict(err):
+		restplus.HandleBadRequest(response, request, fmt.Errorf("the node %s has been modified; please apply "+
+			"your changes to the latest version and try again", name))
+	default:
 		restplus.HandleInternalError(response, request, err)
-		return
 	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, updateNode)
 }
 
 func (h *handler) syncNodeDisable(node *v1.Node, reqDisable bool) error {
@@ -900,6 +1336,9 @@ func (h *handler) syncNodeDisable(node *v1.Node, reqDisable bool) error {
 	}
 	// 3.update node label
 	if reqDisable {
+		if node.Labels == nil {
+			node.Labels = map[string]string{}
+		}
 		node.Labels[common.LabelNodeDisable] = "true"
 	} else {
 		delete(node.Labels, common.LabelNodeDisable)
@@ -936,13 +1375,7 @@ func (h *handler) DeleteNode(request *restful.Request, response *restful.Respons
 }
 
 func (h *handler) watchNodes(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchNodes(req.Request.Context(), q)
 	if err != nil {
@@ -958,7 +1391,12 @@ func (h *handler) getClusterMetadata(ctx context.Context, c *v1.Cluster, skipNod
 	if err != nil {
 		return nil, err
 	}
-	c.ResolvedImageRegistry = registry.Host
+	c.ResolvedImageRegistry = registry.ImageRepository()
+	return h.getClusterNodeMetadata(ctx, c, skipNodeNotFound)
+}
+
+// Operations such as deletion and certificate renewal only need node metadata.
+func (h *handler) getClusterNodeMetadata(ctx context.Context, c *v1.Cluster, skipNodeNotFound bool) (*component.ExtraMetadata, error) {
 	c.Complete()
 	meta := utils.NewMetadata(c)
 
@@ -1013,9 +1451,11 @@ func (h *handler) getNodeInfo(ctx context.Context, nodes v1.WorkerNodeList, skip
 			return nil, err
 		}
 		item := component.Node{
+			UID:      string(n.UID),
 			ID:       n.Name,
 			IPv4:     n.Status.Ipv4DefaultIP,
 			NodeIPv4: n.Status.NodeIpv4DefaultIP,
+			Arch:     n.Status.NodeInfo.Arch,
 			Region:   n.Labels[common.LabelTopologyRegion],
 			Hostname: n.Status.NodeInfo.Hostname,
 			Role:     n.Labels[common.LabelNodeRole],
@@ -1051,13 +1491,7 @@ func (h *handler) ListRegions(request *restful.Request, response *restful.Respon
 }
 
 func (h *handler) watchRegions(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchRegions(req.Request.Context(), q)
 	if err != nil {
@@ -1083,13 +1517,55 @@ func (h *handler) DescribeRegion(request *restful.Request, response *restful.Res
 }
 
 func (h *handler) createClusterCheck(ctx context.Context, c *v1.Cluster) error {
+	// A cluster created from a template records the source in
+	// kubeclipper.io/templateRef; the template must exist at create time so
+	// the reference is meaningful for template deletion protection (R29).
+	// Checked first: it validates the request's own reference, independent of
+	// the payload body the later checks look at.
+	if ref := c.Annotations[common.AnnotationTemplateRef]; ref != "" {
+		if _, err := h.clusterOperator.GetTemplate(ctx, ref); err != nil {
+			if apimachineryErrors.IsNotFound(err) {
+				return fmt.Errorf("cluster template %q not found", ref)
+			}
+			return err
+		}
+	}
 	if c.Networking.IPFamily == v1.IPFamilyDualStack {
 		if len(c.Networking.Pods.CIDRBlocks) < 2 {
 			return fmt.Errorf("the cluster is enabled in dual-stack mode, requiring both ipv4 and ipv6")
 		}
 	}
+	// Reject malformed or overlapping pod/service subnets before any object
+	// is created; R6/R7 showed they used to slip through and leave the
+	// cluster stuck in Installing.
+	if err := netutil.ValidateSubnetOverlap(c.Networking.Pods.CIDRBlocks, c.Networking.Services.CIDRBlocks); err != nil {
+		return fmt.Errorf("invalid cluster networking: %v", err)
+	}
 	if len(c.Masters) == 0 {
 		return fmt.Errorf("cluster must have one master node")
+	}
+	requestedNodes := sets.NewString()
+	for _, nodes := range []v1.WorkerNodeList{c.Masters, c.Workers} {
+		for _, node := range nodes {
+			if requestedNodes.Has(node.ID) {
+				return fmt.Errorf("duplicate node %q in master/worker lists", node.ID)
+			}
+			requestedNodes.Insert(node.ID)
+		}
+	}
+
+	// The Docker CRI entry was removed (dockershim has no supported Kubernetes
+	// release and the OCI delivery matrix only ships containerd); reject it here
+	// with a readable 400 instead of failing later at operation build.
+	if !v1.AllowedCRIType.Has(c.ContainerRuntime.Type) {
+		if c.ContainerRuntime.Type == "docker" {
+			return fmt.Errorf("Docker CRI is not supported, use containerd")
+		}
+		return fmt.Errorf("unsupported cri type %q, support %v now", c.ContainerRuntime.Type, v1.AllowedCRIType.List())
+	}
+
+	if c.ImageRegistry == "" {
+		return fmt.Errorf("imageRegistry must reference a Registry object")
 	}
 
 	cluInfo, err := h.clusterOperator.GetClusterEx(ctx, c.Name, "0")
@@ -1121,11 +1597,40 @@ func (h *handler) createClusterCheck(ctx context.Context, c *v1.Cluster) error {
 		cluNodes.Insert(node.ID)
 	}
 
-	if freeNodes.HasAll(cluNodes.List()...) {
-		return nil
+	if !freeNodes.HasAll(cluNodes.List()...) {
+		return fmt.Errorf("some nodes in used or disabled")
 	}
 
-	return fmt.Errorf("some nodes in used or disabled")
+	// A pod or service range covering the node network breaks routing once
+	// the CNI applies (R9 probe: pods=172.16.131.0/24 covering the node LAN
+	// was accepted). Compare against the requesting nodes' addresses.
+	requested := sets.NewString()
+	for _, node := range append(c.Masters, c.Workers...) {
+		requested.Insert(node.ID)
+	}
+	hosts := make([]netutil.HostAddress, 0, len(nodeList.Items))
+	seenIPs := sets.NewString()
+	for _, node := range nodeList.Items {
+		if !requested.Has(node.Name) {
+			continue
+		}
+		ip := node.Status.NodeIpv4DefaultIP
+		if ip == "" {
+			ip = node.Status.Ipv4DefaultIP
+		}
+		if ip == "" || seenIPs.Has(ip) {
+			continue
+		}
+		seenIPs.Insert(ip)
+		hosts = append(hosts, netutil.HostAddress{Name: node.Name, IP: ip})
+	}
+	if err := netutil.ValidateCIDRHostConflict("pod", c.Networking.Pods.CIDRBlocks, hosts); err != nil {
+		return fmt.Errorf("invalid cluster networking: %v", err)
+	}
+	if err := netutil.ValidateCIDRHostConflict("service", c.Networking.Services.CIDRBlocks, hosts); err != nil {
+		return fmt.Errorf("invalid cluster networking: %v", err)
+	}
+	return nil
 }
 
 func (h *handler) ListBackupsWithCluster(request *restful.Request, response *restful.Response) {
@@ -1179,8 +1684,7 @@ func (h *handler) ListBackups(request *restful.Request, response *restful.Respon
 
 func (h *handler) DescribeBackup(request *restful.Request, response *restful.Response) {
 	name := request.PathParameter(query.ParameterName)
-	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
-	c, err := h.clusterOperator.GetBackupEx(request.Request.Context(), name, resourceVersion)
+	backup, err := h.findBackup(request.Request.Context(), name)
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			restplus.HandleNotFound(response, request, err)
@@ -1189,17 +1693,29 @@ func (h *handler) DescribeBackup(request *restful.Request, response *restful.Res
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, c)
+	_ = response.WriteHeaderAndEntity(http.StatusOK, backup)
+}
+
+// findBackup looks up a backup by its globally unique name. Unlike the
+// cluster-scoped endpoints that query by (cluster, name), the describe route
+// carries the full backup name only; the previous implementation passed the
+// resourceVersion into GetBackupEx as the name, so every existing backup was
+// reported as NotFound.
+func (h *handler) findBackup(ctx context.Context, name string) (*v1.Backup, error) {
+	backups, err := h.clusterOperator.ListBackups(ctx, query.New())
+	if err != nil {
+		return nil, err
+	}
+	for i := range backups.Items {
+		if backups.Items[i].Name == name {
+			return &backups.Items[i], nil
+		}
+	}
+	return nil, apimachineryErrors.NewNotFound(v1.Resource("backup"), name)
 }
 
 func (h *handler) watchBackups(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchBackups(req.Request.Context(), q)
 	if err != nil {
@@ -1220,7 +1736,7 @@ func (h *handler) CreateBackup(request *restful.Request, response *restful.Respo
 	// cluster name in path
 	clusterName := request.PathParameter("name")
 	ctx := request.Request.Context()
-	c, err := h.clusterOperator.GetClusterEx(ctx, clusterName, "0")
+	c, err := h.clusterOperator.GetClusterEx(ctx, clusterName, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			restplus.HandleNotFound(response, request, err)
@@ -1230,19 +1746,29 @@ func (h *handler) CreateBackup(request *restful.Request, response *restful.Respo
 		return
 	}
 
-	if c.Status.Phase != v1.ClusterRunning {
-		restplus.HandleInternalError(response, request, fmt.Errorf("cluster %s current is %s, can't back up",
-			c.Name, c.Status.Phase))
+	stableName, digest, err := backupRequestIdentity(c.UID, request.Request.Header.Get(backupIdempotencyHeader), backup)
+	if err != nil {
+		restplus.HandleBadRequest(response, request, err)
 		return
+	}
+	if stableName != "" && !dryRun {
+		existing, replayErr := h.replayBackup(ctx, clusterName, stableName, digest, c.UID)
+		if replayErr != nil {
+			restplus.HandleError(response, request, replayErr)
+			return
+		}
+		if existing != nil {
+			response.Header().Set("X-Operation-Name", existing.Labels[common.LabelOperationName])
+			if err = response.WriteHeaderAndEntity(http.StatusOK, existing); err != nil {
+				logger.Errorf("write backup replay response: %v", err)
+			}
+			return
+		}
 	}
 
-	b, err := h.clusterOperator.GetBackup(ctx, clusterName, fmt.Sprintf("%s-%s", backup.Name, clusterName))
-	if err != nil && !apimachineryErrors.IsNotFound(err) {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	if b != nil {
-		restplus.HandleInternalError(response, request, fmt.Errorf("backup %s already exists", backup.Name))
+	if c.Status.Phase != v1.ClusterRunning {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster %s current is %s, can't back up",
+			c.Name, c.Status.Phase))
 		return
 	}
 
@@ -1252,7 +1778,7 @@ func (h *handler) CreateBackup(request *restful.Request, response *restful.Respo
 		return
 	}
 
-	_, err = h.clusterOperator.GetBackupPoint(ctx, c.Labels[common.LabelBackupPoint], "0")
+	point, err := h.clusterOperator.GetBackupPoint(ctx, c.Labels[common.LabelBackupPoint], "0")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			restplus.HandleBadRequest(response, request, fmt.Errorf("backup point not found"))
@@ -1262,14 +1788,29 @@ func (h *handler) CreateBackup(request *restful.Request, response *restful.Respo
 		return
 	}
 
+	if err = validateBackupPoint(point); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
+
 	randNum := r.String(6)
 	backup.Name = fmt.Sprintf("%s-%s-%s", c.Name, backup.Name, randNum)
-	backup.Status.KubernetesVersion = c.KubernetesVersion
-	backup.Status.FileName = backup.Name
+	if stableName != "" {
+		backup.Name = stableName
+	}
+	backup.Status = v1.BackupStatus{KubernetesVersion: c.KubernetesVersion, FileName: backup.Name}
 	backup.BackupPointName = c.Labels[common.LabelBackupPoint]
-	_, ok := backup.Annotations[common.AnnotationDescription]
-	if !ok {
+	backup.Annotations = map[string]string{
+		common.AnnotationDescription:               backup.Annotations[common.AnnotationDescription],
+		operationv2builder.BackupRequestAnnotation: digest,
+	}
+	if _, ok := backup.Annotations[common.AnnotationDescription]; !ok {
 		backup.Annotations[common.AnnotationDescription] = ""
+	}
+
+	if len(c.Masters) == 0 {
+		restplus.HandleBadRequest(response, request, fmt.Errorf("cluster has no master nodes"))
+		return
 	}
 
 	// check preferred node in cluster
@@ -1301,6 +1842,9 @@ func (h *handler) CreateBackup(request *restful.Request, response *restful.Respo
 	// create operation
 	op := &v1.Operation{}
 	op.Name = uuid.New().String()
+	if stableName != "" {
+		op.Name = stableName
+	}
 	op.Labels = make(map[string]string)
 	op.Labels[common.LabelOperationAction] = v1.OperationBackupCluster
 	op.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
@@ -1318,28 +1862,32 @@ func (h *handler) CreateBackup(request *restful.Request, response *restful.Respo
 		backup.ClusterNodes[node.Status.Ipv4DefaultIP] = node.Status.NodeInfo.Hostname
 	}
 
+	op.Steps, err = h.parseActBackupSteps(c, backup, v1.ActionInstall)
+	if err != nil {
+		if errors.Is(err, component.ErrNoReachableMaster) {
+			restplus.HandleError(response, request, apimachineryErrors.NewServiceUnavailable(err.Error()))
+		} else {
+			restplus.HandleInternalError(response, request, err)
+		}
+		return
+	}
+	converted, err := operationv2builder.FromCoreOperation(ctx, op, c, h.clusterOperator)
+	if err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	if err = operationv2builder.AttachBackupPlan(backup, converted); err != nil {
+		restplus.HandleInternalError(response, request, err)
+		return
+	}
 	if !dryRun {
-		op.Steps, err = h.parseActBackupSteps(c, backup, v1.ActionInstall)
+		backup, err = h.persistBackupAdmission(ctx, backup)
 		if err != nil {
-			logger.Errorf("parse create backup step failed: %s", err.Error())
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-		if err = h.createOperationV2(context.TODO(), c, op); err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-		if backup, err = h.clusterOperator.CreateBackup(context.TODO(), backup); err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-		// update cluster status to backing_up
-		c.Status.Phase = v1.ClusterBackingUp
-		if _, err = h.clusterOperator.UpdateCluster(context.TODO(), c); err != nil {
-			restplus.HandleInternalError(response, request, err)
+			restplus.HandleError(response, request, err)
 			return
 		}
 	}
+	response.Header().Set("X-Operation-Name", op.Name)
 	_ = response.WriteHeaderAndEntity(http.StatusOK, backup)
 }
 
@@ -1394,6 +1942,14 @@ func (h *handler) DeleteBackup(request *restful.Request, response *restful.Respo
 	}
 
 	if !dryRun {
+		// A committed deletion task is reused: a repeated request while the
+		// cleanup operation is still running must not create duplicate side
+		// effects; a terminal-failed operation falls through to a fresh retry
+		// attempt.
+		if h.activeDeletionOp(ctx, b) != nil {
+			response.WriteHeader(http.StatusOK)
+			return
+		}
 		c, err = h.clusterOperator.GetCluster(ctx, clusterName)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
@@ -1410,12 +1966,42 @@ func (h *handler) DeleteBackup(request *restful.Request, response *restful.Respo
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
-		if err = h.clusterOperator.DeleteBackup(context.TODO(), backupName); err != nil {
+		if err = h.commitBackupDeletion(context.TODO(), b, op.Name); err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
 	}
 	response.WriteHeader(http.StatusOK)
+}
+
+// activeDeletionOp looks up the committed deletion operation of b and returns
+// it while it is still running, so a repeated delete request reuses the same
+// task instead of creating duplicate cleanup side effects.
+func (h *handler) activeDeletionOp(ctx context.Context, b *v1.Backup) *operations.Operation {
+	opName := b.Labels[common.LabelDeleteOperationName]
+	if opName == "" {
+		return nil
+	}
+	prev, err := h.operationV2Store.GetOperation(ctx, opName, "0")
+	if err != nil || prev.Status.Phase.IsTerminal() {
+		return nil
+	}
+	return prev
+}
+
+// commitBackupDeletion moves the backup into the deleting state with the
+// cleanup operation recorded, but keeps the record itself: the backup
+// controller removes it only after the storage cleanup succeeds, so a failed
+// cleanup keeps the record, the error and the retry association instead of
+// orphaning the storage file.
+func (h *handler) commitBackupDeletion(ctx context.Context, b *v1.Backup, opName string) error {
+	if b.Labels == nil {
+		b.Labels = make(map[string]string)
+	}
+	b.Labels[common.LabelDeleteOperationName] = opName
+	b.Status.ClusterBackupStatus = v1.ClusterBackupDeleting
+	_, err := h.clusterOperator.UpdateBackup(ctx, b)
+	return err
 }
 
 func (h *handler) UpdateBackup(request *restful.Request, response *restful.Response) {
@@ -1474,6 +2060,10 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 		return
 	}
 
+	if c.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("recover cluster upgrade %s first", c.Status.Upgrade.OperationName))
+		return
+	}
 	q := query.New()
 	q.LabelSelector = fmt.Sprintf("%s=%s", common.LabelClusterName, c.Name)
 	nodeList, err := h.clusterOperator.ListNodes(context.TODO(), q)
@@ -1489,6 +2079,17 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 			return
 		}
 		restplus.HandleInternalError(response, request, err)
+		return
+	}
+
+	// A backup that is being created, restored or deleted is not a usable
+	// restore source; a deleting/delete-failed record must be resolved first
+	// (retry the cleanup or keep the backup).
+	switch b.Status.ClusterBackupStatus {
+	case v1.ClusterBackupCreating, v1.ClusterBackupRestoring,
+		v1.ClusterBackupDeleting, v1.ClusterBackupDeleteFailed:
+		restplus.HandleBadRequest(response, request,
+			fmt.Errorf("backup %s is %s now, can't recovery", b.Name, b.Status.ClusterBackupStatus))
 		return
 	}
 
@@ -1586,7 +2187,11 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 	}
 
 	ctx := request.Request.Context()
-	clu, err := h.clusterOperator.GetClusterEx(ctx, clusterName, "0")
+	if err := validateOperationTimeout(timeoutSecs); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
+	clu, err := h.clusterOperator.GetClusterEx(ctx, clusterName, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			restplus.HandleNotFound(response, request, err)
@@ -1595,6 +2200,12 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
+	if !dryRun && clu.Status.Phase != v1.ClusterRunning {
+		restplus.HandleBadRequest(response, request, fmt.Errorf(
+			"cluster %q is %s; components can only be changed on a running cluster", clusterName, clu.Status.Phase))
+		return
+	}
+	clu = clu.DeepCopy()
 
 	// We need IP addresses of all master nodes later.
 	extraMeta, err := h.getClusterMetadata(ctx, clu, false)
@@ -1617,6 +2228,12 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 	}
 	op, err := h.parseOperationFromComponent(ctx, extraMeta, pcs.Addons, clu, action)
 	if err != nil {
+		// A component config the caller can fix (bad storage class name,
+		// namespace or mode) is a 400, not a server failure (R25).
+		if errors.Is(err, componentvalidation.ErrInvalidComponentConfig) {
+			restplus.HandleBadRequest(response, request, err)
+			return
+		}
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
@@ -1631,7 +2248,7 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 	op.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
 
 	if !dryRun {
-		// cluster.Status.Registries will be updated
+		// Record the desired registry state alongside the component reservation.
 		var statusRegistry []v1.RegistrySpec
 		statusRegistry, err = utils.GetClusterCRIRegistries(clu, h.clusterOperator)
 		if err != nil {
@@ -1646,130 +2263,28 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 		if criStep != nil {
 			op.Steps = append(op.Steps[:1], op.Steps...)
 			op.Steps[0] = *criStep
-			clu.Status.Registries = statusRegistry
+			clu.Status.RegistryTargetHash, err = utils.RegistryTargetHash(statusRegistry)
+			if err != nil {
+				restplus.HandleInternalError(response, request, err)
+				return
+			}
+			clu.Status.RegistryOperation = op.Name
 		}
 		clu, err = pcs.addOrRemoveComponentFromCluster(clu)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
-		clu.Status.Phase = v1.ClusterUpdating
-		_, err = h.clusterOperator.UpdateCluster(context.TODO(), clu)
+		clu, err = h.admitComponentOperation(ctx, clu, op)
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
-
-		err = h.createOperationV2(context.TODO(), clu, op)
-		if err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
+		response.Header().Set("X-Operation-Name", op.Name)
 
 	}
 
 	_ = response.WriteHeaderAndEntity(http.StatusOK, clu)
-}
-
-func (h *handler) UpgradeCluster(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	body := &ClusterUpgrade{}
-	if err := request.ReadEntity(body); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	clu, err := h.clusterOperator.GetClusterEx(request.Request.Context(), name, "0")
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			restplus.HandleNotFound(response, request, err)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-
-	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
-	// TODO: validate cluster struct
-	timeoutSecs := v1.DefaultOperationTimeoutSecs
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
-	}
-	clu.ImageRegistry = body.ImageRegistry
-	extraMeta, err := h.getClusterMetadata(request.Request.Context(), clu, false)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) || err == ErrNodesRegionDifferent {
-			restplus.HandleBadRequest(response, request, err)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	registry, err := utils.ResolveImageRegistryForMode(request.Request.Context(), body.Offline, body.ImageRegistry, h.clusterOperator)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	clu.ResolvedImageRegistry = registry.Host
-	clu.Complete()
-	extraMeta.Offline = body.Offline
-	extraMeta.ImageRegistry = registry.Host
-	extraMeta.KubeVersion = body.Version
-	upgradeComp := &k8s.Upgrade{}
-	upgradeComp.InitStepper(extraMeta, clu)
-	if err := upgradeComp.Validate(); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-
-	if err := upgradeComp.InitSteps(component.WithExtraMetadata(context.TODO(), *extraMeta)); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-
-	op := &v1.Operation{}
-	op.Name = uuid.New().String()
-	op.Labels = map[string]string{
-		common.LabelClusterName:    clu.Name,
-		common.LabelTopologyRegion: extraMeta.Masters[0].Region,
-	}
-	op.Steps = upgradeComp.GetInstallSteps()
-	statusRegistries, err := utils.GetClusterCRIRegistriesForMode(request.Request.Context(), clu, body.Offline, h.clusterOperator)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	criStep, err := h.getCRIRegistriesStep(request.Request.Context(), clu, statusRegistries)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	if criStep != nil {
-		op.Steps = append([]v1.Step{*criStep}, op.Steps...)
-		clu.Status.Registries = statusRegistries
-	}
-
-	// TODO: make dry run path to etcd
-	if !dryRun {
-		clu.Status.Phase = v1.ClusterUpgrading
-		_, err = h.clusterOperator.UpdateCluster(request.Request.Context(), clu)
-		if err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-	}
-
-	op.Labels[common.LabelTimeoutSeconds] = timeoutSecs
-	op.Labels[common.LabelOperationAction] = v1.OperationUpgradeCluster
-	op.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
-	op.Labels[common.LabelUpgradeVersion] = body.Version
-	if !dryRun {
-		err = h.createOperationV2(context.TODO(), clu, op)
-		if err != nil {
-			restplus.HandleInternalError(response, request, err)
-			return
-		}
-	}
-	response.WriteHeader(http.StatusOK)
 }
 
 func (h *handler) ResetClusterStatus(request *restful.Request, response *restful.Response) {
@@ -1781,6 +2296,33 @@ func (h *handler) ResetClusterStatus(request *restful.Request, response *restful
 		return
 	}
 
+	if u := clu.Status.Upgrade; u != nil && u.Stage == "Reserved" && u.OperationUID == "" && request.QueryParameter("cancelUpgrade") == u.OperationName {
+		if _, readErr := h.operationV2Store.GetOperation(request.Request.Context(), u.OperationName, ""); !apimachineryErrors.IsNotFound(readErr) {
+			if readErr != nil {
+				restplus.HandleInternalError(response, request, readErr)
+			} else {
+				restplus.HandleConflict(response, request, fmt.Errorf("cancel published operation %s instead", u.OperationName))
+			}
+			return
+		}
+		if !dryRun {
+			clu.Status.Upgrade = nil
+			clu.Status.Phase = v1.ClusterRunning
+			if _, err = h.clusterOperator.UpdateCluster(request.Request.Context(), clu); err != nil {
+				restplus.HandleConflict(response, request, err)
+				return
+			}
+		}
+		response.WriteHeader(http.StatusOK)
+		return
+	}
+	if clu.Status.Phase == v1.ClusterUpgradeFailed && operationv2builder.UpgradeUnchanged(clu.Status.Upgrade) {
+		clu.Status.Upgrade = nil
+	}
+	if clu.Status.Upgrade != nil {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", clu.Status.Upgrade.OperationName))
+		return
+	}
 	switch clu.Status.Phase {
 	case v1.ClusterInstalling, v1.ClusterInstallFailed,
 		v1.ClusterUpdating, v1.ClusterUpdateFailed,
@@ -1869,13 +2411,7 @@ func (h *handler) UpdateLease(request *restful.Request, response *restful.Respon
 }
 
 func (h *handler) watchLeases(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.leaseOperator.WatchLease(req.Request.Context(), q)
 	if err != nil {
@@ -1925,6 +2461,9 @@ func (h *handler) ListDomains(request *restful.Request, response *restful.Respon
 			restplus.HandleInternalError(response, request, err)
 			return
 		}
+		for i := range result.Items {
+			result.Items[i] = *h.visibleDNSDomain(request.Request.Context(), &result.Items[i])
+		}
 		_ = response.WriteHeaderAndEntity(http.StatusOK, result)
 		return
 	}
@@ -1933,400 +2472,32 @@ func (h *handler) ListDomains(request *restful.Request, response *restful.Respon
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
+	for i, item := range result.Items {
+		if domain, ok := item.(*v1.Domain); ok {
+			result.Items[i] = h.visibleDNSDomain(request.Request.Context(), domain)
+		}
+	}
 	_ = response.WriteHeaderAndEntity(http.StatusOK, result)
 }
 
 func (h *handler) watchDomain(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchDomain(req.Request.Context(), q)
 	if err != nil {
 		restplus.HandleInternalError(resp, req, err)
 		return
 	}
-	restplus.ServeWatch(watcher, v1.SchemeGroupVersion.WithKind("Domain"), req, resp, timeout)
-}
-
-func (h *handler) CheckDomainExists(request *restful.Request, response *restful.Response) {
-	q := query.ParseQueryParameter(request)
-	result, err := h.clusterOperator.ListDomainsEx(request.Request.Context(), q)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-
-	if len(result.Items) > 0 {
-		response.Header().Set(resourceExistCheckerHeader, "true")
-		response.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// parse domain from selector ,e.g. metadata.name=github.com
-	spilt := strings.Split(q.FieldSelector, "=")
-	if len(spilt) != 2 {
-		restplus.HandleBadRequest(response, request, err)
-		response.WriteHeader(http.StatusOK)
-		return
-	}
-	checkDomain := spilt[1]
-
-	exists, err := h.checkDomain(request.Request.Context(), checkDomain)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	if exists {
-		response.Header().Set(resourceExistCheckerHeader, "true")
-		return
-	}
-	response.Header().Set(resourceExistCheckerHeader, "false")
-	response.WriteHeader(http.StatusOK)
-}
-
-func (h *handler) checkDomain(ctx context.Context, checkDomain string) (bool, error) {
-	checkDomain = strings.ToLower(checkDomain)
-	domains, err := h.clusterOperator.ListDomains(ctx, &query.Query{})
-	if err != nil {
-		return false, err
-	}
-	for _, domain := range domains.Items {
-		domain.Name = strings.ToLower(domain.Name)
-		// check a.example.com, exists example.com return true
-		// check example.com, exists a.example.com return true
-		if strings.Contains(checkDomain, "."+domain.Name) || strings.Contains(domain.Name, "."+checkDomain) {
-			return true, nil
+	filtered := watch.Filter(watcher, func(event watch.Event) (watch.Event, bool) {
+		if cached, ok := event.Object.(runtime.CacheableObject); ok {
+			event.Object = cached.GetObject()
 		}
-	}
-	return false, nil
-}
-
-func (h *handler) GetDomain(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	result, err := h.clusterOperator.GetDomain(request.Request.Context(), name)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			restplus.HandleNotFound(response, request, err)
-			return
+		if domain, ok := event.Object.(*v1.Domain); ok {
+			event.Object = h.visibleDNSDomain(req.Request.Context(), domain)
 		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, result)
-}
-
-func (h *handler) CreateDomains(request *restful.Request, response *restful.Response) {
-	d := new(v1.Domain)
-	if err := request.ReadEntity(d); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-
-	if errs := validation.ValidateDomain(d); len(errs) > 0 {
-		restplus.HandleBadRequest(response, request, errs.ToAggregate())
-		return
-	}
-
-	exists, err := h.checkDomain(request.Request.Context(), d.Name)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	err = h.checkSyncCluster(d.Spec.SyncCluster)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	if exists {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("domain %s is already exist", d.Name))
-		return
-	}
-
-	createDomain, err := h.clusterOperator.CreateDomain(request.Request.Context(), d)
-	if err != nil {
-		if apimachineryErrors.IsAlreadyExists(err) {
-			restplus.HandleBadRequest(response, request, err)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, createDomain)
-}
-
-func (h *handler) checkSyncCluster(syncCluster []string) error {
-	clusters, err := h.clusterOperator.ListClusters(context.Background(), &query.Query{
-		ResourceVersion:      "0",
-		ResourceVersionMatch: query.ResourceVersionMatchNotOlderThan,
+		return event, true
 	})
-	if err != nil {
-		return err
-	}
-	m := make(map[string]struct{}, len(clusters.Items))
-	for _, item := range clusters.Items {
-		m[item.Name] = struct{}{}
-	}
-
-	for _, clusterName := range syncCluster {
-		_, ok := m[clusterName]
-		if !ok {
-			return fmt.Errorf("cluster %s is not exist", clusterName)
-		}
-	}
-	return nil
-}
-
-func (h *handler) UpdateDomain(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	d := new(v1.Domain)
-	if err := request.ReadEntity(d); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	if name != d.Name {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("the name of the object (%s) does not match "+
-			"the name on the URL (%s)", d.Name, name))
-		return
-	}
-
-	err := h.checkSyncCluster(d.Spec.SyncCluster)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-
-	updated, err := h.updateDomain(request.Request.Context(), d)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, updated)
-}
-
-func (h *handler) updateDomain(ctx context.Context, domain *v1.Domain) (*v1.Domain, error) {
-	d, err := h.clusterOperator.GetDomain(ctx, domain.Name)
-	if err != nil {
-		return nil, err
-	}
-	d.Spec.Description = domain.Spec.Description
-	d.Spec.SyncCluster = domain.Spec.SyncCluster
-	return h.clusterOperator.UpdateDomain(ctx, d)
-}
-
-func (h *handler) DeleteDomain(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-
-	_, err := h.clusterOperator.GetDomain(request.Request.Context(), name)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			logger.Debug("domain has already not exist when delete", zap.String("domain", name))
-			response.WriteHeader(http.StatusOK)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-
-	err = h.clusterOperator.DeleteDomain(request.Request.Context(), name)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			logger.Debug("domain has already not exist when delete", zap.String("domain", name))
-			response.WriteHeader(http.StatusOK)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	response.WriteHeader(http.StatusOK)
-}
-
-// ------- record
-
-func (h *handler) ListRecords(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	subdomain := request.QueryParameter(query.ParameterSubDomain)
-	q := query.ParseQueryParameter(request)
-
-	result, err := h.clusterOperator.ListRecordsEx(request.Request.Context(), name, subdomain, q)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, result)
-}
-
-func (h *handler) GetRecord(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	subdomain := request.PathParameter(query.ParameterSubDomain)
-	var (
-		result *v1.Domain
-		err    error
-	)
-	result, err = h.clusterOperator.GetDomain(request.Request.Context(), name)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	record, ok := result.Spec.Records[subdomain]
-	if !ok {
-		restplus.HandleNotFound(response, request, apimachineryErrors.NewNotFound(v1.Resource("record"), subdomain))
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, record)
-}
-
-func (h *handler) CreateRecords(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-
-	record := new(v1.Record)
-	if err := request.ReadEntity(record); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	if name != record.Domain {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("the name of the object (%s) does not match "+
-			"the name on the URL (%s)", name, record.Domain))
-		return
-	}
-	err := checkRecord(record)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	getDomain, err := h.clusterOperator.GetDomain(request.Request.Context(), name)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			restplus.HandleNotFound(response, request, err)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	key := record.RR + "." + getDomain.Name
-	_, ok := getDomain.Spec.Records[key]
-	if ok {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("record %s already exists", key))
-		return
-	}
-	// ignore lower upper case
-	key = strings.ToLower(key)
-	for k := range getDomain.Spec.Records {
-		if key == strings.ToLower(k) {
-			restplus.HandleBadRequest(response, request, fmt.Errorf("record %s already exists", k))
-			return
-		}
-	}
-
-	createRecord, err := h.updateRecord(request.Request.Context(), getDomain, *record)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, createRecord)
-}
-
-func checkRecord(r *v1.Record) error {
-	if len(r.ParseRecord) == 0 {
-		return fmt.Errorf("resolve record can not be empty")
-	}
-	return nil
-}
-
-func (h *handler) UpdateRecord(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	record := new(v1.Record)
-	if err := request.ReadEntity(record); err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-	if name != record.Domain {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("the name of the object (%s) does not match "+
-			"the domain on the URL (%s)", record.Domain, name))
-		return
-	}
-
-	err := checkRecord(record)
-	if err != nil {
-		restplus.HandleBadRequest(response, request, err)
-		return
-	}
-
-	getDomain, err := h.clusterOperator.GetDomain(request.Request.Context(), name)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			restplus.HandleNotFound(response, request, err)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	key := record.RR + "." + getDomain.Name
-	if _, ok := getDomain.Spec.Records[key]; !ok {
-		restplus.HandleNotFound(response, request, fmt.Errorf("record %s not found", key))
-		return
-	}
-
-	updated, err := h.updateRecord(request.Request.Context(), getDomain, *record)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, updated)
-}
-
-func (h *handler) updateRecord(ctx context.Context, domain *v1.Domain, record v1.Record) (*v1.Domain, error) {
-	if domain.Spec.Records == nil {
-		domain.Spec.Records = make(map[string]v1.Record)
-	}
-	key := record.RR + "." + record.Domain
-	//  新建时填充 createTime
-	if _, ok := domain.Spec.Records[key]; !ok {
-		record.CreateTime = metav1.NewTime(time.Now())
-	}
-
-	domain.Spec.Records[key] = record
-	return h.clusterOperator.UpdateDomain(ctx, domain)
-}
-
-func (h *handler) DeleteRecord(request *restful.Request, response *restful.Response) {
-	name := request.PathParameter(query.ParameterName)
-	subdomain := request.PathParameter(query.ParameterSubDomain)
-
-	domain, err := h.clusterOperator.GetDomain(request.Request.Context(), name)
-	if err != nil {
-		if apimachineryErrors.IsNotFound(err) {
-			logger.Debug("domain has already not exist when delete", zap.String("domain", name))
-			response.WriteHeader(http.StatusOK)
-			return
-		}
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_, ok := domain.Spec.Records[subdomain]
-	if !ok {
-		restplus.HandleNotFound(response, request, fmt.Errorf("record %s not found", subdomain))
-		return
-	}
-	deleted, err := h.deleteRecord(request.Request.Context(), domain, subdomain)
-	if err != nil {
-		restplus.HandleInternalError(response, request, err)
-		return
-	}
-	_ = response.WriteHeaderAndEntity(http.StatusOK, deleted)
-}
-
-func (h *handler) deleteRecord(ctx context.Context, domain *v1.Domain, subdomain string) (*v1.Domain, error) {
-	d, err := h.clusterOperator.GetDomain(ctx, domain.Name)
-	if err != nil {
-		return nil, err
-	}
-	delete(d.Spec.Records, subdomain)
-	return h.clusterOperator.UpdateDomain(ctx, d)
+	restplus.ServeWatch(filtered, v1.SchemeGroupVersion.WithKind("Domain"), req, resp, timeout)
 }
 
 var (
@@ -2447,10 +2618,8 @@ func (h *handler) ExecPod(request *restful.Request, response *restful.Response) 
 
 func (h *handler) SSHToNode(request *restful.Request, response *restful.Response) {
 	var (
-		priKey           []byte
-		setting          = &v1.PlatformSetting{}
-		quitChan         = make(chan struct{}, 3)
-		gracefulExitChan = make(chan struct{})
+		priKey  []byte
+		setting = &v1.PlatformSetting{}
 	)
 	nodeName := request.PathParameter(query.ParameterName)
 	msg := request.QueryParameter("msg")
@@ -2464,111 +2633,95 @@ func (h *handler) SSHToNode(request *restful.Request, response *restful.Response
 	}
 	defer wsConn.Close()
 
+	closeWithReason := func(code int, reason string) {
+		message := websocket.FormatCloseMessage(code, reason)
+		if err := wsConn.WriteControl(websocket.CloseMessage, message, time.Now().Add(time.Second)); err != nil {
+			logger.Debugf("write SSH terminal close frame: %v", err)
+		}
+	}
 	err = wsConn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	if err != nil {
 		logger.Errorf("%s", err)
 	}
 	wsConn.SetPongHandler(func(appData string) error {
 		logger.Debug("in pong handler...")
-		err = wsConn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		if err != nil {
-			logger.Errorf("%s", err)
-		}
-		return nil
-	})
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	go func() {
-		defer logger.Debug("websocket send ping return...")
-		for {
-			select {
-			case <-ticker.C:
-				// wsConn.SetWriteDeadline(time.Now().Add(writeWait))
-				if err := wsConn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					return
-				}
-			case <-quitChan:
-				return
-			}
-		}
-	}()
-	wsConn.SetCloseHandler(func(code int, text string) error {
-		logger.Debug("in close handler...")
-		message := websocket.FormatCloseMessage(code, text)
-		err = wsConn.WriteControl(websocket.CloseMessage, message, time.Now().Add(time.Second))
-		if err != nil {
-			logger.Errorf("%s", err)
-		}
-		quitChan <- struct{}{}
-		return nil
+		return wsConn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	})
 
 	node, err := h.clusterOperator.GetNodeEx(request.Request.Context(), nodeName, "0")
 	if err != nil {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 	credential, err := decodeMsgToSSH(msg)
 	if err != nil {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 	setting, err = h.platformOperator.GetPlatformSetting(request.Request.Context())
 	if err != nil {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 	if setting == nil {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 	if setting.Terminal.PrivateKey != "" {
 		priKey, err = base64.StdEncoding.DecodeString(setting.Terminal.PrivateKey)
 		if err != nil {
-			_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+			closeWithReason(4000, "BadRequest: parameter error")
 			return
 		}
 	} else {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 
 	credential.Username, err = certs.RsaDecrypt(credential.Username, priKey)
 	if err != nil {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 	credential.Password, err = certs.RsaDecrypt(credential.Password, priKey)
 	if err != nil {
-		_ = wsConn.CloseHandler()(4000, "BadRequest: parameter error")
+		closeWithReason(4000, "BadRequest: parameter error")
 		return
 	}
 	sshClient, err := sshutils.NewSSHClient(string(credential.Username), string(credential.Password), node.Status.Ipv4DefaultIP, credential.Port)
 	if err != nil {
-		_ = wsConn.CloseHandler()(4001, "username or password incorrect")
+		closeWithReason(4001, "username or password incorrect")
 		return
 	}
 	defer sshClient.Close()
 
 	sshConn, err := sshutils.NewLoginSSHWSSession(cols, rows, sshClient, wsConn)
 	if err != nil {
-		_ = wsConn.CloseHandler()(4002, "ssh connection failed")
+		closeWithReason(4002, "ssh connection failed")
 		return
 	}
 	defer sshConn.Close()
 
-	sshConn.Start(quitChan)
-	go sshConn.Wait(quitChan, gracefulExitChan)
-	select {
-	case <-quitChan:
-		return
-	case <-gracefulExitChan:
-		time.Sleep(1 * time.Second)
-		message := websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")
-		if err := wsConn.WriteControl(websocket.CloseMessage, message, time.Now().Add(time.Second)); err != nil {
-			logger.Errorf("close websocket error due to: %s", err.Error())
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	go func() {
+		for {
+			select {
+			case <-ticker.C:
+				if err := wsConn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
+					sshConn.Close()
+					return
+				}
+			case <-sshConn.Done():
+				return
+			}
 		}
-		return
+	}()
+
+	sshConn.Start()
+	select {
+	case <-sshConn.Done():
+	case <-request.Request.Context().Done():
 	}
 }
 
@@ -2600,13 +2753,7 @@ func (h *handler) ListTemplates(request *restful.Request, response *restful.Resp
 }
 
 func (h *handler) watchTemplates(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchTemplates(req.Request.Context(), q)
 	if err != nil {
@@ -2620,7 +2767,11 @@ func (h *handler) DescribeTemplate(request *restful.Request, response *restful.R
 	templateName := request.PathParameter(query.ParameterName)
 	template, err := h.clusterOperator.GetTemplateEx(request.Request.Context(), templateName, "0")
 	if err != nil {
-		restplus.HandleInternalError(response, request, err)
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+		} else {
+			restplus.HandleInternalError(response, request, err)
+		}
 		return
 	}
 	_ = response.WriteHeaderAndEntity(http.StatusOK, template)
@@ -2668,7 +2819,11 @@ func (h *handler) UpdateTemplate(request *restful.Request, response *restful.Res
 	}
 	template, err = h.clusterOperator.UpdateTemplate(request.Request.Context(), template)
 	if err != nil {
-		restplus.HandleInternalError(response, request, err)
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+		} else {
+			restplus.HandleInternalError(response, request, err)
+		}
 		return
 	}
 	_ = response.WriteHeaderAndEntity(http.StatusOK, template)
@@ -2676,9 +2831,32 @@ func (h *handler) UpdateTemplate(request *restful.Request, response *restful.Res
 
 func (h *handler) DeleteTemplate(request *restful.Request, response *restful.Response) {
 	templateName := request.PathParameter(query.ParameterName)
-	err := h.clusterOperator.DeleteTemplate(request.Request.Context(), templateName)
+	// Clusters record their source template in kubeclipper.io/templateRef;
+	// deleting a referenced template would orphan that provenance (R29).
+	clusters, err := h.clusterOperator.ListClusters(request.Request.Context(), query.New())
 	if err != nil {
 		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	referencing := make([]string, 0, 1)
+	for i := range clusters.Items {
+		if clusters.Items[i].Annotations[common.AnnotationTemplateRef] == templateName {
+			referencing = append(referencing, clusters.Items[i].Name)
+		}
+	}
+	if len(referencing) > 0 {
+		restplus.HandleBadRequest(response, request, fmt.Errorf(
+			"cluster template %q is referenced by clusters %s; delete or recreate them without the template first",
+			templateName, strings.Join(referencing, ", ")))
+		return
+	}
+	err = h.clusterOperator.DeleteTemplate(request.Request.Context(), templateName)
+	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+		} else {
+			restplus.HandleInternalError(response, request, err)
+		}
 		return
 	}
 	response.WriteHeader(http.StatusOK)
@@ -2719,6 +2897,10 @@ func (h *handler) DescribeBackupPoint(request *restful.Request, response *restfu
 	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
 	result, err := h.clusterOperator.GetBackupPointEx(request.Request.Context(), name, resourceVersion)
 	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+			return
+		}
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
@@ -2751,13 +2933,7 @@ func (h *handler) ListBackupPoints(request *restful.Request, response *restful.R
 }
 
 func (h *handler) watchBackupPoints(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchBackupPoints(req.Request.Context(), q)
 	if err != nil {
@@ -2775,8 +2951,8 @@ func (h *handler) CreateBackupPoint(request *restful.Request, response *restful.
 	}
 
 	bp.StorageType = strings.ToLower(bp.StorageType)
-	if bp.StorageType == bs.S3Storage && len([]rune(bp.S3Config.Bucket)) <= 3 {
-		restplus.HandleBadRequest(response, request, fmt.Errorf("bucket name cannot be shorter than 3 characters"))
+	if err := validateBackupPoint(bp); err != nil {
+		restplus.HandleBadRequest(response, request, err)
 		return
 	}
 
@@ -2846,15 +3022,31 @@ func (h *handler) UpdateBackupPoint(req *restful.Request, resp *restful.Response
 		return
 	}
 
+	if bp.StorageType != "" && bp.StorageType != obp.StorageType {
+		restplus.HandleBadRequest(resp, req,
+			fmt.Errorf("backup point storage type is immutable, cannot change %q to %q", obp.StorageType, bp.StorageType))
+		return
+	}
+
 	if bp.StorageType == bs.FSStorage && obp.StorageType == bs.FSStorage && bp.S3Config == nil {
 		// only fs backup point description can be modified
 		obp.Description = bp.Description
 	}
 
 	if bp.StorageType == bs.S3Storage && obp.StorageType == bs.S3Storage && bp.FsConfig == nil {
-		obp.S3Config.AccessKeyID = bp.S3Config.AccessKeyID
-		obp.S3Config.AccessKeySecret = bp.S3Config.AccessKeySecret
+		// S3 settings (endpoint/bucket/region/ssl included) are fully
+		// updatable; the previous implementation only copied the access keys,
+		// silently dropping endpoint changes while still returning 200.
+		obp.S3Config = bp.S3Config
 		obp.Description = bp.Description
+	}
+
+	// The merged object is what gets persisted, so it — not the request body —
+	// must pass the same validation as creation; otherwise an update could
+	// store an endpoint the S3 client only rejects at backup time.
+	if err := validateBackupPoint(obp); err != nil {
+		restplus.HandleBadRequest(resp, req, err)
+		return
 	}
 
 	_, err = h.clusterOperator.UpdateBackupPoint(req.Request.Context(), obp)
@@ -2871,6 +3063,10 @@ func (h *handler) DescribeCronBackup(request *restful.Request, response *restful
 	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
 	result, err := h.clusterOperator.GetCronBackupEx(request.Request.Context(), name, resourceVersion)
 	if err != nil {
+		if apimachineryErrors.IsNotFound(err) {
+			restplus.HandleNotFound(response, request, err)
+			return
+		}
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
@@ -2901,13 +3097,7 @@ func (h *handler) ListCronBackups(request *restful.Request, response *restful.Re
 }
 
 func (h *handler) watchCronBackups(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchCronBackups(req.Request.Context(), q)
 	if err != nil {
@@ -2942,6 +3132,9 @@ func (h *handler) CreateCronBackup(request *restful.Request, response *restful.R
 		return
 	}
 
+	if cb.Labels == nil {
+		cb.Labels = map[string]string{}
+	}
 	cb.Labels[common.LabelCronBackupEnable] = ""
 	createdCB, err := h.clusterOperator.CreateCronBackup(request.Request.Context(), cb)
 	if err != nil && !apimachineryErrors.IsAlreadyExists(err) {
@@ -3238,13 +3431,7 @@ func (h *handler) DeleteConfigMap(req *restful.Request, resp *restful.Response) 
 }
 
 func (h *handler) watchConfigMap(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.coreOperator.WatchConfigMaps(req.Request.Context(), q)
 	if err != nil {
@@ -3266,12 +3453,18 @@ func (h *handler) ListCloudProviders(req *restful.Request, resp *restful.Respons
 			restplus.HandleInternalError(resp, req, err)
 			return
 		}
+		for i := range result.Items {
+			result.Items[i] = *h.cloudProviderReadResponse(req.Request, &result.Items[i])
+		}
 		_ = resp.WriteHeaderAndEntity(http.StatusOK, result)
 	} else {
 		result, err := h.clusterOperator.ListCloudProvidersEx(req.Request.Context(), q)
 		if err != nil {
 			restplus.HandleInternalError(resp, req, err)
 			return
+		}
+		for i, item := range result.Items {
+			result.Items[i] = h.cloudProviderReadResponse(req.Request, item.(*v1.CloudProvider))
 		}
 		_ = resp.WriteHeaderAndEntity(http.StatusOK, result)
 	}
@@ -3289,7 +3482,7 @@ func (h *handler) DescribeCloudProvider(req *restful.Request, resp *restful.Resp
 		restplus.HandleInternalError(resp, req, err)
 		return
 	}
-	_ = resp.WriteHeaderAndEntity(http.StatusOK, c)
+	_ = resp.WriteHeaderAndEntity(http.StatusOK, h.cloudProviderReadResponse(req.Request, c))
 }
 
 func (h *handler) PreCheckCloudProvider(req *restful.Request, resp *restful.Response) {
@@ -3455,19 +3648,22 @@ func (h *handler) DeleteCloudProvider(req *restful.Request, resp *restful.Respon
 }
 
 func (h *handler) watchCloudProvider(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchCloudProviders(req.Request.Context(), q)
 	if err != nil {
 		restplus.HandleInternalError(resp, req, err)
 		return
 	}
+	watcher = watch.Filter(watcher, func(event watch.Event) (watch.Event, bool) {
+		if cached, ok := event.Object.(runtime.CacheableObject); ok {
+			event.Object = cached.GetObject()
+		}
+		if provider, ok := event.Object.(*v1.CloudProvider); ok {
+			event.Object = h.cloudProviderReadResponse(req.Request, provider)
+		}
+		return event, true
+	})
 	restplus.ServeWatch(watcher, v1.SchemeGroupVersion.WithKind("CloudProvider"), req, resp, timeout)
 }
 
@@ -3530,6 +3726,12 @@ func (h *handler) UpdateRegistry(req *restful.Request, resp *restful.Response) {
 		// if not,use new password in request
 	}
 
+	// A changed spec invalidates the deploy digest, including password-only edits
+	// that subsequent API reads will hide.
+	if !reflect.DeepEqual(reg.RegistrySpec, oldReg.RegistrySpec) {
+		delete(reg.Annotations, v1.RegistrySeedConfigDigestAnnotation)
+	}
+
 	if !dryRun {
 		reg, err = h.clusterOperator.UpdateRegistry(req.Request.Context(), reg)
 		if err != nil {
@@ -3582,13 +3784,7 @@ func (h *handler) ListRegistry(req *restful.Request, resp *restful.Response) {
 }
 
 func (h *handler) watchRegistries(req *restful.Request, resp *restful.Response, q *query.Query) {
-	timeout := time.Duration(0)
-	if q.TimeoutSeconds != nil {
-		timeout = time.Duration(*q.TimeoutSeconds) * time.Second
-	}
-	if timeout == 0 {
-		timeout = time.Duration(float64(query.MinTimeoutSeconds) * (rand.Float64() + 1.0))
-	}
+	timeout := defaultWatchTimeout(q)
 
 	watcher, err := h.clusterOperator.WatchRegistries(req.Request.Context(), q)
 	if err != nil {
@@ -3621,6 +3817,9 @@ func (h *handler) DeleteRegistry(req *restful.Request, resp *restful.Response) {
 }
 
 func (h *handler) registryValidate(_ context.Context, cp *v1.Registry) error {
+	if err := cp.ValidateImageRepository(); err != nil {
+		return err
+	}
 	if cp.Scheme == "" {
 		return fmt.Errorf("scheme cannot be empty")
 	}

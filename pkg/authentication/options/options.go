@@ -20,7 +20,6 @@ package options
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/dlclark/regexp2"
@@ -65,8 +64,46 @@ func NewAuthenticateOptions() *AuthenticationOptions {
 	}
 }
 
+// RestoreZeroDefaults fills the operational authentication knobs that came
+// back as zero. A deploy-config spells its authentication section key by key
+// and the deploy path round-trips it through a zero-valued struct, so keys
+// the operator did not write arrive as explicit zeros: an
+// authenticateRateLimiterMaxTries of 0 turns the login limiter into a
+// permanent lockout (every attempt after the first failure is rejected while
+// the counter token never expires), and a zero limiter duration stores
+// counters that outlive their window. Credentials are deliberately left
+// alone so a missing password or JWT secret stays a loud Validate error.
+func (a *AuthenticationOptions) RestoreZeroDefaults() {
+	defaults := NewAuthenticateOptions()
+	if a.AuthenticateRateLimiterMaxTries <= 0 {
+		a.AuthenticateRateLimiterMaxTries = defaults.AuthenticateRateLimiterMaxTries
+	}
+	if a.AuthenticateRateLimiterDuration <= 0 {
+		a.AuthenticateRateLimiterDuration = defaults.AuthenticateRateLimiterDuration
+	}
+	if a.MaximumClockSkew <= 0 {
+		a.MaximumClockSkew = defaults.MaximumClockSkew
+	}
+	if a.LoginHistoryMaximumEntries <= 0 {
+		a.LoginHistoryMaximumEntries = defaults.LoginHistoryMaximumEntries
+	}
+	if a.LoginHistoryRetentionPeriod <= 0 {
+		a.LoginHistoryRetentionPeriod = defaults.LoginHistoryRetentionPeriod
+	}
+}
+
 func (a *AuthenticationOptions) Validate() []error {
 	var errs []error
+	// A deploy-config that spells an authentication section replaces this
+	// struct through yaml decoding and may carry only a subset of the
+	// fields — nested option structs then come back nil and Validate used
+	// to panic on them (R21). Normalize before touching anything.
+	if a.MFAOptions == nil {
+		a.MFAOptions = mfa.NewOptions()
+	}
+	if a.OAuthOptions == nil {
+		a.OAuthOptions = oauth.NewOauthOptions()
+	}
 	if len(a.JwtSecret) == 0 {
 		errs = append(errs, errors.New("JWT secret must be explicitly configured using authentication.jwtSecret or --jwt-secret"))
 	} else if a.JwtSecret == "kubeclipper" {
@@ -93,7 +130,7 @@ func (a *AuthenticationOptions) Validate() []error {
 	if err != nil {
 		errs = append(errs, err)
 	} else if !ok {
-		errs = append(errs, fmt.Errorf("password [%s] format error", a.InitialPassword))
+		errs = append(errs, errors.New("password format error"))
 	}
 
 	return errs

@@ -214,9 +214,6 @@ func validateCleanupPaths(cfg *options.DeployConfig) error {
 		if err := validateRemoveDir("etcd.dataDir", cfg.EtcdConfig.DataDir); err != nil {
 			return err
 		}
-		if err := validateRemoveDir("staticServerPath", cfg.StaticServerPath); err != nil {
-			return err
-		}
 	}
 	if len(cfg.Agents) > 0 {
 		if cfg.OpLog == nil {
@@ -362,9 +359,9 @@ func (c *CleanOptions) cleanNode(host string) error {
 		paths = append(paths, options.DefaultKcAgentConfigPath)
 	}
 	if slices.Contains(cfg.ServerIPs, host) {
-		services = append(services, service{"kc-console.service", ""}, service{"kc-server.service", cfg.StaticServerPath},
+		services = append(services, service{"kc-console.service", ""}, service{"kc-server.service", ""},
 			service{"kc-etcd.service", cfg.EtcdConfig.DataDir})
-		paths = append(paths, options.DefaultKcServerConfigPath, options.DefaultKcConsoleConfigPath, "/etc/kc/kc.env")
+		paths = append(paths, options.DefaultKcServerConfigPath, options.DefaultKcConsoleConfigPath)
 	}
 	var dataDirs []string
 	installed := "false"
@@ -387,7 +384,7 @@ func (c *CleanOptions) cleanNode(host string) error {
 
 	// Keep the units and staging available for a retry if removing data or
 	// shared binaries fails.
-	binCommand := "sh -c " + shellArg(removePackageBinaries) + " sh " + shellArg(path.Join(stagingDir, "bin")) +
+	binCommand := "sh -c " + shellArg(removePackageBinaries) + " sh " + shellArg(cfg.TempDir) +
 		" /usr/local/bin " + installed + " etcd etcdctl etcdutl caddy"
 	if _, err := run("remove package binaries", binCommand); err != nil {
 		return err

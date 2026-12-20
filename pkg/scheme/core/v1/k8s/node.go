@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -33,7 +35,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/cni"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/cmdutil"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/strutil"
 )
@@ -60,12 +61,16 @@ func init() {
 type GenNode struct {
 	Nodes          component.NodeList `json:"nodes"`
 	Cluster        *v1.Cluster
+	role           string
 	installSteps   []v1.Step
 	uninstallSteps []v1.Step
 }
 
 type JoinCmd struct {
 	ContainerRuntime string `json:"containerRuntime"`
+	// ControlPlane indicates the join command is generated for a control-plane
+	// node and therefore must carry a certificate key.
+	ControlPlane bool `json:"controlPlane,omitempty"`
 }
 
 type KubeadmJoinUtil struct {
@@ -100,6 +105,7 @@ func (stepper *GenNode) InitStepper(metadata *component.ExtraMetadata, cluster *
 		stepper.Nodes = append(stepper.Nodes, metadata.Workers...)
 	}
 	stepper.Cluster = cluster
+	stepper.role = role
 	return stepper
 }
 
@@ -112,10 +118,14 @@ func (stepper *GenNode) MakeInstallSteps(metadata *component.ExtraMetadata, patc
 	if err != nil {
 		return err
 	}
-	masters := utils.UnwrapNodeList(avaMasters)
+	// Join commands must be generated on an existing control-plane member;
+	// for master-scale-up the joining node is already part of metadata.Masters
+	// but has no usable kubeadm config until the join completes.
+	masters := unwrapAvailableMasters(avaMasters, patchNodes)
 
 	// add node to cluster
 	if len(stepper.installSteps) == 0 {
+		isControlPlane := stepper.role == NodeRoleMaster
 		// We should use kubeadm to create join token on the first control plane node.
 		steps, err := EnvSetupSteps(patchNodes)
 		if err != nil {
@@ -123,53 +133,15 @@ func (stepper *GenNode) MakeInstallSteps(metadata *component.ExtraMetadata, patc
 		}
 		stepper.installSteps = append(stepper.installSteps, steps...)
 
-		if metadata.Offline {
-			cf, err := cni.Load(stepper.Cluster.CNI.Type)
-			if err != nil {
-				return err
-			}
-			cniStepper := cf.Create().InitStep(metadata, &stepper.Cluster.CNI, &stepper.Cluster.Networking)
-			steps, err = cniStepper.LoadImage(patchNodes)
-			if err != nil {
-				return err
-			}
-			stepper.installSteps = append(stepper.installSteps, steps...)
-
-			for _, addon := range metadata.Addons {
-				ad, ok := component.Load(fmt.Sprintf(component.RegisterFormat, addon.Name, addon.Version))
-				if !ok {
-					continue
-				}
-				compMeta := ad.NewInstance()
-				if err := json.Unmarshal(addon.Config.Raw, compMeta); err != nil {
-					return err
-				}
-				newComp, _ := compMeta.(component.Interface)
-				if err := newComp.InitSteps(component.WithExtraMetadata(context.TODO(), *metadata)); err != nil {
-					return err
-				}
-				stepList := newComp.GetInstallSteps()
-				for _, st := range stepList {
-					// TODO: Temporarily use hardcode to adjust, and subsequently optimize the step code for image download and load
-					if strings.Contains(st.Name, "imageLoad") {
-						st.Nodes = patchNodes
-						stepper.installSteps = append(stepper.installSteps, st)
-						break
-					}
-				}
-			}
-		}
-
-		joinCmd := JoinCmd{}
+		joinCmd := JoinCmd{ControlPlane: isControlPlane}
 		steps, err = joinCmd.InitStepper(stepper.Cluster.ContainerRuntime.Type).InstallSteps([]v1.StepNode{masters[0]})
 		if err != nil {
 			return err
 		}
 		stepper.installSteps = append(stepper.installSteps, steps...)
 
-		// Notice: only support join worker node now.
 		kubeadmConf := KubeadmConfig{}
-		steps, err = kubeadmConf.InitStepper(stepper.Cluster, metadata).JoinSteps(false, patchNodes)
+		steps, err = kubeadmConf.InitStepper(stepper.Cluster, metadata).JoinSteps(isControlPlane, patchNodes)
 		if err != nil {
 			return err
 		}
@@ -201,9 +173,37 @@ func (stepper *GenNode) MakeInstallSteps(metadata *component.ExtraMetadata, patc
 			return err
 		}
 		stepper.installSteps = append(stepper.installSteps, steps...)
+
+		// refresh the API server virtual service on workers with the new
+		// master list after the control-plane node joined
+		if isControlPlane && stepper.Cluster.Networking.WorkerNodeVip != "" && len(metadata.Workers) > 0 {
+			steps, err = LvsCareRefreshSteps(stepper.Cluster, metadata, utils.UnwrapNodeList(metadata.Workers), nil)
+			if err != nil {
+				return err
+			}
+			stepper.installSteps = append(stepper.installSteps, steps...)
+		}
 	}
 
 	return nil
+}
+
+// unwrapAvailableMasters unwraps the available kube masters and drops the
+// nodes being patched (joined/removed) so join/drain/etcd step targets always
+// run on an existing control-plane member.
+func unwrapAvailableMasters(avaMasters component.NodeList, patchNodes []v1.StepNode) []v1.StepNode {
+	exclude := make(map[string]struct{}, len(patchNodes))
+	for _, n := range patchNodes {
+		exclude[n.ID] = struct{}{}
+	}
+	masters := make(component.NodeList, 0, len(avaMasters))
+	for _, m := range avaMasters {
+		if _, ok := exclude[m.ID]; ok {
+			continue
+		}
+		masters = append(masters, m)
+	}
+	return utils.UnwrapNodeList(masters)
 }
 
 // MakeUninstallSteps make uninstall-steps
@@ -216,9 +216,12 @@ func (stepper *GenNode) MakeUninstallSteps(metadata *component.ExtraMetadata, pa
 	if err != nil {
 		return err
 	}
-	masters := utils.UnwrapNodeList(avaMasters)
+	masters := unwrapAvailableMasters(avaMasters, patchNodes)
+	if len(masters) == 0 {
+		return fmt.Errorf("no existing control-plane node available to serve the drain and etcd steps")
+	}
 	if len(stepper.uninstallSteps) == 0 {
-		args := []string{"--ignore-daemonsets", "--delete-emptydir-data", "--force"}
+		args := []string{"--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=5m"}
 		for _, node := range patchNodes {
 			d := &Drain{}
 			steps, err := d.InitStepper(node.Hostname, args).UninstallSteps([]v1.StepNode{masters[0]})
@@ -228,12 +231,26 @@ func (stepper *GenNode) MakeUninstallSteps(metadata *component.ExtraMetadata, pa
 			stepper.uninstallSteps = append(stepper.uninstallSteps, steps...)
 		}
 
+		if stepper.role == NodeRoleMaster {
+			// Drain first: removing local etcd shuts down the leaving API server
+			// and prevents its kubelet from finishing Pod termination.
+			steps, err := EtcdMemberRemoveSteps(masters[0], patchNodes)
+			if err != nil {
+				return err
+			}
+			stepper.uninstallSteps = append(stepper.uninstallSteps, steps...)
+		}
 		steps, err := KubeadmReset(patchNodes)
 		if err != nil {
 			return err
 		}
 		stepper.uninstallSteps = append(stepper.uninstallSteps, steps...)
 		// worker nodes don't need to remove etcd data dir
+		if stepper.role == NodeRoleMaster {
+			stepper.uninstallSteps = append(stepper.uninstallSteps,
+				doCommandRemoveStep("removeEtcdDataDir", patchNodes,
+					strutil.StringDefaultIfEmpty(EtcdDefaultDataDir, stepper.Cluster.Etcd.DataDir)))
+		}
 		stepper.uninstallSteps = append(stepper.uninstallSteps,
 			doCommandRemoveStep("removeKubeletDataDir", patchNodes, KubeletDefaultDataDir),
 			doCommandRemoveStep("removeDockershimDataDir", patchNodes, DockershimDefaultDataDir),
@@ -249,7 +266,16 @@ func (stepper *GenNode) MakeUninstallSteps(metadata *component.ExtraMetadata, pa
 		}
 		stepper.uninstallSteps = append(stepper.uninstallSteps, steps...)
 
-		// clean CNI config
+		// Remove the leaving cluster's CNI configuration and identity before reuse.
+		for _, cleanup := range []v1.Step{
+			doCommandRemoveStep("cleanCNIConfig", patchNodes, CniDefaultConfigDir),
+			doCommandRemoveStep("removeCNIData", patchNodes, "/var/lib/cni", "/var/lib/calico"),
+		} {
+			cleanup.ErrIgnore = false
+			stepper.uninstallSteps = append(stepper.uninstallSteps, cleanup)
+		}
+
+		// Clean the leaving node's CNI network.
 		steps, err = CleanCNI(metadata, &stepper.Cluster.CNI, &stepper.Cluster.Networking, patchNodes)
 		if err != nil {
 			return err
@@ -260,24 +286,17 @@ func (stepper *GenNode) MakeUninstallSteps(metadata *component.ExtraMetadata, pa
 		stepper.uninstallSteps = append(stepper.uninstallSteps,
 			doCommandRemoveStep("removeKubernetesConfig", patchNodes, K8SDefaultConfigDir))
 		// clear worker /etc/hosts vip domain
-		// sed -i '/apiserver.cluster.local/d' /etc/hosts
-		apiServerDomain := APIServerDomainPrefix + strutil.StringDefaultIfEmpty("cluster.local",
-			stepper.Cluster.Networking.DNSDomain)
-		stepper.uninstallSteps = append(stepper.uninstallSteps, v1.Step{
-			ID:         strutil.GetUUID(),
-			Name:       "clearVIPDomain",
-			Timeout:    metav1.Duration{Duration: 5 * time.Second},
-			ErrIgnore:  true,
-			RetryTimes: 1,
-			Nodes:      patchNodes,
-			Action:     v1.ActionUninstall,
-			Commands: []v1.Command{
-				{
-					Type:         v1.CommandShell,
-					ShellCommand: []string{"bash", "-c", fmt.Sprintf("sed -i '/%s/d' /etc/hosts", apiServerDomain)},
-				},
-			},
-		})
+		stepper.uninstallSteps = append(stepper.uninstallSteps, ClearVIPDomainSteps(*stepper.Cluster, patchNodes)...)
+
+		// refresh the API server virtual service on the remaining workers with
+		// the reduced master list after the control-plane node left
+		if stepper.role == NodeRoleMaster && stepper.Cluster.Networking.WorkerNodeVip != "" && len(metadata.Workers) > 0 {
+			steps, err = LvsCareRefreshSteps(stepper.Cluster, metadata, utils.UnwrapNodeList(metadata.Workers), patchNodes)
+			if err != nil {
+				return err
+			}
+			stepper.uninstallSteps = append(stepper.uninstallSteps, steps...)
+		}
 
 	}
 
@@ -292,6 +311,31 @@ func (stepper *GenNode) GetSteps(action v1.StepAction) []v1.Step {
 		return stepper.uninstallSteps
 	}
 	return nil
+}
+
+// ClearVIPDomainSteps removes the apiserver domain entry the node carries in
+// /etc/hosts; the rejoin chain rewrites it. Exported for the ConvertNodes
+// demote flow which tears the control plane down before rejoining as worker.
+func ClearVIPDomainSteps(cluster v1.Cluster, nodes []v1.StepNode) []v1.Step {
+	apiServerDomain := APIServerDomainPrefix + strutil.StringDefaultIfEmpty("cluster.local",
+		cluster.Networking.DNSDomain)
+	return []v1.Step{
+		{
+			ID:         strutil.GetUUID(),
+			Name:       "clearVIPDomain",
+			Timeout:    metav1.Duration{Duration: 5 * time.Second},
+			ErrIgnore:  true,
+			RetryTimes: 1,
+			Nodes:      nodes,
+			Action:     v1.ActionUninstall,
+			Commands: []v1.Command{
+				{
+					Type:         v1.CommandShell,
+					ShellCommand: []string{"bash", "-c", fmt.Sprintf("sed -i '/%s/d' /etc/hosts", apiServerDomain)},
+				},
+			},
+		},
+	}
 }
 
 func (stepper *JoinCmd) InitStepper(criType string) *JoinCmd {
@@ -398,10 +442,67 @@ func (stepper JoinCmd) Install(ctx context.Context, opts component.Options) ([]b
 	}
 	cmd := KubeadmJoinUtil{}
 	cmd.InitStepper(ec.StdOut(), stepper.ContainerRuntime)
-	// bytes, err = json.Marshal(cmd)
-	// format: ${master node join command};${worker node join command}
-	// Work around to split out the worker node join command.
-	return []byte("," + strings.Join(cmd.GetCmd(), " ")), nil
+	workerCmd := strings.Join(cmd.GetCmd(), " ")
+	if !stepper.ControlPlane {
+		// format: ${master node join command};${worker node join command}
+		// Work around to split out the worker node join command.
+		return []byte("," + workerCmd), nil
+	}
+	// Control-plane join needs a certificate key that decrypts the certs
+	// uploaded to the kubeadm-certs secret; refresh the secret and pick up
+	// the fresh key from an existing control-plane member.
+	// The live configuration pins the version and certificate layout. Without
+	// it kubeadm queries the public stable version, even in offline clusters.
+	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf",
+		"-n", "kube-system", "get", "configmap", "kubeadm-config", "-o", "jsonpath={.data.ClusterConfiguration}")
+	if err != nil {
+		return nil, fmt.Errorf("read kubeadm ClusterConfiguration: %w", err)
+	}
+	if strings.TrimSpace(ec.StdOut()) == "" {
+		return nil, fmt.Errorf("kubeadm ClusterConfiguration is empty")
+	}
+	config, err := os.CreateTemp("", "kc-upload-certs-*.yaml")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(config.Name())
+	_, writeErr := config.WriteString(ec.StdOut())
+	closeErr := config.Close()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "kubeadm", "init", "phase", "upload-certs", "--upload-certs", "--config", config.Name())
+	if err != nil {
+		logger.Error("run kubeadm init phase upload-certs error", zap.Error(err), zap.String("stderr", ec.StdErr()))
+		return nil, err
+	}
+	certKey, err := extractCertificateKey(ec.StdOut())
+	if err != nil {
+		logger.Error("extract certificate key error", zap.Error(err), zap.String("output", ec.StdOut()))
+		return nil, err
+	}
+	// KubeadmConfig.Install splits the master join command on spaces and reads
+	// the certificate key at index 9, so the command must not carry extra
+	// flags such as --cri-socket (the join config file pins the socket).
+	masterCmd := fmt.Sprintf("kubeadm join %s --token %s --discovery-token-ca-cert-hash %s --control-plane --certificate-key %s",
+		cmd.ControlPlaneEndpoint, cmd.Token, cmd.DiscoveryHash, certKey)
+	return []byte(masterCmd + "," + workerCmd), nil
+}
+
+var certificateKeyRegex = regexp.MustCompile(`(?i)certificate key:\s*([0-9a-fA-F]{16,})`)
+
+// extractCertificateKey parses the certificate key printed by
+// `kubeadm init phase upload-certs --upload-certs`; the key is printed either
+// on the same line as or the line following the "Using certificate key:" hint.
+func extractCertificateKey(output string) (string, error) {
+	m := certificateKeyRegex.FindStringSubmatch(output)
+	if len(m) < 2 {
+		return "", fmt.Errorf("certificate key not found in upload-certs output")
+	}
+	return m[1], nil
 }
 
 func (stepper JoinCmd) Uninstall(ctx context.Context, opts component.Options) ([]byte, error) {
@@ -410,6 +511,16 @@ func (stepper JoinCmd) Uninstall(ctx context.Context, opts component.Options) ([
 
 func (stepper *Drain) NewInstance() component.ObjectMeta {
 	return &Drain{}
+}
+
+// nodeReady reports the status of the node's Ready condition.
+func (stepper *Drain) nodeReady(ctx context.Context, opts component.Options) (bool, error) {
+	ec, err := cmdutil.RunCmdWithContext(ctx, opts.DryRun, "kubectl", "get", "node", stepper.Hostname,
+		"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(ec.StdOut()) == "True", nil
 }
 
 func (stepper *Drain) Install(ctx context.Context, opts component.Options) (bytes []byte, err error) {
@@ -437,19 +548,19 @@ func (stepper *Drain) Uninstall(ctx context.Context, opts component.Options) (by
 		return
 	}
 
-	ec, err = cmdutil.RunCmdWithContext(
-		ctx,
-		opts.DryRun,
-		"kubectl",
-		"taint",
-		"nodes",
-		stepper.Hostname,
-		"NoExec=true:NoExecute",
-		"--overwrite",
-	)
-	if err != nil {
-		logErrMsg = "kubectl taint node error"
-		return
+	// A node whose runtime is wedged (Ready != True) can never drain cleanly:
+	// its workloads are already gone or stuck, and disruption budgets have no
+	// live pods left to protect. Skip the drain for such nodes — blocking
+	// here would hang the removal until the operation deadline — and delete
+	// the node object, which is what actually completes the removal. For a
+	// Ready node the drain stays mandatory and its failure fails the step.
+	if ready, readyErr := stepper.nodeReady(ctx, opts); readyErr == nil && !ready {
+		logger.Warnf("node %s is not ready, skipping drain and deleting the node object", stepper.Hostname)
+		if ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "kubectl", "delete", "node", stepper.Hostname); err != nil {
+			logErrMsg = "kubectl delete node error"
+			return
+		}
+		return nil, nil
 	}
 
 	cmds := strings.Split(fmt.Sprintf("kubectl drain %s", stepper.Hostname), " ")
@@ -462,9 +573,8 @@ func (stepper *Drain) Uninstall(ctx context.Context, opts component.Options) (by
 	}
 
 	// kubectl delete node ${node_name}
-	_, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "kubectl", "delete", "node", stepper.Hostname)
+	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "kubectl", "delete", "node", stepper.Hostname)
 	if err != nil {
-		// logger.Error("kubectl delete node error", zap.Error(err))
 		logErrMsg = "kubectl delete node error"
 		return
 	}

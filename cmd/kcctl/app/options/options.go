@@ -27,28 +27,24 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"text/template"
 	"time"
 
-	"github.com/subosito/gotenv"
+	"github.com/spf13/pflag"
+	"gopkg.in/yaml.v2"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/util/homedir"
 
 	"github.com/kubeclipper/kubeclipper/pkg/auditing/option"
+	_ "github.com/kubeclipper/kubeclipper/pkg/authentication/identityprovider/oidc"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sliceutil"
-
-	"gopkg.in/yaml.v2"
-	"k8s.io/client-go/util/homedir"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
-
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
-
-	"github.com/spf13/pflag"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 )
 
 var (
@@ -205,10 +201,6 @@ type OpLog struct {
 	Threshold int    `json:"threshold" yaml:"threshold,omitempty"`
 }
 
-type ImageProxy struct {
-	KcImageRepoMirror string `json:"kcImageRepoMirror" yaml:"kcImageRepoMirror,omitempty"`
-}
-
 type Agents map[string]Metadata // key:ip
 
 func (a Agents) ListIP() []string {
@@ -230,6 +222,13 @@ func (a Agents) ExistsByID(id string) bool {
 
 func (a Agents) Delete(id string) {
 	ip := a.idToIP(id)
+	delete(a, ip)
+}
+
+// DeleteByIP removes the entry keyed by the agent host IP. Delete resolves an
+// agent ID to its IP instead; deploy-config maintenance paths key entries by
+// IP and may hold legacy entries without an AgentID.
+func (a Agents) DeleteByIP(ip string) {
 	delete(a, ip)
 }
 
@@ -266,6 +265,7 @@ func (m Metadata) LogPort() (int, error) {
 }
 
 type DeployConfig struct {
+	DefaultImageRegistry       string                         `json:"defaultImageRegistry" yaml:"defaultImageRegistry"`
 	Config                     string                         `json:"-" yaml:"-"`
 	SSHConfig                  *sshutils.SSH                  `json:"ssh" yaml:"ssh,omitempty"`
 	EtcdConfig                 *Etcd                          `json:"etcd" yaml:"etcd,omitempty"`
@@ -275,16 +275,13 @@ type DeployConfig struct {
 	NodeIPDetect               string                         `json:"nodeIPDetect" yaml:"nodeIPDetect,omitempty"`
 	Debug                      bool                           `json:"debug" yaml:"debug,omitempty"`
 	DefaultRegion              string                         `json:"defaultRegion" yaml:"defaultRegion,omitempty"`
+	PackageRegistry            string                         `json:"packageRegistry" yaml:"packageRegistry,omitempty"`
 	ServerPort                 int                            `json:"serverPort" yaml:"serverPort,omitempty"`
 	TLS                        bool                           `json:"tls" yaml:"tls,omitempty"`
-	StaticServerPort           int                            `json:"staticServerPort" yaml:"staticServerPort,omitempty"`
-	StaticServerPath           string                         `json:"staticServerPath" yaml:"staticServerPath,omitempty"`
 	TempDir                    string                         `json:"tempDir" yaml:"tempDir,omitempty"`
-	Pkg                        string                         `json:"pkg" yaml:"pkg,omitempty"`
 	ConsolePort                int                            `json:"consolePort" yaml:"consolePort,omitempty"`
 	AuditOpts                  *option.AuditOptions           `json:"audit" yaml:"audit,omitempty"`
 	OpLog                      *OpLog                         `json:"opLog" yaml:"opLog,omitempty"`
-	ImageProxy                 *ImageProxy                    `json:"imageProxy" yaml:"imageProxy,omitempty"`
 	AuthenticationOpts         *options.AuthenticationOptions `json:"authentication" yaml:"authentication,omitempty"`
 	EtcdHealthCheckTimeout     time.Duration                  `json:"etcdHealthCheckTimeout" yaml:"etcdHealthCheckTimeout,omitempty"`
 	KCServerHealthCheckTimeout time.Duration                  `json:"kcServerHealthCheckTimeout" yaml:"kcServerHealthCheckTimeout,omitempty"`
@@ -338,21 +335,16 @@ func NewDeployOptions() *DeployConfig {
 			MetricsPort: 12381,
 			DataDir:     "/var/lib/kc-etcd",
 		},
-		Debug:            false,
-		DefaultRegion:    "default",
-		ServerPort:       8080,
-		TLS:              true,
-		StaticServerPort: 8081,
-		StaticServerPath: "/opt/kubeclipper-server/resource",
-		TempDir:          config.DefaultPkgPath,
-		AuditOpts:        option.NewAuditOptions(),
-		ConsolePort:      80,
+		Debug:         false,
+		DefaultRegion: "default",
+		ServerPort:    8080,
+		TLS:           true,
+		TempDir:       config.DefaultPkgPath,
+		AuditOpts:     option.NewAuditOptions(),
+		ConsolePort:   80,
 		OpLog: &OpLog{
 			Dir:       "/var/log/kc-agent",
 			Threshold: 1048576,
-		},
-		ImageProxy: &ImageProxy{
-			KcImageRepoMirror: getRepoMirror(),
 		},
 		AuthenticationOpts:         options.NewAuthenticateOptions(),
 		Agents:                     make(Agents),
@@ -379,14 +371,39 @@ func (c *DeployConfig) Complete() error {
 	if err != nil {
 		return err
 	}
-	bytes, err := Omitempty(data)
-	if err != nil {
+	// A top-level initialPassword key is silently dropped by the decode (the
+	// real field lives under authentication) and deploys then fall back to the
+	// built-in default password — reject the mistake instead (R22). Probe the
+	// raw bytes before Omitempty, which strips unknown keys.
+	var probe map[string]any
+	if err := yaml.Unmarshal(data, &probe); err != nil {
 		return err
 	}
+	if _, exists := probe["initialPassword"]; exists {
+		return fmt.Errorf("top-level initialPassword in the deploy config is ignored; " +
+			"put it under authentication.initialPassword or pass --initial-password")
+	}
+	bytes, err := Omitempty(data)
 	err = yaml.Unmarshal(bytes, c)
 	if err != nil {
 		return err
 	}
+	// The file's authentication section replaces the decoded options struct;
+	// restore defaults when it was absent or partial so downstream Validate
+	// never sees nil nested options (R21 deploy panic).
+	if c.AuthenticationOpts == nil {
+		c.AuthenticationOpts = options.NewAuthenticateOptions()
+	}
+	// The Omitempty round-trip above marshals the authentication section
+	// field by field with no omitempty tags, so a section that spells only
+	// some keys comes back with explicit zeros for the rest — and a deployed
+	// server with authenticateRateLimiterMaxTries=0 blocks every login after
+	// the first failure with a counter token that never expires (R24). Treat
+	// zero as "not set" for the operational knobs and restore the built-in
+	// defaults. Credentials (initialPassword, jwtSecret) stay untouched: a
+	// missing password must still be a loud Validate error, never a silent
+	// fallback to the built-in default.
+	c.AuthenticationOpts.RestoreZeroDefaults()
 	// fill default region
 	for ip := range c.Agents {
 		metadata := c.Agents[ip]
@@ -445,15 +462,6 @@ func (c *DeployConfig) Write() error {
 	return nil
 }
 
-// getRepoMirror env variables have a higher priority than .env file
-func getRepoMirror() string {
-	if mirror := os.Getenv("KC_IMAGE_REPO_MIRROR"); mirror != "" {
-		return mirror
-	}
-	_ = gotenv.Load("/etc/kc/kc.env")
-	return os.Getenv("KC_IMAGE_REPO_MIRROR")
-}
-
 func (c *DeployConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.StringVarP(&c.Config, "deploy-config", "c", c.Config, "Path to the config file to use for Deploy.")
 	flags.StringVar(&c.IPDetect, "ip-detect", c.IPDetect, fmt.Sprintf("Kc agent node ip detect method. Used to route between nodes. \n%s", IPDetectDescription))
@@ -462,19 +470,15 @@ func (c *DeployConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.StringVarP(&c.DefaultRegion, "region", "r", c.DefaultRegion, "Kc agent default region")
 	flags.BoolVar(&c.TLS, "tls", c.TLS, "Kc api server  use tls mode")
 	flags.IntVar(&c.ServerPort, "server-port", c.ServerPort, "Kc server port")
-	flags.IntVar(&c.StaticServerPort, "static-server-port", c.StaticServerPort, "Kc static server port")
-	flags.StringVar(&c.StaticServerPath, "static-server-path", c.StaticServerPath, "Kc static server path(absolute path")
 	flags.StringVar(&c.TempDir, "temp-dir", c.TempDir, "Temporary directory used for deployment files (absolute path)")
 	flags.StringSliceVar(&c.ServerIPs, "server", c.ServerIPs, "Kc server ips")
 	flags.IntVar(&c.EtcdConfig.ClientPort, "etcd-port", c.EtcdConfig.ClientPort, "Etcd port")
 	flags.IntVar(&c.EtcdConfig.PeerPort, "etcd-peer-port", c.EtcdConfig.PeerPort, "Etcd peer port")
 	flags.IntVar(&c.EtcdConfig.MetricsPort, "etcd-metric-port", c.EtcdConfig.MetricsPort, "Etcd metric port")
 	flags.StringVar(&c.EtcdConfig.DataDir, "etcd-data-dir", c.EtcdConfig.DataDir, "Etcd data dir(absolute path)")
-	flags.StringVar(&c.Pkg, "pkg", c.Pkg, "Package resource url (path or http url)")
 	flags.IntVar(&c.ConsolePort, "console-port", c.ConsolePort, "kc console port")
 	flags.StringVar(&c.OpLog.Dir, "oplog-dir", c.OpLog.Dir, "kc agent operation log dir")
 	flags.IntVar(&c.OpLog.Threshold, "oplog-threshold", c.OpLog.Threshold, "kc agent operation log single threshold")
-	flags.StringVar(&c.ImageProxy.KcImageRepoMirror, "kc-image-repo-mirror", c.ImageProxy.KcImageRepoMirror, "K8s image repository mirror")
 	flags.DurationVar(&c.EtcdHealthCheckTimeout, "etcd-health-check-timeout", c.EtcdHealthCheckTimeout,
 		"timeout for all KC etcd members to become ready")
 	flags.DurationVar(&c.KCServerHealthCheckTimeout, "kc-server-health-check-timeout", c.KCServerHealthCheckTimeout, "kc server health check timeout, default is 30s")
@@ -495,6 +499,12 @@ func (c *DeployConfig) GetKcServerConfigTemplateContent(ip string) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("template parse failed: %s", err.Error())
 	}
+	oauthOptions, err := yaml.Marshal(c.AuthenticationOpts.OAuthOptions)
+	if err != nil {
+		return "", fmt.Errorf("marshal OAuth options: %w", err)
+	}
+	oauthOptionsYAML := strings.TrimSuffix(string(oauthOptions), "\n")
+	oauthOptionsYAML = "    " + strings.ReplaceAll(oauthOptionsYAML, "\n", "\n    ")
 	// Prefer the local member but allow the server to survive a local etcd outage.
 	etcdEndpoints := []string{net.JoinHostPort(ip, strconv.Itoa(c.EtcdConfig.ClientPort))}
 	for _, host := range c.ServerIPs {
@@ -513,6 +523,7 @@ func (c *DeployConfig) GetKcServerConfigTemplateContent(ip string) (string, erro
 	}
 	data["JwtSecret"] = c.AuthenticationOpts.JwtSecret
 	data["InitialPassword"] = c.AuthenticationOpts.InitialPassword
+	data["OAuthOptions"] = oauthOptionsYAML
 	data["RetentionPeriod"] = c.AuditOpts.RetentionPeriod
 	data["MaximumEntries"] = c.AuditOpts.MaximumEntries
 	data["AuditLevel"] = c.AuditOpts.AuditLevel
@@ -520,8 +531,6 @@ func (c *DeployConfig) GetKcServerConfigTemplateContent(ip string) (string, erro
 	data["AuthenticateRateLimiterDuration"] = c.AuthenticationOpts.AuthenticateRateLimiterDuration
 	data["LoginHistoryMaximumEntries"] = c.AuthenticationOpts.LoginHistoryMaximumEntries
 	data["LoginHistoryRetentionPeriod"] = c.AuthenticationOpts.LoginHistoryRetentionPeriod
-	data["StaticServerPort"] = c.StaticServerPort
-	data["StaticServerPath"] = c.StaticServerPath
 	if c.Debug {
 		data["LogLevel"] = "debug"
 	} else {
@@ -555,7 +564,6 @@ func (c *DeployConfig) GetKcAgentConfigTemplateContent(metadata Metadata) (strin
 	data["AgentLogPort"] = logPort
 	data["IPDetect"] = c.IPDetect
 	data["NodeIPDetect"] = c.NodeIPDetect
-	data["StaticServerAddress"] = fmt.Sprintf("http://%s:%d", c.ServerIPs[0], c.StaticServerPort)
 	data["APIServerEndpoint"] = fmt.Sprintf("https://%s:%d", c.ServerIPs[0], c.ServerPort)
 	data["APIServerCAFile"] = filepath.Join(DefaultKcAgentConfigPath, DefaultAgentPKIPath, "ca.crt")
 	data["AgentCertFile"] = filepath.Join(DefaultKcAgentConfigPath, DefaultAgentPKIPath, "agent.crt")
@@ -567,7 +575,6 @@ func (c *DeployConfig) GetKcAgentConfigTemplateContent(metadata Metadata) (strin
 	}
 	data["OpLogDir"] = c.OpLog.Dir
 	data["OpLogThreshold"] = c.OpLog.Threshold
-	data["KcImageRepoMirror"] = c.ImageProxy.KcImageRepoMirror
 	var buffer bytes.Buffer
 	if err = tmpl.Execute(&buffer, data); err != nil {
 		return "", fmt.Errorf("template execute failed: %s", err.Error())

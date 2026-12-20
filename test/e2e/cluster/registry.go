@@ -24,7 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
-
 	"github.com/kubeclipper/kubeclipper/test/framework"
 
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"

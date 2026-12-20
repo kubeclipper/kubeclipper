@@ -20,14 +20,18 @@ package kubeadm
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/pkg/errors"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apimachineryErrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,18 +40,25 @@ import (
 	kuberuntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/util/rand"
+	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
+	k8sversion "k8s.io/component-base/version"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	agentconfig "github.com/kubeclipper/kubeclipper/pkg/agent/config"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
+	cliutils "github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/clustermanage"
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
+	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
+	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 	tmplutil "github.com/kubeclipper/kubeclipper/pkg/utils/template"
 )
@@ -212,7 +223,7 @@ func (r *Kubeadm) Cleanup(ctx context.Context) error {
 		logger.Warnf("cluster addons %s failed: %v", v1.ActionInstall, err)
 	}
 
-	if err = r.Operator.ClusterWriter.DeleteCluster(ctx, clu.Name); err != nil {
+	if err = r.Operator.ClusterWriter.DeleteCluster(ctx, clu.Name, clu.UID); err != nil {
 		return errors.WithMessagef(err, "delete cluster  %s", clu.Name)
 	}
 
@@ -327,7 +338,12 @@ func (r *Kubeadm) syncNode(ctx context.Context, clu *v1.Cluster) error {
 	}
 
 	for _, no := range addNodes {
-		return errors.Errorf("node(%s) is not registered; run kcctl join before adding it to a cluster", no.ID)
+		// deploy the kc-agent on the joining external node over SSH so it
+		// registers with the platform; the node IP becomes the agent ID
+		// (replaced by the reported node ID after the agent checks in)
+		if err := r.deployKCAgent(ctx, no, clu.Labels[common.LabelTopologyRegion]); err != nil {
+			return errors.WithMessagef(err, "node(%s) deploy kc-agent in kc", no.ID)
+		}
 	}
 	for _, no := range delNodes {
 		if _, isOriginNode := no.Annotations[common.AnnotationOriginNode]; isOriginNode {
@@ -364,6 +380,157 @@ func (r *Kubeadm) markToFree(ctx context.Context, node *v1.Node) error {
 	return err
 }
 
+// deployKCAgent installs the kc-agent on the joining external cluster node via
+// SSH so the node registers with the platform and the import can proceed
+// (restores the pre-migration behavior, adapted to the v2 delivery: the agent
+// binary comes from the package registry and the agent authenticates with a
+// CA-signed agent certificate instead of NATS client certs).
+func (r *Kubeadm) deployKCAgent(ctx context.Context, node *v1.WorkerNode, region string) error {
+	ip := node.ID
+	node.ID = uuid.New().String()
+	log := logger.FromContext(ctx)
+	log.Debugf("beginning deploy kc agent to node agent:%s ip:%s", node.ID, ip)
+
+	deployConfig, err := r.getDeployConfig()
+	if err != nil {
+		return errors.WithMessage(err, "getDeployConfig")
+	}
+
+	originalID, originalRegion, active := r.agentStatus(ip)
+	if originalID != "" {
+		// keep the existing agent identity instead of minting a new one
+		node.ID = originalID
+	}
+	no, nodeErr := r.Operator.NodeLister.Get(originalID)
+	if nodeErr != nil && !apimachineryErrors.IsNotFound(nodeErr) {
+		return nodeErr
+	}
+	if active && no != nil && no.Labels[common.LabelTopologyRegion] == originalRegion {
+		// agent already running and registered in the same region; only the
+		// deploy-config agent list may need updating
+		if !deployConfig.Agents.Exists(ip) {
+			meta := options.Metadata{Region: region, AgentID: node.ID}
+			if err = r.updateDeployConfigAgents(ip, &meta, "add"); err != nil {
+				logger.Errorf("add agent ip to deploy config failed: %v", err)
+				return err
+			}
+		}
+		return nil
+	}
+
+	// 1. install the agent binary for the running server's version tag
+	registryConfig, err := deliveryregistry.Resolve(deployConfig.PackageRegistry)
+	if err != nil {
+		return errors.WithMessage(err, "resolve package registry config")
+	}
+	if err := bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
+		Registry:       deployConfig.PackageRegistry,
+		Arch:           bootstrap.RuntimeArch(),
+		Version:        k8sversion.Get().GitVersion,
+		SSH:            r.ssh(),
+		Hosts:          []string{ip},
+		NeedAgent:      false,
+		RegistryConfig: registryConfig,
+		RemoteTempDir:  deployConfig.TempDir,
+	}); err != nil {
+		return errors.WithMessage(err, "install bootstrap agent from registry")
+	}
+
+	// 2. sign the agent certificate with the platform CA on this server node
+	// and send ca.crt/agent.crt/agent.key to the node
+	if err := r.sendAgentCerts(ip, node.ID); err != nil {
+		return err
+	}
+
+	// 3. write the agent config + systemd unit and start the agent
+	agentConfig, err := deployConfig.GetKcAgentConfigTemplateContent(options.Metadata{Region: region, AgentID: node.ID})
+	if err != nil {
+		return errors.WithMessage(err, "GetKcAgentConfigTemplateContent")
+	}
+	cmdList := []string{
+		sshutils.WrapEcho(config.KcAgentService, "/usr/lib/systemd/system/kc-agent.service"),
+		"mkdir -pv /etc/kubeclipper-agent",
+		sshutils.WrapEcho(agentConfig, "/etc/kubeclipper-agent/kubeclipper-agent.yaml"),
+		"systemctl daemon-reload && systemctl enable kc-agent && systemctl restart kc-agent",
+	}
+	for _, cmd := range cmdList {
+		ret, err := sshutils.SSHCmdWithSudo(r.ssh(), ip, cmd)
+		if err != nil {
+			return errors.WithMessagef(err, "run %s cmd", cmd)
+		}
+		if err = ret.Error(); err != nil {
+			return errors.WithMessage(err, ret.String())
+		}
+	}
+
+	// 4. record the agent in the deploy-config agent list
+	if !deployConfig.Agents.Exists(ip) {
+		meta := options.Metadata{Region: region}
+		if err = r.updateDeployConfigAgents(ip, &meta, "add"); err != nil {
+			logger.Errorf("add agent ip to deploy config failed: %v", err)
+			return err
+		}
+	}
+
+	log.Debugf("deploy kc agent to node agent:%s ip:%s successfully", node.ID, ip)
+	return nil
+}
+
+// sendAgentCerts signs an agent client certificate for the node with the
+// platform CA (read from this server node's PKI directory) and copies the
+// chain to the node's agent config directory.
+func (r *Kubeadm) sendAgentCerts(ip, agentID string) error {
+	caPath := filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath)
+	sources, err := signAgentCerts(caPath, ip, agentID)
+	if err != nil {
+		return err
+	}
+	destination := filepath.Join(options.DefaultKcAgentConfigPath, options.DefaultAgentPKIPath)
+	for _, source := range sources {
+		if err := cliutils.SendPackageV2WithTempDir(r.ssh(), source, []string{ip}, destination, nil, nil, r.deployTempDir()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func signAgentCerts(caPath, ip, agentID string) ([]string, error) {
+	caConfig := certutils.Config{Path: caPath, BaseName: options.Ca, CommonName: options.Ca}
+	caCert, caKey, err := certutils.LoadCaCertAndKeyFromDisk(caConfig)
+	if err != nil {
+		return nil, fmt.Errorf("load KubeClipper CA: %w", err)
+	}
+	altNames := certutils.AltNames{DNSNames: map[string]string{agentID: agentID}, IPs: map[string]net.IP{}}
+	if parsed := net.ParseIP(ip); parsed != nil {
+		altNames.IPs[parsed.String()] = parsed
+	}
+	certConfig := certutils.Config{
+		Path: filepath.Join(caPath, "agents", agentID), BaseName: "agent",
+		CAName: options.Ca, CommonName: "system:kc-agent:" + agentID, Organization: []string{"system:kc-agents"},
+		Year: 100, AltNames: altNames, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}
+	cert, key, err := certutils.NewCaCertAndKeyFromRoot(certConfig, caCert, caKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := certutils.WriteCertAndKey(certConfig.Path, certConfig.BaseName, cert, key); err != nil {
+		return nil, err
+	}
+	return []string{
+		filepath.Join(caPath, options.Ca+".crt"),
+		filepath.Join(certConfig.Path, "agent.crt"),
+		filepath.Join(certConfig.Path, "agent.key"),
+	}, nil
+}
+
+func (r *Kubeadm) deployTempDir() string {
+	deployConfig, err := r.getDeployConfig()
+	if err != nil || strings.TrimSpace(deployConfig.TempDir) == "" {
+		return config.DefaultPkgPath
+	}
+	return deployConfig.TempDir
+}
+
 // drainAgent remote kc-agent for node,and delete node from kc-server
 func (r *Kubeadm) drainAgent(nodeIP, agentID string, ssh *sshutils.SSH) error {
 	// 1. remove agent
@@ -394,7 +561,10 @@ func (r *Kubeadm) drainAgent(nodeIP, agentID string, ssh *sshutils.SSH) error {
 		return errors.WithMessage(err, "getDeployConfig")
 	}
 
-	if deployConfig.Agents.ExistsByID(nodeIP) {
+	// Gate on the IP key: deploy-config entries written before the AgentID
+	// was recorded (or entries whose ID is unknown here) must still be
+	// removable, otherwise the orphan entry leaks into upgrade plans.
+	if deployConfig.Agents.Exists(nodeIP) {
 		err = r.updateDeployConfigAgents(nodeIP, nil, "del")
 		if err != nil {
 			logger.Errorf("add agent ip to deploy config failed: %v", err)
@@ -517,8 +687,7 @@ func (r *Kubeadm) agentStatus(ip string) (id, region string, active bool) {
 		return "", "", true
 	}
 
-	agentConf := &agentconfig.Config{}
-	err = yaml.Unmarshal([]byte(ret.Stdout), agentConf)
+	agentConf, err := agentconfig.LoadFromBytes([]byte(ret.Stdout))
 	if err != nil {
 		logger.Warnf("node(%s) agent agentConf unmarshal failed: %s", ip, err.Error())
 		return "", "", true
@@ -543,7 +712,7 @@ func (r *Kubeadm) updateDeployConfigAgents(ip string, meta *options.Metadata, ac
 	case "add":
 		deployConfig.Agents.Add(ip, *meta)
 	case "del":
-		deployConfig.Agents.Delete(ip)
+		deployConfig.Agents.DeleteByIP(ip)
 	}
 
 	dcData, err := yaml.Marshal(deployConfig)
@@ -588,144 +757,179 @@ func (r *Kubeadm) clusterAddon(ctx context.Context, action v1.StepAction) error 
 	return nil
 }
 
+const providerOwnerAnnotation = "kubeclipper.io/cloudprovider-uid"
+
 func (r *Kubeadm) clusterServiceAccount(ctx context.Context, action v1.StepAction) error {
 	w, err := r.ToWrapper()
 	if err != nil {
 		return err
 	}
-	sa := &corev1.ServiceAccount{}
-	sa.Name = "kc-server"
+	return syncProviderServiceAccount(ctx, w.KubeCli, string(r.Provider.UID), action)
+}
 
-	crb := &rbacv1.ClusterRoleBinding{}
-	crb.Name = "kc-server"
-	crb.RoleRef.Kind = "ClusterRole"
-	crb.RoleRef.Name = "cluster-admin"
-	crb.Subjects = []rbacv1.Subject{{Kind: "ServiceAccount", Name: "kc-server", Namespace: "kube-system"}}
-
-	switch action {
-	case v1.ActionInstall:
-		kcSa, err := w.KubeCli.CoreV1().ServiceAccounts("kube-system").Create(ctx, sa, metav1.CreateOptions{})
-		if err != nil && !strings.Contains(err.Error(), "already exists") {
-			return err
-		}
-		if kcSa.Secrets == nil {
-			logger.Debugf("need to actively create a service account secret token, start now")
-			srt := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: fmt.Sprintf("kc-server-secret-%s", rand.String(4)),
-					Annotations: map[string]string{
-						"kubernetes.io/service-account.name": "kc-server",
-					},
+func syncProviderServiceAccount(ctx context.Context, client kubernetes.Interface, owner string, action v1.StepAction) error {
+	if owner == "" {
+		return fmt.Errorf("provider UID is required for cluster resource ownership")
+	}
+	if action == v1.ActionUninstall {
+		return deleteProviderAccess(ctx, client, owner, "kc-server", "kc-server")
+	}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+		Name: "kc-server", Annotations: map[string]string{providerOwnerAnnotation: owner},
+	}}
+	kcSa, err := client.CoreV1().ServiceAccounts("kube-system").Create(ctx, sa, metav1.CreateOptions{})
+	if apimachineryErrors.IsAlreadyExists(err) {
+		kcSa, err = client.CoreV1().ServiceAccounts("kube-system").Get(ctx, sa.Name, metav1.GetOptions{})
+	}
+	if err != nil {
+		return err
+	}
+	// Existing credentials can belong to the source platform. Never mutate
+	// their secrets or claim them as resources of the importing provider.
+	if kcSa.Annotations[providerOwnerAnnotation] == owner && len(kcSa.Secrets) == 0 {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: fmt.Sprintf("kc-server-secret-%s", rand.String(4)),
+				Annotations: map[string]string{
+					"kubernetes.io/service-account.name": sa.Name,
+					providerOwnerAnnotation:              owner,
 				},
-				Type: "kubernetes.io/service-account-token",
-			}
-			kcSecret, err := w.KubeCli.CoreV1().Secrets("kube-system").Create(ctx, srt, metav1.CreateOptions{})
-			if err != nil && !strings.Contains(err.Error(), "already exists") {
-				return err
-			}
-			logger.Debugf("create kc-server secret")
-			kcSa.Secrets = []corev1.ObjectReference{
-				{
-					Kind:      kcSecret.Kind,
-					Namespace: kcSecret.Namespace,
-					Name:      kcSecret.Name,
-				},
-			}
-			_, err = w.KubeCli.CoreV1().ServiceAccounts("kube-system").Update(ctx, kcSa, metav1.UpdateOptions{})
-			if err != nil {
-				return err
-			}
-			logger.Debugf("update the kc-server service-account")
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ServiceAccount", Name: kcSa.Name, UID: kcSa.UID}},
+			},
+			Type: corev1.SecretTypeServiceAccountToken,
 		}
-		_, err = w.KubeCli.RbacV1().ClusterRoleBindings().Create(ctx, crb, metav1.CreateOptions{})
-		if err != nil && !strings.Contains(err.Error(), "already exists") {
-			return err
+		created, createErr := client.CoreV1().Secrets("kube-system").Create(ctx, secret, metav1.CreateOptions{})
+		if createErr != nil {
+			return createErr
 		}
-	case v1.ActionUninstall:
-		err = w.KubeCli.CoreV1().ServiceAccounts("kube-system").Delete(ctx, sa.Name, metav1.DeleteOptions{})
-		if err != nil && !strings.Contains(err.Error(), "not found") {
-			return err
-		}
-
-		err = w.KubeCli.RbacV1().ClusterRoleBindings().Delete(ctx, crb.Name, metav1.DeleteOptions{})
-		if err != nil && !strings.Contains(err.Error(), "not found") {
+		kcSa.Secrets = []corev1.ObjectReference{{Name: created.Name, Namespace: "kube-system"}}
+		if _, err = client.CoreV1().ServiceAccounts("kube-system").Update(ctx, kcSa, metav1.UpdateOptions{}); err != nil {
 			return err
 		}
 	}
+	crb := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "kc-server", Annotations: map[string]string{providerOwnerAnnotation: owner}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "kc-server", Namespace: "kube-system"}},
+	}
+	_, err = client.RbacV1().ClusterRoleBindings().Create(ctx, crb, metav1.CreateOptions{})
+	if apimachineryErrors.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
+}
 
+func deleteProviderAccess(ctx context.Context, client kubernetes.Interface, owner, saName, bindingName string) error {
+	sa, err := client.CoreV1().ServiceAccounts("kube-system").Get(ctx, saName, metav1.GetOptions{})
+	if err != nil && !apimachineryErrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && sa.Annotations[providerOwnerAnnotation] == owner {
+		if err = client.CoreV1().ServiceAccounts("kube-system").Delete(ctx, saName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &sa.UID}}); err != nil && !apimachineryErrors.IsNotFound(err) {
+			return err
+		}
+	}
+	binding, err := client.RbacV1().ClusterRoleBindings().Get(ctx, bindingName, metav1.GetOptions{})
+	if err != nil && !apimachineryErrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && binding.Annotations[providerOwnerAnnotation] == owner {
+		if err = client.RbacV1().ClusterRoleBindings().Delete(ctx, bindingName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &binding.UID}}); err != nil && !apimachineryErrors.IsNotFound(err) {
+			return err
+		}
+	}
 	return nil
 }
 
-func (r *Kubeadm) kubectlTerminal(ctx context.Context, node KubeNode, action v1.StepAction) error {
-	var cmdList []string
-	switch action {
-	case v1.ActionInstall:
-		dep, err := r.Clientset.AppsV1().Deployments("kube-system").Get(ctx, "kc-kubectl", metav1.GetOptions{})
-		if err != nil && !apimachineryErrors.IsNotFound(err) {
+func (r *Kubeadm) kubectlTerminal(ctx context.Context, _ KubeNode, action v1.StepAction) error {
+	owner := string(r.Provider.UID)
+	if owner == "" {
+		return fmt.Errorf("provider UID is required for terminal resource ownership")
+	}
+	if action == v1.ActionUninstall {
+		return deleteProviderTerminal(ctx, &r.Clientset, owner)
+	}
+	dep, err := r.Clientset.AppsV1().Deployments("kube-system").Get(ctx, "kc-kubectl", metav1.GetOptions{})
+	if err != nil && !apimachineryErrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && (dep.Annotations[providerOwnerAnnotation] != owner || dep.Status.AvailableReplicas >= 1) {
+		return nil
+	}
+	cluster, err := r.Operator.ClusterReader.GetCluster(ctx, r.Config.ClusterName)
+	if err != nil {
+		return err
+	}
+	if cluster.ResolvedImageRegistry == "" {
+		return fmt.Errorf("kubectl terminal extension requires cluster imageRegistry; image tarball loading has been removed")
+	}
+	manifest, err := tmplutil.New().Render(k8s.KubectlPodTemplate, k8s.KubectlTerminal{ImageRegistryAddr: cluster.ResolvedImageRegistry})
+	if err != nil {
+		return err
+	}
+	return createProviderTerminal(ctx, &r.Clientset, owner, manifest)
+}
+
+func createProviderTerminal(ctx context.Context, client kubernetes.Interface, owner, manifest string) error {
+	decoder := yamlutil.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
+	for {
+		var object map[string]interface{}
+		if err := decoder.Decode(&object); err != nil {
+			if err == io.EOF {
+				return nil
+			}
 			return err
 		}
-		if dep.Status.AvailableReplicas >= 1 {
-			return nil
+		if len(object) == 0 {
+			continue
 		}
-
-		deployConfig, err := r.getDeployConfig()
+		data, err := json.Marshal(object)
 		if err != nil {
 			return err
 		}
-
-		exDir := "/tmp/.kc-extension"
-		exImage := fmt.Sprintf("%s/images.tar", exDir)
-
-		// TODO： since there is only one version of the kubectl terminal image at this stage,
-		// it is difficult to match multiple versions of the k8s cluster.
-		// for now, we are using kubectl v1.23.6 as the latest version
-		url := fmt.Sprintf("http://%s:%v/kc-extension/latest/%s", deployConfig.ServerIPs[0], deployConfig.StaticServerPort, node.arch)
-
-		loadImage := ""
-		switch node.cri {
-		case v1.CRIDocker:
-			// docker load -i xxx/images.tar
-			loadImage = fmt.Sprintf("docker load -i %s", exImage)
-		case v1.CRIContainerd:
-			loadImage = fmt.Sprintf("nerdctl -n k8s.io load -i %s", exImage)
+		annotations := map[string]string{providerOwnerAnnotation: owner}
+		switch object["kind"] {
+		case "ServiceAccount":
+			var sa corev1.ServiceAccount
+			if err = json.Unmarshal(data, &sa); err != nil {
+				return err
+			}
+			sa.Annotations = annotations
+			_, err = client.CoreV1().ServiceAccounts("kube-system").Create(ctx, &sa, metav1.CreateOptions{})
+		case "ClusterRoleBinding":
+			var binding rbacv1.ClusterRoleBinding
+			if err = json.Unmarshal(data, &binding); err != nil {
+				return err
+			}
+			binding.Annotations = annotations
+			_, err = client.RbacV1().ClusterRoleBindings().Create(ctx, &binding, metav1.CreateOptions{})
+		case "Deployment":
+			var deployment appsv1.Deployment
+			if err = json.Unmarshal(data, &deployment); err != nil {
+				return err
+			}
+			deployment.Annotations = annotations
+			_, err = client.AppsV1().Deployments("kube-system").Create(ctx, &deployment, metav1.CreateOptions{})
 		default:
-			logger.Warnf("unsupported cri types: ", node.cri)
+			return fmt.Errorf("unsupported kubectl terminal resource kind %v", object["kind"])
 		}
-
-		terminalData, err := tmplutil.New().Render(k8s.KubectlPodTemplate, k8s.KubectlTerminal{})
-		if err != nil {
+		if err != nil && !apimachineryErrors.IsAlreadyExists(err) {
 			return err
 		}
-		yamlFile := filepath.Join(k8s.ManifestDir, "kc-kubectl.yaml")
+	}
+}
 
-		cmdList = []string{
-			fmt.Sprintf("mkdir -p %s", exDir),
-			fmt.Sprintf("curl %s/images.tar.gz -o %s.gz", url, exImage),
-			fmt.Sprintf("gzip -df %s.gz", exImage),
-			loadImage,
-			fmt.Sprintf("mkdir -p %s", k8s.ManifestDir),
-			sshutils.WrapEcho(terminalData, yamlFile),
-			fmt.Sprintf("kubectl apply -f %s", yamlFile),
-		}
-	case v1.ActionUninstall:
-		cmdList = []string{
-			"kubectl delete deploy kc-kubectl -n kube-system",
-			"kubectl delete sa kc-kubectl -n kube-system",
-			"kubectl delete ClusterRoleBinding kc-kubectl-rolebind -n kube-system",
+func deleteProviderTerminal(ctx context.Context, client kubernetes.Interface, owner string) error {
+	dep, err := client.AppsV1().Deployments("kube-system").Get(ctx, "kc-kubectl", metav1.GetOptions{})
+	if err != nil && !apimachineryErrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && dep.Annotations[providerOwnerAnnotation] == owner {
+		if err = client.AppsV1().Deployments("kube-system").Delete(ctx, dep.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &dep.UID}}); err != nil && !apimachineryErrors.IsNotFound(err) {
+			return err
 		}
 	}
-
-	for _, cmd := range cmdList {
-		ret, err := sshutils.SSHCmdWithSudo(r.ssh(), node.ip, cmd)
-		if err != nil {
-			return errors.WithMessagef(err, "run cmd [%s] on node [%s]", cmd, node.ip)
-		}
-		if err = ret.Error(); err != nil {
-			return errors.WithMessage(err, ret.String())
-		}
-	}
-
-	return nil
+	return deleteProviderAccess(ctx, client, owner, "kc-kubectl", "kc-kubectl-rolebind")
 }
 
 const (
@@ -754,19 +958,8 @@ func (r *Kubeadm) patch(clu *v1.Cluster) error {
 }
 
 func (r *Kubeadm) patchCRI(clu *v1.Cluster) error {
-	switch clu.ContainerRuntime.Type {
-	// There is a known issue with k8s, where the node cri version information is incorrect when the cri type is docker
-	case v1.CRIDocker:
-		// The value of the field here is temporarily IP
-		res, err := sshutils.SSHCmdWithSudo(r.ssh(), clu.Masters[0].ID, `docker info | grep 'Server Version:'`)
-		if err != nil {
-			return err
-		}
-		clu.ContainerRuntime.Version = strings.ReplaceAll(res.Stdout, "Server Version:", "")
-		clu.ContainerRuntime.Version = strings.ReplaceAll(clu.ContainerRuntime.Version, " ", "")
-		clu.ContainerRuntime.Version = strings.ReplaceAll(clu.ContainerRuntime.Version, "\n", "")
-	}
-
+	// Only containerd clusters exist since the Docker CRI entry was removed;
+	// no runtime-type specific patching is needed.
 	return nil
 }
 

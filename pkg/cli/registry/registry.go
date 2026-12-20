@@ -21,17 +21,18 @@ package registry
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"text/template"
 	"time"
 
+	containerv1 "github.com/google/go-containerregistry/pkg/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/yaml"
 
@@ -51,6 +52,11 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	deliverybootstrap "github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/packageimage"
+	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -58,42 +64,19 @@ const (
 	longDescription = `
   Docker registry operation.
 
-  Deploy or clean a registry, import KC images, and push, list or delete images.
+  Deploy and manage a Registry. Sync between registries, export releases and import offline bundles.
   Use docker engine API V2, visit the website(https://docs.docker.com/registry/spec/api/) for more information.`
 	registryExample = `
-  # Import images into an existing registry without reinstalling it
-  kcctl registry import --node 10.0.0.111 --pkg kc-amd64.tar.gz
-
-  # Deploy docker registry
-  kcctl registry deploy --pk-file key --node 10.0.0.111 --pkg kc.tar.gz
-  # Deploy docker registry without image load
-  kcctl registry deploy --pk-file key --node 10.0.0.111 --pkg kc.tar.gz --skip-image-load
-  # Clean docker registry
-  kcctl registry clean --pk-file key --node 10.0.0.111
-  # Push docker image to registry
-  kcctl registry push --pk-file key --node 10.0.0.111 --pkg images.tar.gz
-  # List repositories in docker registry
-  kcctl registry list
-  # List repositories with explicit node
-  kcctl registry list --node 10.0.0.111
-  # List images
-  kcctl registry list --type image --name etcd
-  # Delete docker image
-  kcctl registry delete --node 10.0.0.111 --name etcd --tag 1.5.1-0
-
-  Please read 'kcctl registry -h' get more registry flags.`
-	deployLongDescription = `
-  Deploy docker registry.`
-	deployExample = `
-  # Deploy docker registry
-  kcctl registry deploy --pk-file key --node 10.0.0.111 --pkg kc.tar.gz
-  # Deploy docker registry specify data directory
-  kcctl registry deploy --pk-file key --node 10.0.0.111 --pkg kc.tar.gz  --data-root /var/lib/myregistry
-  # Deploy docker registry specify port
-  # If you used custom port,then must specify it in push、list、delete cmd.
-  kcctl registry deploy --pk-file key --node 10.0.0.111 --pkg kc.tar.gz --registry-port 6666
-
-  Please read 'kcctl registry deploy -h' get more registry deploy flags.`
+  KCZONE=global kcctl registry deploy --node 10.0.0.10 --pk-file key
+  kcctl registry sync --release-lock release-lock.yaml --target 10.0.0.10:5000/kubeclipper --target-scheme http
+  kcctl registry export
+  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle ./offline/registry-3.1.1.tar.gz --release-lock release-lock.yaml
+  kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.0.tar.gz --release-lock release-lock.yaml \
+    --target 10.0.0.10:5000/kubeclipper --target-scheme http`
+	deployLongDescription = `Deploy Registry from the bootstrap/registry package, online or from its offline OCI bundle.`
+	deployExample         = `
+  KCZONE=cn kcctl registry deploy --node 10.0.0.10 --pk-file key
+  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle registry-3.1.1.tar.gz --release-lock release-lock.yaml`
 	cleanLongDescription = `
   Clean docker registry by flags.`
 	cleanExample = `
@@ -108,19 +91,6 @@ const (
   kcctl registry clean --pk-file key --node 10.0.0.111  --force
 
   Please read 'kcctl registry clean -h' get more registry clean flags.`
-	pushLongDescription = `
-  Push docker image by flags.`
-	pushExample = `
-  # Push docker image to registry
-  # You can use [docker save  $images > images.tar] or [docker save  $images > images.tar && gzip -f images.tar]  to generate image pkg
-  # example: docker save k8s.gcr.io/pause:3.2 k8s.gcr.io/coredns/coredns:1.6.7 > images.tar
-  # example: docker save k8s.gcr.io/pause:3.2 k8s.gcr.io/coredns/coredns:1.6.7 > images.tar && gzip -f images.tar
-  kcctl registry push --node 10.0.0.111 --pkg images.tar
-  kcctl registry push --node 10.0.0.111 --pkg images.tar.gz
-  # Push using saved config
-  kcctl registry push --pkg images.tar.gz
-
-  Please read 'kcctl registry push -h' get more registry push flags.`
 	listLongDescription = `
   Lists docker repositories or images by flags.`
 	listExample = `
@@ -149,17 +119,20 @@ type RegistryOptions struct {
 	SSHConfig  *sshutils.SSH
 
 	Node string
-	Pkg  string
+
+	PackageRegistry      string
+	PackageRegistryFiles deliveryregistry.FileOptions
+	lockPath             string
+	BundlePath           string
+	Arch                 string
 
 	DataRoot     string
 	RegistryPort int
 
-	Type          string
-	Name          string
-	Tag           string
-	Number        int
-	SkipImageLoad bool
-	TagSuffix     string
+	Type   string
+	Name   string
+	Tag    string
+	Number int
 
 	// tracks which flags were explicitly set by the user
 	nodeChanged     bool
@@ -193,21 +166,26 @@ func NewCmdRegistry(streams options.IOStreams) *cobra.Command {
 		Long:                  longDescription,
 		Example:               registryExample,
 		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 
 	cmd.AddCommand(NewCmdRegistryDeploy(o))
 	cmd.AddCommand(NewCmdRegistryClean(o))
-	cmd.AddCommand(NewCmdRegistryPush(o))
-	cmd.AddCommand(newCmdRegistryImport(o))
+	cmd.AddCommand(NewCmdRegistryExport(o))
 	cmd.AddCommand(NewCmdRegistryList(o))
 	cmd.AddCommand(NewCmdRegistryDelete(o))
+	cmd.AddCommand(NewCmdRegistryImport(o))
+	cmd.AddCommand(NewCmdRegistrySync(o))
+	cmd.AddCommand(NewCmdRegistryVerify(o))
 
 	return cmd
 }
 
 func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "deploy (--user | -u <user>) (--passwd <passwd>) (--pk-file <pk-file>) (--pk-passwd <pk-passwd>) (--node <node>) (--pkg <pkg>) (--data-root <data-root>)  (--registry-port <registry-port>) [flags]",
+		Use:                   "deploy --node <node> [--package-registry <registry> | --bundle <registry.tar.gz>] [flags]",
 		DisableFlagsInUseLine: true,
 		Short:                 "registry deploy",
 		Long:                  deployLongDescription,
@@ -226,14 +204,19 @@ func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 
 	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
 	cmd.Flags().StringVar(&o.Node, "node", o.Node, "node to deploy registry.")
-	cmd.Flags().StringVar(&o.Pkg, "pkg", o.Pkg, "registry service and images pkg.")
+	cmd.Flags().StringVar(&o.PackageRegistry, "package-registry", "", "package registry prefix overriding the KCZONE preset")
+	cmd.Flags().StringVar(&o.lockPath, "release-lock", "", "Trusted local release-lock.yaml (required for locked offline releases)")
+	cmd.Flags().StringVar(&o.BundlePath, "bundle", "", "separate Registry bootstrap OCI bundle")
+	cmd.Flags().StringVar(&o.Arch, "arch", "", "target architecture: amd64 or arm64; detected over SSH when omitted")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.Scheme, "package-registry-scheme", "", "package registry scheme: https or http")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.Username, "package-registry-username", "", "package registry username")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.PasswordFile, "package-registry-password-file", "",
+		"file containing the package registry password")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.CAFile, "package-registry-ca-file", "", "package registry CA certificate file")
 	cmd.Flags().StringVar(&o.DataRoot, "data-root", o.DataRoot, "set registry data root directory.")
 	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "set registry port")
-	cmd.Flags().BoolVar(&o.SkipImageLoad, "skip-image-load", o.SkipImageLoad, "set to skip image load,if set true will skip image load when deploy registry")
-	cmd.Flags().StringVar(&o.TagSuffix, "tag-suffix", o.TagSuffix, "Append a suffix to the final image tag. For example, if the original image is library/busybox:1.36 and you set --tag-suffix=-amd64, the image will be pushed as library/busybox:1.36-amd64. Useful for creating architecture-specific tags in one shot.")
 
 	utils.CheckErr(cmd.MarkFlagRequired("node"))
-	utils.CheckErr(cmd.MarkFlagRequired("pkg"))
 	return cmd
 }
 
@@ -258,66 +241,6 @@ func NewCmdRegistryClean(o *RegistryOptions) *cobra.Command {
 
 	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
 	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry node. If not specified, uses the current registry from config.")
-	return cmd
-}
-
-// Import retries the image phase only. It never changes the remote service.
-func newCmdRegistryImport(o *RegistryOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "import --pkg <kc-total-package>",
-		Short: "Import all supported images from a KC total package into a running registry", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			o.trackChangedFlags(cmd)
-			if err := o.Complete(cmd); err != nil {
-				return err
-			}
-			if err := o.ValidateArgsPush(); err != nil {
-				return err
-			}
-			if !o.healthz(true) {
-				return fmt.Errorf("registry %s is not ready", o.registry())
-			}
-			dir, err := os.MkdirTemp(config.DefaultPkgPath, "kc-images-*")
-			if err != nil {
-				return err
-			}
-			defer os.RemoveAll(dir)
-			if err := o.extractPackage(dir, false); err != nil {
-				return err
-			}
-			return o.loadImages(dir)
-		}}
-	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry host")
-	cmd.Flags().StringVar(&o.Pkg, "pkg", o.Pkg, "KC total package")
-	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "registry port")
-	cmd.Flags().StringVar(&o.TagSuffix, "tag-suffix", o.TagSuffix, "suffix appended to image tags")
-	return cmd
-}
-
-func NewCmdRegistryPush(o *RegistryOptions) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:                   "push [--node <node>] (--pkg <pkg>) [--registry-port <registry-port>] [flags]",
-		DisableFlagsInUseLine: true,
-		Short:                 "registry push image",
-		Long:                  pushLongDescription,
-		Example:               pushExample,
-		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			o.trackChangedFlags(cmd)
-			utils.CheckErr(o.Complete(cmd))
-			utils.CheckErr(o.ValidateArgsPush())
-			if !o.healthPreCheck() {
-				return
-			}
-			utils.CheckErr(o.Push())
-		},
-	}
-
-	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry node. If not specified, uses the current registry from config.")
-	cmd.Flags().StringVar(&o.Pkg, "pkg", o.Pkg, "docker images pkg,use `docker save $images > images.tar && gzip -f images.tar` to generate images.tar.gz")
-	cmd.Flags().StringVar(&o.TagSuffix, "tag-suffix", o.TagSuffix, "Append a suffix to the final image tag. For example, if the original image is library/busybox:1.36 and you set --tag-suffix=-amd64, the image will be pushed as library/busybox:1.36-amd64. Useful for creating architecture-specific tags in one shot.")
-	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "registry port.")
-
-	utils.CheckErr(cmd.MarkFlagRequired("pkg"))
 	return cmd
 }
 
@@ -401,6 +324,7 @@ func (o *RegistryOptions) trackChangedFlags(cmd *cobra.Command) {
 	o.sshUserChanged = cmd.Flags().Changed("user")
 	o.pkFileChanged = cmd.Flags().Changed("pk-file")
 	o.pkPasswdChanged = cmd.Flags().Changed("pk-passwd")
+
 }
 
 // Complete loads registry config and fills in unset options from the matching registry entry.
@@ -440,22 +364,9 @@ func (o *RegistryOptions) ValidateArgs() error {
 	return nil
 }
 
-func (o *RegistryOptions) ValidateArgsPush() error {
-	if o.Node == "" {
-		return fmt.Errorf("--node must be specified, or run 'kcctl registry deploy' first to save registry config")
-	}
-	if o.Pkg == "" {
-		return fmt.Errorf("--pkg must be specified")
-	}
-	return nil
-}
-
 func (o *RegistryOptions) ValidateArgsDeploy() error {
 	if o.SSHConfig.PkFile == "" && o.SSHConfig.Password == "" {
 		return fmt.Errorf("one of --pk-file or --passwd must be specified")
-	}
-	if o.Pkg == "" {
-		return fmt.Errorf("--pkg must be specified")
 	}
 	if o.Node == "" {
 		return fmt.Errorf("--node must be specified")
@@ -463,11 +374,11 @@ func (o *RegistryOptions) ValidateArgsDeploy() error {
 	if !filepath.IsAbs(o.DataRoot) || filepath.Clean(o.DataRoot) == "/" || !utils.SafePackagePath(o.DataRoot) {
 		return fmt.Errorf("invalid registry data directory %q", o.DataRoot)
 	}
-	if !utils.SafePackagePath(utils.PackageName(o.Pkg)) {
-		return fmt.Errorf("invalid package filename")
+	if o.Arch != "" && o.Arch != releasemanifest.ArchAMD64 && o.Arch != releasemanifest.ArchARM64 {
+		return fmt.Errorf("--arch must be amd64 or arm64")
 	}
-	if o.RegistryPort < 1 || o.RegistryPort > 65535 {
-		return fmt.Errorf("invalid registry port %d", o.RegistryPort)
+	if o.BundlePath != "" && (o.PackageRegistry != "" || o.PackageRegistryFiles.Specified()) {
+		return fmt.Errorf("--bundle and package registry options are mutually exclusive")
 	}
 	return nil
 }
@@ -534,13 +445,6 @@ func (o *RegistryOptions) GetKcRegistryConfigTemplateContent() (string, error) {
 	}
 
 	var data = make(map[string]any)
-	// Keep upload signatures valid across service restarts.
-	const registrySecretBytes = 32
-	secret := make([]byte, registrySecretBytes)
-	if _, randomErr := rand.Read(secret); randomErr != nil {
-		return "", fmt.Errorf("generate registry HTTP secret: %w", randomErr)
-	}
-	data["HTTPSecret"] = fmt.Sprintf("%x", secret)
 	data["RegistryPort"] = o.RegistryPort
 	data["DataRoot"] = o.DataRoot
 	var buffer bytes.Buffer
@@ -558,7 +462,7 @@ func (o *RegistryOptions) Install() error {
 		return err
 	}
 	if utils.ParseListeners(listeners)[o.RegistryPort] {
-		return fmt.Errorf("registry port %d on %s is in use, use kcctl registry import to retry image loading", o.RegistryPort, o.Node)
+		return fmt.Errorf("registry port %d on %s is in use", o.RegistryPort, o.Node)
 	}
 
 	for _, existing := range []string{"/etc/kubeclipper-registry/kubeclipper-registry.yaml", "/usr/lib/systemd/system/kc-registry.service",
@@ -567,27 +471,19 @@ func (o *RegistryOptions) Install() error {
 			return fmt.Errorf("cannot confirm that %s is absent on %s, refusing to install registry: %w", existing, o.Node, checkErr)
 		}
 	}
-	dir, err := os.MkdirTemp(config.DefaultPkgPath, "kc-registry-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	if err := o.processPackage(dir); err != nil {
-		return fmt.Errorf("process package error: %s", err.Error())
+	if err := o.installRegistryBinary(); err != nil {
+		return fmt.Errorf("install registry binary error: %s", err.Error())
 	}
 
 	if err := o.deployRegistry(); err != nil {
-		return fmt.Errorf("deploy registry on %s (check journalctl -u kc-registry -b -n 100): %w", o.Node, err)
+		return fmt.Errorf("deploy registry error: %s", err.Error())
 	}
 
-	// Preserve the working endpoint even if loading images fails.
+	// save registry config
 	if err := o.saveRegistryConfigAfterDeploy(); err != nil {
-		logger.Warnf("save registry config failed: %v", err)
+		logger.Warnf("save registry config failed: %s", err.Error())
 	}
-	if err := o.loadImages(dir); err != nil {
-		return fmt.Errorf("image import failed, retry with kcctl registry import --node %s --registry-port %d --pkg <total-package>: %w",
-			o.Node, o.RegistryPort, err)
-	}
+
 	o.printUsage()
 	return nil
 }
@@ -602,7 +498,7 @@ func (o *RegistryOptions) saveRegistryConfigAfterDeploy() error {
 }
 
 func (o *RegistryOptions) printUsage() {
-	success := "deploy registry and push images successfully.\nthere is some tips to visit your repository: \n"
+	success := "deploy registry successfully.\nthere is some tips to visit your repository: \n"
 	usage1 := fmt.Sprintf("\t1. visit http://%s/v2/_catalog\n", o.registry())
 	usage2 := ""
 	if o.RegistryPort != 5000 {
@@ -683,8 +579,7 @@ type Configuration struct {
 
 func (o *RegistryOptions) readConfig() (Configuration, error) {
 	var c Configuration
-	ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node,
-		"sed '/^[[:space:]]*secret:/d' /etc/kubeclipper-registry/kubeclipper-registry.yaml")
+	ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, "cat /etc/kubeclipper-registry/kubeclipper-registry.yaml")
 	if err != nil {
 		return c, err
 	}
@@ -715,41 +610,6 @@ func (o *RegistryOptions) stopRegistry() error {
 			return err
 		}
 	}
-	return nil
-}
-
-func (o *RegistryOptions) Push() error {
-	logger.Info("process package")
-	dir, err := os.MkdirTemp(config.DefaultPkgPath, "kc-push-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	err = utils.SendPackageLocalWithTempDir(o.Pkg, dir, nil, dir)
-	if err != nil {
-		return err
-	}
-	fullPath := filepath.Join(dir, utils.PackageName(o.Pkg))
-
-	if strings.HasSuffix(fullPath, ".tar.gz") {
-		logger.Info("unzip package")
-		if err = sshutils.Cmd("gzip", "-df", fullPath); err != nil {
-			return err
-		}
-		fullPath = strings.ReplaceAll(fullPath, ".tar.gz", ".tar")
-	} else if strings.HasSuffix(fullPath, ".tar") {
-		logger.Info(".tar file,skip unzip package")
-	} else {
-		return fmt.Errorf("unknown package type: %s, only tar, .tar or .tar.gz are supported", fullPath)
-	}
-
-	logger.V(3).Infof("push %s to %s", fullPath, o.registry())
-	logger.Info("waiting for push image")
-	if err = client.Push(fullPath, o.registry(), o.TagSuffix); err != nil {
-		return err
-	}
-	logger.Info("push image successful")
-
 	return nil
 }
 
@@ -817,92 +677,136 @@ func (o *RegistryOptions) listImages() error {
 	return o.PrintFlags.Print(image, o.IOStreams.Out)
 }
 
-func (o *RegistryOptions) extractPackage(dir string, skipImages bool) error {
-	if err := utils.SendPackageLocalWithTempDir(o.Pkg, dir, nil, dir); err != nil {
+func (o *RegistryOptions) installRegistryBinary() error {
+	binaryPath, cleanup, err := o.obtainRegistryBinary()
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
 		return err
 	}
-	args := []string{"-xf", filepath.Join(dir, utils.PackageName(o.Pkg)), "-C", dir}
-	if skipImages {
-		args = append(args, "kc/bin/registry", "kc/release.json", "kc/SHA256SUMS")
-	}
-	if output, err := exec.CommandContext(context.Background(), "tar", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("extract registry: %w: %s", err, output)
-	}
-	if !skipImages {
-		cmd := exec.CommandContext(context.Background(), "sha256sum", "--quiet", "-c", "SHA256SUMS")
-		cmd.Dir = filepath.Join(dir, "kc")
-		if output, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("verify total package: %w: %s", err, output)
-		}
-	}
-	return nil
-}
 
-func (o *RegistryOptions) processPackage(dir string) error {
-	if err := o.extractPackage(dir, o.SkipImageLoad); err != nil {
-		return err
-	}
-	machine, err := sshutils.SSHCmd(o.SSHConfig, o.Node, "uname -m")
-	if err != nil {
-		return err
-	}
-	release, err := os.ReadFile(filepath.Join(dir, "kc", "release.json"))
-	if err != nil {
-		return err
-	}
-	if validationErr := utils.ValidateRelease(string(release), strings.TrimSpace(machine.Stdout)); validationErr != nil {
-		return validationErr
-	}
-	sums, err := os.ReadFile(filepath.Join(dir, "kc", "SHA256SUMS"))
-	if err != nil {
-		return err
-	}
-	for _, name := range []string{"release.json", "bin/registry"} {
-		if err := utils.VerifyPackageEntry(filepath.Join(dir, "kc"), string(sums), name); err != nil {
-			return err
-		}
-	}
-	file := filepath.Join(dir, "kc", "bin", "registry")
-	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return fmt.Errorf("missing or empty kc/bin/registry")
-	}
+	logger.V(3).Info("send registry binary file")
 	chmod := "chmod +x /usr/local/bin/registry"
-	return utils.SendPackage(o.SSHConfig, file, []string{o.Node}, "/usr/local/bin", nil, &chmod)
-}
-
-func (o *RegistryOptions) loadImages(dir string) error {
-	if o.SkipImageLoad {
-		return nil
+	if err = utils.SendPackage(o.SSHConfig, binaryPath, []string{o.Node}, "/usr/local/bin", nil, &chmod); err != nil {
+		return err
 	}
-	found := false
-	err := filepath.WalkDir(filepath.Join(dir, "kc", "resource"), func(file string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() && entry.Name() == "kc-extension" {
-			return filepath.SkipDir
-		}
-		matched, matchErr := filepath.Match("images*.tar.gz", entry.Name())
-		if matchErr != nil {
-			return matchErr
-		}
-		if !matched || !entry.Type().IsRegular() {
-			return nil
-		}
-		if output, err := exec.CommandContext(context.Background(), "gzip", "-df", file).CombinedOutput(); err != nil {
-			return fmt.Errorf("extract %s: %w: %s", file, err, output)
-		}
-		found = true
-		return client.Push(strings.TrimSuffix(file, ".gz"), o.registry(), o.TagSuffix)
-	})
-	if err == nil && !found {
-		return fmt.Errorf("no importable image archives in KC package")
-	}
-	return err
+	logger.Info("registry binary installed successfully")
+	return nil
 }
 
 func (o *RegistryOptions) registry() string {
 	return fmt.Sprintf("%s:%v", o.Node, o.RegistryPort)
+}
+
+func (o *RegistryOptions) obtainRegistryBinary() (string, func(), error) {
+	if o.Arch == "" {
+		result, err := sshutils.SSHCmd(o.SSHConfig, o.Node, "uname -m")
+		if err != nil {
+			return "", nil, err
+		}
+		if err := result.Error(); err != nil {
+			return "", nil, err
+		}
+		switch strings.TrimSpace(result.Stdout) {
+		case "x86_64":
+			o.Arch = releasemanifest.ArchAMD64
+		case "aarch64", "arm64":
+			o.Arch = releasemanifest.ArchARM64
+		default:
+			return "", nil, fmt.Errorf("unsupported Registry target architecture %q", result.Stdout)
+		}
+	}
+	ctx := context.Background()
+	if o.BundlePath != "" {
+		bundle, err := releasemanifest.OpenBundleWithLock(ctx, o.BundlePath, o.lockPath)
+		if err != nil {
+			return "", nil, err
+		}
+		defer bundle.Close()
+		image, err := bundle.RegistryImage(o.Arch)
+		if err != nil {
+			return "", nil, err
+		}
+		return extractRegistryPackageBinary(image, o.Arch)
+	}
+	registry, err := source.Registry(o.PackageRegistry)
+	if err != nil {
+		return "", nil, err
+	}
+	var cfg *deliveryregistry.Config
+	if o.PackageRegistryFiles.Specified() {
+		cfg, err = o.PackageRegistryFiles.Resolve(registry)
+	} else {
+		cfg, err = deliveryregistry.Resolve(registry)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	release, err := releasemanifest.BootstrapManifest(ctx, "", registry, o.lockPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return deliverybootstrap.FetchRegistryBinary(ctx, registry, o.Arch, cfg, release)
+}
+
+func extractRegistryPackageBinary(image containerv1.Image, arch string) (binary string, cleanup func(), err error) {
+	manifest, err := packageimage.Read(image)
+	if err != nil {
+		return "", nil, err
+	}
+	if manifest.Kind != "bootstrap" || manifest.Name != "registry" ||
+		manifest.Platform.OS != "linux" || manifest.Platform.Arch != arch {
+		return "", nil, fmt.Errorf("expected bootstrap/registry package for linux/%s", arch)
+	}
+	expected := ""
+	for _, content := range manifest.Contents {
+		if content.Name == "registry" && content.File == "registry" {
+			expected = content.Digest
+		}
+	}
+	if expected == "" {
+		return "", nil, fmt.Errorf("registry package has no registry binary digest")
+	}
+	layer, ok := manifest.Layers["registry"]
+	if !ok {
+		return "", nil, fmt.Errorf("registry binary must be a local package layer")
+	}
+	payload, err := image.LayerByDigest(layer.Digest)
+	if err != nil {
+		return "", nil, err
+	}
+	body, err := payload.Compressed()
+	if err != nil {
+		return "", nil, err
+	}
+	defer body.Close()
+	dir, err := os.MkdirTemp("", "kc-registry-*")
+	if err != nil {
+		return "", nil, err
+	}
+	// SendPackage preserves the basename when copying into /usr/local/bin.
+	path := filepath.Join(dir, "registry")
+	cleanup = func() { _ = os.RemoveAll(dir) }
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	hash := sha256.New()
+	err = layer.Extract(body, "registry", io.MultiWriter(file, hash), 512<<20)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	if fmt.Sprintf("sha256:%x", hash.Sum(nil)) != expected {
+		cleanup()
+		return "", nil, fmt.Errorf("registry binary digest mismatch")
+	}
+	return path, cleanup, nil
 }
 
 func (o *RegistryOptions) listTags(toComplete string) []string {

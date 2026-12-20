@@ -71,7 +71,7 @@ func getSteps(c component.Interface, action v1.StepAction) ([]v1.Step, error) {
 	}
 }
 
-func (h *handler) parseOperationFromCluster(extraMetadata *component.ExtraMetadata, c *v1.Cluster, action v1.StepAction, operator cluster.Operator) (*v1.Operation, error) {
+func (h *handler) parseOperationFromCluster(extraMetadata *component.ExtraMetadata, c *v1.Cluster, action v1.StepAction) (*v1.Operation, error) {
 	var steps []v1.Step
 	region := extraMetadata.Masters[0].Region
 	if c.Labels == nil {
@@ -88,8 +88,12 @@ func (h *handler) parseOperationFromCluster(extraMetadata *component.ExtraMetada
 
 	// Container runtime should be installed on all nodes.
 	ctx := component.WithExtraMetadata(context.TODO(), *extraMetadata)
+	ctx, err := h.withResolvedArtifactPlan(ctx, extraMetadata, c, action)
+	if err != nil {
+		return nil, err
+	}
 	stepNodes := utils.UnwrapNodeList(extraMetadata.GetAllNodes())
-	cSteps, err := clusteroperation.GetCriStep(ctx, c, operator, action, stepNodes)
+	cSteps, err := clusteroperation.BuildCriStep(ctx, c, c.Status.Registries, action, stepNodes)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +197,9 @@ func (h *handler) parseRecoverySteps(c *v1.Cluster, b *v1.Backup, restoreDir str
 }
 
 func getRecoveryStep(c *v1.Cluster, bp *v1.BackupPoint, b *v1.Backup, restoreDir string, masters, workers []component.Node, nodeNames, nodeIPs []string, action v1.StepAction) (steps []v1.Step, err error) {
+	if err = validateBackupPoint(bp); err != nil {
+		return nil, err
+	}
 	meta := component.ExtraMetadata{
 		ClusterName:        c.Name,
 		ClusterStatus:      c.Status.Phase,
@@ -286,7 +293,43 @@ func (h *handler) parseActBackupSteps(c *v1.Cluster, b *v1.Backup, action v1.Ste
 	return steps, nil
 }
 
+// validateBackupPoint rejects backup points whose storage type (or the
+// config block it selects) cannot produce a usable backup store. It guards
+// both the create/update API and the step builders, which otherwise assume
+// the config pointer for the chosen type is present.
+func validateBackupPoint(bp *v1.BackupPoint) error {
+	switch strings.ToLower(bp.StorageType) {
+	case bs.FSStorage:
+		if bp.FsConfig == nil || bp.FsConfig.BackupRootDir == "" {
+			return fmt.Errorf("fs backup point requires fsConfig.backupRootDir")
+		}
+	case bs.S3Storage:
+		if bp.S3Config == nil {
+			return fmt.Errorf("s3 backup point requires s3Config")
+		}
+		if len([]rune(bp.S3Config.Bucket)) <= 3 {
+			return fmt.Errorf("bucket name cannot be shorter than 3 characters")
+		}
+		if bp.S3Config.Endpoint == "" {
+			return fmt.Errorf("s3 backup point requires s3Config.endpoint")
+		}
+		// The S3 client rejects endpoints carrying a scheme with
+		// "Endpoint url cannot have fully qualified paths" only at backup
+		// time; reject it up front instead.
+		if strings.Contains(bp.S3Config.Endpoint, "://") {
+			return fmt.Errorf("s3Config.endpoint must be host[:port] without a scheme (e.g. 172.16.131.146:5003), got %q", bp.S3Config.Endpoint)
+		}
+	default:
+		return fmt.Errorf("unsupported backup storage type %q, only %q and %q are supported",
+			bp.StorageType, bs.FSStorage, bs.S3Storage)
+	}
+	return nil
+}
+
 func getActBackupStep(c *v1.Cluster, b *v1.Backup, bp *v1.BackupPoint, pNode *v1.Node, action v1.StepAction) (steps []v1.Step, err error) {
+	if err = validateBackupPoint(bp); err != nil {
+		return nil, err
+	}
 	var actBackup *k8s.ActBackup
 	meta := component.ExtraMetadata{
 		ClusterName:   c.Name,
@@ -316,6 +359,8 @@ func getActBackupStep(c *v1.Cluster, b *v1.Backup, bp *v1.BackupPoint, pNode *v1
 			BackupFileName:     b.Status.FileName,
 			BackupPointRootDir: bp.FsConfig.BackupRootDir,
 		}
+	default:
+		return nil, fmt.Errorf("unsupported backup point %s storage type %s", bp.Name, bp.StorageType)
 	}
 
 	if err = actBackup.InitSteps(ctx); err != nil {
@@ -373,8 +418,14 @@ func (h *handler) parseAddonStep(ctx context.Context, clu *v1.Cluster, addons []
 			continue
 		}
 		instance := cInterface.NewInstance()
-		if err := json.Unmarshal(comp.Config.Raw, instance); err != nil {
-			return []v1.Step{}, err
+		// An addon without config must still be tearable down: skip the
+		// unmarshal so the component's built-in defaults are used instead of
+		// failing json.Unmarshal on empty raw bytes ("unexpected end of JSON
+		// input", which surfaced as a 500 on uninstall requests).
+		if len(comp.Config.Raw) > 0 {
+			if err := json.Unmarshal(comp.Config.Raw, instance); err != nil {
+				return []v1.Step{}, err
+			}
 		}
 		newComp, ok := instance.(component.Interface)
 		if !ok {
@@ -383,8 +434,13 @@ func (h *handler) parseAddonStep(ctx context.Context, clu *v1.Cluster, addons []
 		if err := h.initComponentExtraCluster(ctx, newComp); err != nil {
 			return []v1.Step{}, err
 		}
-		if err := newComp.Validate(); err != nil {
-			return []v1.Step{}, err
+		// Uninstall steps only tear the component down: they must not require
+		// the addon's connection parameters to still be valid, otherwise a
+		// cluster whose backend moved or a stale config can never be cleaned.
+		if action != v1.ActionUninstall {
+			if err := newComp.Validate(); err != nil {
+				return []v1.Step{}, err
+			}
 		}
 		if err := newComp.InitSteps(ctx); err != nil {
 			return []v1.Step{}, err
@@ -441,7 +497,7 @@ func CreateBasic(serverURL, clusterName, userName string, caCert []byte) *client
 func buildPendingOperation(operationType, operationSponsor, timeout, clusterResourceVersion string, extra interface{}) (v1.PendingOperation, error) {
 	extraData, err := json.Marshal(extra)
 	if err != nil {
-		return v1.PendingOperation{}, nil
+		return v1.PendingOperation{}, err
 	}
 
 	return v1.PendingOperation{

@@ -54,6 +54,8 @@ func NewServerOptions() *ServerOptions {
 func (s *ServerOptions) Flags() (fss cliflag.NamedFlagSets) {
 	fs := fss.FlagSet("generic")
 	s.GenericServerRunOptions.AddFlags(fs, s.GenericServerRunOptions)
+	fs.BoolVar(&s.DNSManagement, "dns-management", s.DNSManagement, "Enable cluster DNS management.")
+	fs.BoolVar(&s.DNSSyncPaused, "dns-sync-paused", s.DNSSyncPaused, "Pause DNS reconciliation while leaving DNS APIs enabled.")
 	s.EtcdOptions.AddFlags(fss.FlagSet("etcd"))
 	s.CacheOptions.AddFlags(fss.FlagSet("cache"))
 	s.LogOptions.AddFlags(fss.FlagSet("log"))

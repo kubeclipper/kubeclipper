@@ -23,20 +23,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
-
-	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
-
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
@@ -46,7 +41,10 @@ import (
 	listerv1 "github.com/kubeclipper/kubeclipper/pkg/client/lister/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/clustermanage"
 	"github.com/kubeclipper/kubeclipper/pkg/clustermanage/kubeadm"
+	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
 	"github.com/kubeclipper/kubeclipper/pkg/component"
+	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
+	ctrl "github.com/kubeclipper/kubeclipper/pkg/controller-runtime"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/client"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/controller"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/handler"
@@ -54,6 +52,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/reconcile"
 	"github.com/kubeclipper/kubeclipper/pkg/controller-runtime/source"
 	opcontroller "github.com/kubeclipper/kubeclipper/pkg/controller/operationv2"
+	"github.com/kubeclipper/kubeclipper/pkg/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	operationv2store "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	operationv2builder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
@@ -63,9 +62,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/cri"
 	k8s "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
 	operationsv1alpha1 "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
-
-	ctrl "github.com/kubeclipper/kubeclipper/pkg/controller-runtime"
-	"github.com/kubeclipper/kubeclipper/pkg/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/strutil"
 )
 
 type ClusterReconciler struct {
@@ -193,7 +190,6 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 
-	// Never expose tentative status changes through the informer cache.
 	clu = clu.DeepCopy()
 	if clu.ObjectMeta.DeletionTimestamp.IsZero() {
 		if !sets.NewString(clu.ObjectMeta.Finalizers...).Has(v1.ClusterFinalizer) {
@@ -215,7 +211,25 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return ctrl.Result{}, nil
 	}
-	if err = r.updateClusterNode(ctx, clu, false); err != nil {
+	if clu.Status.Upgrade != nil {
+		return r.reconcileUpgrade(ctx, clu)
+	}
+	if clu.Annotations[operationv2builder.ComponentPlanAnnotation] != "" {
+		current, readErr := r.ClusterOperator.GetClusterEx(ctx, clu.Name, "")
+		if readErr != nil {
+			return ctrl.Result{}, readErr
+		}
+		if current.UID == clu.UID && current.Annotations[operationv2builder.ComponentPlanAnnotation] != "" {
+			publishErr := operationv2builder.PublishComponentPlan(ctx, current, r.OperationStore)
+			if recordErr := operationv2builder.RecordComponentPublication(ctx, r.ClusterOperator, current, publishErr); recordErr != nil {
+				return ctrl.Result{}, fmt.Errorf("record component publication result: %w", recordErr)
+			}
+			if publishErr != nil {
+				return ctrl.Result{}, publishErr
+			}
+		}
+	}
+	if err = r.updateClusterNode(ctx, clu); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -239,17 +253,25 @@ func (r *ClusterReconciler) finalizeCluster(ctx context.Context, clu *v1.Cluster
 	if r.OperationStore == nil {
 		return fmt.Errorf("operation store is required to finalize cluster deletion")
 	}
-	if err := r.OperationStore.CleanupByTargetUID(ctx, clu.UID); err != nil {
-		return fmt.Errorf("cleanup cluster operation history: %w", err)
-	}
-	if err := r.updateClusterNode(ctx, clu, true); err != nil {
-		return fmt.Errorf("update cluster node: %w", err)
+	// Release node occupation first: the labels are what block re-creating a
+	// cluster on the same nodes, and none of the cleanups below may keep them
+	// held when a failure path (install failed, uninstall impossible) led to
+	// the deletion.
+	if err := r.releaseClusterNodes(ctx, clu.Name); err != nil {
+		return fmt.Errorf("release cluster nodes: %w", err)
 	}
 	cronBackupQuery := &query.Query{
 		FieldSelector: fmt.Sprintf("spec.clusterName=%s", clu.Name),
 	}
 	if err := r.CronBackupWriter.DeleteCronBackupCollection(ctx, cronBackupQuery); err != nil {
 		return fmt.Errorf("delete cronBackup: %w", err)
+	}
+	// Once the cluster object is gone orphan operation history rows are
+	// harmless, while a single stuck non-terminal operation would wedge
+	// finalization forever. Log and continue instead of retrying endlessly.
+	if err := r.OperationStore.CleanupByTargetUID(ctx, clu.UID); err != nil {
+		logger.FromContext(ctx).Error("cleanup cluster operation history failed",
+			zap.String("cluster", clu.Name), zap.String("cluster_uid", string(clu.UID)), zap.Error(err))
 	}
 	finalizers := sets.NewString(clu.Finalizers...)
 	finalizers.Delete(v1.ClusterFinalizer)
@@ -260,47 +282,60 @@ func (r *ClusterReconciler) finalizeCluster(ctx context.Context, clu *v1.Cluster
 	return nil
 }
 
-func (r *ClusterReconciler) updateClusterNode(ctx context.Context, c *v1.Cluster, del bool) error {
-	for _, item := range c.Workers {
-		if err := r.updateNodeRoleLabel(ctx, c.Name, item.ID, common.NodeRoleWorker, del); err != nil && !errors.IsNotFound(err) {
-			return err
-		}
+// releaseClusterNodes clears the cluster-ownership labels from every node
+// still labeled with this cluster. Listing by label instead of iterating the
+// cluster member lists keeps working when members were mutated or partially
+// persisted by the failure that led to the deletion.
+func (r *ClusterReconciler) releaseClusterNodes(ctx context.Context, clusterName string) error {
+	req, err := labels.NewRequirement(common.LabelClusterName, selection.Equals, []string{clusterName})
+	if err != nil {
+		return err
 	}
-	for _, item := range c.Masters {
-		if err := r.updateNodeRoleLabel(ctx, c.Name, item.ID, common.NodeRoleMaster, del); err != nil && !errors.IsNotFound(err) {
+	nodes, err := r.NodeLister.List(labels.NewSelector().Add(*req))
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		if _, ok := node.Labels[common.LabelClusterName]; !ok {
+			continue
+		}
+		node = node.DeepCopy()
+		delete(node.Labels, common.LabelClusterName)
+		delete(node.Labels, common.LabelNodeRole)
+		if _, err := r.NodeWriter.UpdateNode(ctx, node); err != nil && !errors.IsNotFound(err) {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *ClusterReconciler) updateNodeRoleLabel(ctx context.Context, clusterName, nodeName string, role common.NodeRole, del bool) error {
+func (r *ClusterReconciler) updateClusterNode(ctx context.Context, c *v1.Cluster) error {
+	for _, item := range c.Workers {
+		if err := r.updateNodeRoleLabel(ctx, c.Name, item.ID, common.NodeRoleWorker); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
+	}
+	for _, item := range c.Masters {
+		if err := r.updateNodeRoleLabel(ctx, c.Name, item.ID, common.NodeRoleMaster); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *ClusterReconciler) updateNodeRoleLabel(ctx context.Context, clusterName, nodeName string, role common.NodeRole) error {
 	node, err := r.NodeLister.Get(nodeName)
 	if err != nil {
 		return err
 	}
-	if del {
-		// check node role label exist.
-		// if existed, delete label and update node.
-		// if not return direct.
-		if _, ok := node.Labels[common.LabelNodeRole]; !ok {
-			return nil
-		}
-		if v, ok := node.Labels[common.LabelClusterName]; !ok || v != clusterName {
-			return nil
-		}
-		delete(node.Labels, common.LabelNodeRole)
-		delete(node.Labels, common.LabelClusterName)
-	} else {
-		// check node role label exist.
-		// if existed, return direct
-		// if not add label and update node.
-		if _, ok := node.Labels[common.LabelNodeRole]; ok {
-			return nil
-		}
-		node.Labels[common.LabelNodeRole] = string(role)
-		node.Labels[common.LabelClusterName] = clusterName
+	// check node role label exist.
+	// if existed, return direct
+	// if not add label and update node.
+	if _, ok := node.Labels[common.LabelNodeRole]; ok {
+		return nil
 	}
+	node.Labels[common.LabelNodeRole] = string(role)
+	node.Labels[common.LabelClusterName] = clusterName
 
 	if _, err = r.NodeWriter.UpdateNode(ctx, node); err != nil {
 		return err
@@ -309,7 +344,14 @@ func (r *ClusterReconciler) updateNodeRoleLabel(ctx context.Context, clusterName
 }
 
 func (r *ClusterReconciler) syncClusterClient(ctx context.Context, log logger.Logging, c *v1.Cluster) error {
-	if c.Status.Phase == v1.ClusterInstalling || c.Status.Phase == v1.ClusterInstallFailed {
+	switch c.Status.Phase {
+	case v1.ClusterInstalling, v1.ClusterInstallFailed:
+		return nil
+	case v1.ClusterTerminating, v1.ClusterTerminateFailed:
+		// Deleting clusters must not gate on kubeconfig sync. A canceled or
+		// partially created cluster has no kubeconfig; requiring the sync
+		// operation here leaves it Pending behind the cluster execution lock
+		// and permanently wedges cluster deletion.
 		return nil
 	}
 	var (
@@ -518,7 +560,7 @@ func kubeConfigTokenFromTasks(tasks []operationsv1alpha1.OperationTask) (string,
 }
 
 func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Cluster) error {
-	if c.Status.Phase != v1.ClusterRunning {
+	if !c.DeletionTimestamp.IsZero() || (c.Status.Phase != v1.ClusterRunning && c.Status.Phase != v1.ClusterInstalling) {
 		return nil
 	}
 	desired := c.DeepCopy()
@@ -527,6 +569,10 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 		return err
 	}
 	c.ResolvedImageRegistry = desired.ResolvedImageRegistry
+	if c.Status.Phase == v1.ClusterInstalling && !utils.RegistriesEqual(c.Status.Registries, registries) {
+		desired.Status.Registries = registries
+		return r.saveRegistryState(ctx, c, desired)
+	}
 	if c.Status.RegistryOperation == "" && utils.RegistriesEqual(c.Status.Registries, registries) {
 		if len(desired.ContainerRuntime.Registries) == len(c.ContainerRuntime.Registries) {
 			return nil
@@ -534,11 +580,11 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 		return r.saveRegistryState(ctx, c, desired)
 	}
 
-	data, err := json.Marshal(registries)
+	target, err := utils.RegistryTargetHash(registries)
 	if err != nil {
 		return err
 	}
-	target := fmt.Sprintf("%x", sha256.Sum256(data))
+
 	if c.Status.RegistryOperation != "" {
 		op, err := r.registryOperation(ctx, c)
 		if err != nil {
@@ -549,7 +595,7 @@ func (r *ClusterReconciler) updateCRIRegistries(ctx context.Context, c *v1.Clust
 		}
 		if target == c.Status.RegistryTargetHash {
 			if op == nil {
-				return r.dispatchRegistryUpdate(ctx, c, registries)
+				return r.startRegistryUpdate(ctx, c, registries, target)
 			}
 			// Keep the applied state and references intact for an explicit retry.
 			if op.Status.Phase != operationsv1alpha1.OperationSucceeded {
@@ -598,21 +644,10 @@ func (r *ClusterReconciler) registryOperation(ctx context.Context, c *v1.Cluster
 		return nil, err
 	}
 	ref := op.Spec.TargetRef
-	if ref.Kind != "Cluster" || ref.Name != c.Name || ref.UID != c.UID || op.Spec.Action != v1.OperationInstallComponents {
+	if ref.Kind != "Cluster" || ref.Name != c.Name || ref.UID != c.UID || (op.Spec.Action != v1.OperationInstallComponents && op.Spec.Action != v1.OperationUninstallComponents) {
 		return nil, fmt.Errorf("unexpected registry operation %s for cluster %s", id, c.Name)
 	}
 	return op, nil
-}
-
-func (r *ClusterReconciler) startRegistryUpdate(ctx context.Context, c *v1.Cluster, registries []v1.RegistrySpec, target string) error {
-	// Persist the ID before dispatch so a failed creation can reuse it.
-	pending := c.DeepCopy()
-	pending.Status.RegistryOperation = uuid.New().String()
-	pending.Status.RegistryTargetHash = target
-	if err := r.saveRegistryState(ctx, c, pending); err != nil {
-		return err
-	}
-	return r.dispatchRegistryUpdate(ctx, c, registries)
 }
 
 func (r *ClusterReconciler) saveRegistryState(ctx context.Context, c, next *v1.Cluster) error {
@@ -625,26 +660,64 @@ func (r *ClusterReconciler) saveRegistryState(ctx context.Context, c, next *v1.C
 	return nil
 }
 
-func (r *ClusterReconciler) dispatchRegistryUpdate(ctx context.Context, c *v1.Cluster, registries []v1.RegistrySpec) error {
-	nodes, err := r.NodeLister.List(labels.SelectorFromSet(labels.Set{common.LabelClusterName: c.Name}))
+func (r *ClusterReconciler) startRegistryUpdate(ctx context.Context, c *v1.Cluster, registries []v1.RegistrySpec, target string) error {
+	// Only one in-flight CRI-registry operation per cluster: if the
+	// previous one cannot finish (agent gone, node stale), creating
+	// another on every reconcile would pile up operations until the
+	// status update finally succeeds. Skip and let the active one run.
+	if active, err := r.hasActiveCRIRegistryOperation(ctx, c.UID); err != nil {
+		return fmt.Errorf("list active CRI registry operations:%w", err)
+	} else if active {
+		logger.Infof("【cluster-controller】 updateCRIRegistries skip: cluster %s already has an active CRI registry operation", c.Name)
+		return nil
+	}
+
+	clusterSelector, err := labels.NewRequirement(common.LabelClusterName, selection.Equals, []string{c.Name})
 	if err != nil {
-		return fmt.Errorf("list registry nodes: %w", err)
+		return fmt.Errorf("new cluster node selector requirement:%w", err)
 	}
-	if len(nodes) == 0 {
-		return fmt.Errorf("no registry nodes for cluster %s", c.Name)
+	nodes, err := r.NodeLister.List(labels.NewSelector().Add(*clusterSelector))
+	if err != nil {
+		return fmt.Errorf("list cluster nodes: %w", err)
 	}
+
 	step, err := criRegistryUpdateStep(c, registries, nodes)
 	if err != nil {
-		return fmt.Errorf("build registry step: %w", err)
+		return fmt.Errorf("criRegistryUpdateOperation:%w", err)
 	}
-	plan := &v1.Operation{ObjectMeta: metav1.ObjectMeta{Name: c.Status.RegistryOperation, Labels: map[string]string{
+	plan := &v1.Operation{ObjectMeta: metav1.ObjectMeta{Name: uuid.New().String(), Labels: map[string]string{
 		common.LabelClusterName: c.Name, common.LabelOperationAction: v1.OperationInstallComponents,
 	}}, Steps: []v1.Step{*step}}
-	_, err = operationv2builder.CreateFromCore(ctx, r.OperationStore, r.ClusterOperator, c, plan)
-	if err != nil && !errors.IsAlreadyExists(err) {
-		return fmt.Errorf("create CRI registry operation: %w", err)
+	// Compete for the same Cluster resourceVersion as upgrade admission.
+	op, buildErr := operationv2builder.FromCoreOperation(ctx, plan, c, r.ClusterOperator)
+	if buildErr != nil {
+		return buildErr
 	}
-	return nil
+	// Publish the plan atomically with its ID. Only mark these registries
+	// applied once the matching operation has succeeded.
+	pending := c.DeepCopy()
+	if err = operationv2builder.AttachComponentPlan(pending, op); err != nil {
+		return err
+	}
+	pending.Status.RegistryOperation = op.Name
+	pending.Status.RegistryTargetHash = target
+	return r.saveRegistryState(ctx, c, pending)
+}
+
+// hasActiveCRIRegistryOperation reports whether the cluster still has a
+// non-terminal operation targeting it, in which case a new CRI-registry
+// update must not be enqueued.
+func (r *ClusterReconciler) hasActiveCRIRegistryOperation(ctx context.Context, targetUID types.UID) (bool, error) {
+	ops, err := r.OperationStore.ListOperations(ctx, targetUID, "")
+	if err != nil {
+		return false, err
+	}
+	for index := range ops.Items {
+		if !ops.Items[index].Status.Phase.IsTerminal() || ops.Items[index].Spec.RetryGeneration > ops.Items[index].Status.ObservedRetryGeneration {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func CRIRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, nodes []*v1.Node) (*v1.Step, error) {
@@ -659,11 +732,6 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 	allNodes := utils.BuildStepNode(nodes)
 
 	switch cluster.ContainerRuntime.Type {
-	case v1.CRIDocker:
-		identity = cri.DockerInsecureRegistryConfigureIdentity
-		step = &cri.DockerInsecureRegistryConfigure{
-			InsecureRegistry: cri.ToDockerInsecureRegistry(registries),
-		}
 	case v1.CRIContainerd:
 		identity = cri.ManagedRegistryConfigureIdentity
 		containerRunable := &cri.ContainerdRunnable{}
@@ -692,7 +760,7 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 		return nil, fmt.Errorf("step marshal:%w", err)
 	}
 	return &v1.Step{
-		ID:     uuid.New().String(),
+		ID:     strutil.GetUUID(),
 		Name:   "update-cri-registry-config",
 		Nodes:  allNodes,
 		Action: v1.ActionInstall,
@@ -707,26 +775,6 @@ func criRegistryUpdateStep(cluster *v1.Cluster, registries []v1.RegistrySpec, no
 			},
 		},
 	}, nil
-}
-
-// Use scheme and host as unique key
-
-func appendUniqueRegistry(s []v1.RegistrySpec, items ...v1.RegistrySpec) []v1.RegistrySpec {
-	for _, r := range items {
-		key := r.Scheme + r.Host
-		idx, ok := sort.Find(len(s), func(i int) int {
-			return strings.Compare(key, s[i].Scheme+s[i].Host)
-		})
-		if !ok {
-			if idx == len(s) {
-				s = append(s, r)
-			} else {
-				s = append(s[:idx+1], s[idx:]...)
-				s[idx] = r
-			}
-		}
-	}
-	return s
 }
 
 var kubeconfigFormat = `

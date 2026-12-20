@@ -19,13 +19,19 @@
 package v1
 
 import (
+	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
+
+	"github.com/google/go-containerregistry/pkg/name"
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const DefaultImageRegistry = "registry.k8s.io"
+// RegistrySeedConfigDigestAnnotation identifies the last deployed registry configuration.
+const RegistrySeedConfigDigestAnnotation = "kubeclipper.io/package-registry-config-digest"
 
 // +genclient
 // +genclient:nonNamespaced
@@ -41,11 +47,56 @@ type Registry struct {
 }
 
 type RegistrySpec struct {
-	Scheme       string        `json:"scheme,omitempty"`
-	Host         string        `json:"host,omitempty"`
-	SkipVerify   bool          `json:"skipVerify,omitempty"`
-	CA           string        `json:"ca,omitempty"`
-	RegistryAuth *RegistryAuth `json:"auth,omitempty"`
+	// RepositoryPrefix is the optional image repository path beneath Host.
+	RepositoryPrefix string        `json:"repositoryPrefix,omitempty"`
+	Scheme           string        `json:"scheme,omitempty"`
+	Host             string        `json:"host,omitempty"`
+	SkipVerify       bool          `json:"skipVerify,omitempty"`
+	CA               string        `json:"ca,omitempty"`
+	RegistryAuth     *RegistryAuth `json:"auth,omitempty"`
+}
+
+// ParseRegistryAddress separates the OCI endpoint from its repository namespace.
+func ParseRegistryAddress(address string) (RegistrySpec, error) {
+	u, err := url.Parse(strings.TrimSpace(address))
+	if err != nil {
+		return RegistrySpec{}, fmt.Errorf("invalid registry address: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" {
+		return RegistrySpec{}, fmt.Errorf("registry address must be http(s)://host[:port][/repository-prefix], without credentials, query or fragment")
+	}
+	spec := RegistrySpec{Scheme: u.Scheme, Host: u.Host, RepositoryPrefix: strings.TrimPrefix(u.Path, "/")}
+	if err := spec.ValidateImageRepository(); err != nil {
+		return RegistrySpec{}, err
+	}
+	return spec, nil
+}
+
+// ImageRepository returns the image namespace, independently of the CRI endpoint.
+func (r *RegistrySpec) ImageRepository() string {
+	if r.RepositoryPrefix == "" {
+		return r.Host
+	}
+	return r.Host + "/" + r.RepositoryPrefix
+}
+
+// ValidateImageRepository checks the endpoint and optional repository path without rewriting them.
+func (r *RegistrySpec) ValidateImageRepository() error {
+	if _, err := name.NewRegistry(r.Host, name.StrictValidation); err != nil {
+		return fmt.Errorf("invalid registry host %q: %w", r.Host, err)
+	}
+	if r.RepositoryPrefix == "" {
+		return nil
+	}
+	for part := range strings.SplitSeq(r.RepositoryPrefix, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("invalid registry repository prefix %q", r.RepositoryPrefix)
+		}
+	}
+	if _, err := name.NewRepository("registry.invalid/" + r.RepositoryPrefix + "/kc-validation"); err != nil {
+		return fmt.Errorf("invalid registry repository prefix %q: %w", r.RepositoryPrefix, err)
+	}
+	return nil
 }
 
 // RegistryAuth holds credentials for authenticating with a container registry.
@@ -72,7 +123,7 @@ type RegistryList struct {
 	metav1.ListMeta
 
 	// Items is the list of registry.
-	Items []Registry
+	Items []Registry `json:"items"`
 }
 
 func (n *RegistryList) YAMLPrint() ([]byte, error) {
@@ -83,12 +134,11 @@ func (n *RegistryList) YAMLPrint() ([]byte, error) {
 }
 
 func (n *RegistryList) TablePrint() ([]string, [][]string) {
-	headers := []string{"name", "scheme", "host", "skip-tls-verify", "ca", "auth"}
+	headers := []string{"name", "address", "skip-tls-verify", "ca", "auth"}
 	var data [][]string
 	for _, registry := range n.Items {
 		data = append(data, []string{registry.Name,
-			registry.Scheme,
-			registry.Host,
+			registry.Scheme + "://" + registry.ImageRepository(),
 			strconv.FormatBool(registry.SkipVerify),
 			strconv.FormatBool(registry.CA != ""),
 			strconv.FormatBool(registry.RegistryAuth != nil),

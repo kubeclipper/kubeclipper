@@ -27,7 +27,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 
-	nfsprovisioner "github.com/kubeclipper/kubeclipper/pkg/component/nfs"
+	nfscsi "github.com/kubeclipper/kubeclipper/pkg/component/nfscsi"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -63,9 +63,9 @@ var (
 			},
 		},
 		ContainerRuntime: v1.ContainerRuntime{
-			Type:        "docker",
-			Version:     "19.03.12",
-			DataRootDir: "/var/lib/docker",
+			Type:        "containerd",
+			Version:     "1.7.29",
+			DataRootDir: "/var/lib/containerd",
 		},
 		Addons:    addons,
 		KubeProxy: v1.KubeProxy{},
@@ -93,16 +93,16 @@ var (
 	}
 	addons = []v1.Addon{
 		{
-			Name:    "nfs-provisioner",
+			Name:    "nfs-csi",
 			Version: "v1",
-			Config:  runtime.RawExtension{Raw: []byte(`{"scName": "nfs-provisioner-v1"}`)},
+			Config:  runtime.RawExtension{Raw: []byte(`{"scName": "nfs-csi-v1"}`)},
 		},
 	}
 )
 
 func init() {
-	nfs := &nfsprovisioner.NFSProvisioner{}
-	_ = component.Register(fmt.Sprintf(component.RegisterFormat, "nfs-provisioner", "v1"), nfs)
+	nfs := &nfscsi.NFS{}
+	_ = component.Register(fmt.Sprintf(component.RegisterFormat, "nfs-csi", "v1"), nfs)
 
 }
 
@@ -124,7 +124,7 @@ func Test_checkComponents(t *testing.T) {
 					Uninstall: true,
 					Addons: []v1.Addon{
 						{
-							Name:    "nfs-provisioner",
+							Name:    "nfs-csi",
 							Version: "v1",
 						},
 					},
@@ -140,7 +140,7 @@ func Test_checkComponents(t *testing.T) {
 					Uninstall: false,
 					Addons: []v1.Addon{
 						{
-							Name:    "nfs-provisioner",
+							Name:    "nfs-csi",
 							Version: "v1",
 						},
 					},
@@ -192,10 +192,10 @@ func Test_addOrRemoveComponentFromCluster(t *testing.T) {
 					Uninstall: true,
 					Addons: []v1.Addon{
 						{
-							Name:    "nfs-provisioner",
+							Name:    "nfs-csi",
 							Version: "v1",
 							Config: runtime.RawExtension{
-								Raw: []byte(`{"scName": "nfs-provisioner-v1"}`),
+								Raw: []byte(`{"scName": "nfs-csi-v1"}`),
 							},
 						},
 					},
@@ -237,6 +237,45 @@ func Test_addOrRemoveComponentFromCluster(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.Addons, test.want) {
 				t.Errorf(" addOrRemoveComponentFromCluster() error: got %v, want %v", got.Addons, test.want)
+			}
+		})
+	}
+}
+
+func TestDecodeAddonConfigToleratesEmptyRaw(t *testing.T) {
+	type cfg struct {
+		Server string `json:"server"`
+	}
+	var got cfg
+	if err := decodeAddonConfig(nil, &got); err != nil {
+		t.Fatalf("empty raw must decode without error, got %v", err)
+	}
+	if err := decodeAddonConfig([]byte(`{"server":"1.2.3.4"}`), &got); err != nil {
+		t.Fatalf("valid raw must decode, got %v", err)
+	}
+	if got.Server != "1.2.3.4" {
+		t.Fatalf("decoded %+v", got)
+	}
+	if err := decodeAddonConfig([]byte(`{`), &got); err == nil {
+		t.Fatal("invalid raw must still error")
+	}
+}
+
+func TestUninstallEmptyConfigUsesInstalledAddonConfig(t *testing.T) {
+	for _, raw := range []string{"", "{}", "{ }", "null"} {
+		t.Run(raw, func(t *testing.T) {
+			stored := runtime.RawExtension{Raw: []byte(`{"scName":"r46-custom-nfs","serverAddr":"172.16.131.230","sharedPath":"/srv/r46"}`)}
+			cluster := &v1.Cluster{Addons: []v1.Addon{{Name: "nfs-csi", Version: "v1", Config: stored}}}
+			patch := &PatchComponents{Uninstall: true, Addons: []v1.Addon{{Name: "nfs-csi", Version: "v1", Config: runtime.RawExtension{Raw: []byte(raw)}}}}
+			if err := patch.checkComponents(cluster); err != nil {
+				t.Fatal(err)
+			}
+			if string(patch.Addons[0].Config.Raw) != string(stored.Raw) {
+				t.Fatalf("uninstall config = %s, want installed config %s", patch.Addons[0].Config.Raw, stored.Raw)
+			}
+			updated, err := patch.addOrRemoveComponentFromCluster(cluster)
+			if err != nil || len(updated.Addons) != 0 {
+				t.Fatalf("uninstall left addon records: %#v, error: %v", updated.Addons, err)
 			}
 		})
 	}

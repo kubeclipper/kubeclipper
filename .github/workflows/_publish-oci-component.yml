@@ -1,0 +1,266 @@
+name: publish-oci-component
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      version:
+        required: false
+        default: ""
+        type: string
+      architecture:
+        required: false
+        default: amd64
+        type: string
+      registry_prefix:
+        required: false
+        default: ""
+        type: string
+      upload_release_input:
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  # Serialize every writer for one target component/version even when a retry
+  # comes from a different ref. OCI Distribution tags have no portable CAS.
+  group: publish-${{ inputs.component }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      OSS_DOWNLOAD_URL: ${{ vars.OSS_DOWNLOAD_URL || 'https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
+
+      - name: Set up crane
+        uses: imjasonh/setup-crane@v0.7
+
+      - name: Set up QEMU for cross-architecture builds
+        if: inputs.component == 'resource-k8s-extension'
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Resolve component settings
+        id: settings
+        env:
+          INPUT_COMPONENT: ${{ inputs.component }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ARCHITECTURE: ${{ inputs.architecture }}
+          INPUT_REGISTRY_PREFIX: ${{ inputs.registry_prefix }}
+        run: |
+          set -euo pipefail
+          component="$INPUT_COMPONENT"
+          version="$INPUT_VERSION"
+          architecture="${INPUT_ARCHITECTURE:-amd64}"
+          registry_prefix="${INPUT_REGISTRY_PREFIX:-ghcr.io/${{ github.repository_owner }}/kubeclipper}"
+          registry_prefix="$(printf '%s' "$registry_prefix" | tr '[:upper:]' '[:lower:]')"
+
+          case "$component" in
+            bootstrap-kubeclipper|bootstrap-etcd|bootstrap-console|bootstrap-registry|resource-k8s|resource-containerd|resource-k8s-extension|resource-calico|resource-kc-runtime|resource-nfs) ;;
+            *) echo "unsupported component: $component" >&2; exit 1 ;;
+          esac
+          case "$architecture" in
+            amd64) architectures="amd64" ;;
+            arm64) architectures="arm64" ;;
+            all) architectures="amd64 arm64" ;;
+            *) echo "unsupported architecture: $architecture" >&2; exit 1 ;;
+          esac
+          versioned_package=false
+          case "$component" in
+            bootstrap-etcd|bootstrap-console|bootstrap-registry|resource-k8s|resource-containerd|resource-k8s-extension|resource-calico)
+              versioned_package=true
+              architectures="amd64 arm64"
+              ;;
+          esac
+          if [[ -z "$version" ]]; then
+            if [[ "$component" != "bootstrap-kubeclipper" ]]; then
+              echo "version is required for $component" >&2
+              exit 1
+            fi
+            if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+              version="$GITHUB_REF_NAME"
+            elif [[ "$GITHUB_REF_NAME" == "main" || "$GITHUB_REF_NAME" == "master" ]]; then
+              version="latest"
+            else
+              version="$(printf '%s' "$GITHUB_REF_NAME" | sed -E 's#[^A-Za-z0-9_.-]+#-#g; s#^[.-]+##' | cut -c1-128)"
+            fi
+          fi
+          [[ -n "$version" ]] || { echo "resolved version is empty" >&2; exit 1; }
+          if [[ "${version,,}" == "latest" && "$component" != "bootstrap-kubeclipper" ]]; then
+            echo "latest is supported only for bootstrap-kubeclipper" >&2
+            exit 1
+          fi
+          [[ "${registry_prefix%%/*}" == "ghcr.io" ]] || {
+            echo "GitHub Actions publishing currently supports ghcr.io prefixes only" >&2
+            exit 1
+          }
+
+          {
+            echo "component=$component"
+            echo "version=$version"
+            echo "architectures=$architectures"
+            echo "registry_prefix=${registry_prefix%/}"
+            echo "versioned_package=$versioned_package"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure Package Registry client
+        env:
+          REGISTRY_PREFIX: ${{ steps.settings.outputs.registry_prefix }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          jq -n \
+            --arg registry "$REGISTRY_PREFIX" \
+            --arg username "$REGISTRY_USERNAME" \
+            --arg password "$REGISTRY_PASSWORD" \
+            '{registry: $registry, scheme: "https", username: $username, password: $password}' \
+            > "$RUNNER_TEMP/package-registry.json"
+          echo "KC_PACKAGE_REGISTRY_CONFIG=$RUNNER_TEMP/package-registry.json" >> "$GITHUB_ENV"
+
+      - name: Build OCI publishing tools
+        run: |
+          set -euo pipefail
+          tools_dir="$RUNNER_TEMP/kc-publish-tools"
+          mkdir -p "$tools_dir"
+          go build -o "$tools_dir/oci-publish" ./tools/oci-publish
+          echo "KC_OCI_PUBLISH_BIN=$tools_dir/oci-publish" >> "$GITHUB_ENV"
+
+      - name: Build and publish component
+        env:
+          COMPONENT: ${{ steps.settings.outputs.component }}
+          VERSION: ${{ steps.settings.outputs.version }}
+          ARCHITECTURES: ${{ steps.settings.outputs.architectures }}
+          REGISTRY_PREFIX: ${{ steps.settings.outputs.registry_prefix }}
+          CANONICAL_REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}/kubeclipper
+          VERSIONED_PACKAGE: ${{ steps.settings.outputs.versioned_package }}
+          KC_DOWNLOAD_RETRIES: "5"
+          KC_DOWNLOAD_MAX_TIME: "1800"
+          KC_RESOURCE_DIR: ${{ runner.temp }}/kc-resource
+          KC_SOURCE_REVISION: ${{ github.sha }}
+          KC_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$KC_RESOURCE_DIR"
+          if [[ "$VERSIONED_PACKAGE" == true ]]; then
+            scripts/open-packaging/publish-component-release.sh \
+              "$COMPONENT" "${CANONICAL_REGISTRY_PREFIX,,}" "$REGISTRY_PREFIX" "$VERSION"
+            exit 0
+          fi
+          for arch in $ARCHITECTURES; do
+            case "$COMPONENT" in
+              bootstrap-kubeclipper)
+                scripts/open-packaging/publish-bootstrap-kubeclipper.sh --registry-prefix "$REGISTRY_PREFIX" --version "$VERSION" --arch "$arch"
+                ;;
+              resource-kc-runtime)
+                scripts/open-packaging/publish-resource-kc-runtime.sh --image-registry-prefix "$REGISTRY_PREFIX" --version "$VERSION" --arch "$arch"
+                ;;
+              resource-nfs)
+                scripts/open-packaging/publish-resource-nfs.sh --image-registry-prefix "$REGISTRY_PREFIX" --version "$VERSION" --arch "$arch"
+                ;;
+            esac
+          done
+
+      - name: Verify published component
+        env:
+          VERSIONED_PACKAGE: ${{ steps.settings.outputs.versioned_package }}
+          KC_SOURCE_REVISION: ${{ github.sha }}
+          KC_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+          COMPONENT: ${{ steps.settings.outputs.component }}
+          VERSION: ${{ steps.settings.outputs.version }}
+          ARCHITECTURES: ${{ steps.settings.outputs.architectures }}
+          REGISTRY_PREFIX: ${{ steps.settings.outputs.registry_prefix }}
+          KC_RESOURCE_DIR: ${{ runner.temp }}/kc-resource
+        run: |
+          set -euo pipefail
+          ref=""
+          case "$COMPONENT" in
+            bootstrap-kubeclipper) ref="$REGISTRY_PREFIX/package-v2-bootstrap-kubeclipper:$VERSION" ;;
+            bootstrap-etcd) ref="$REGISTRY_PREFIX/package-v2-bootstrap-etcd:$VERSION" ;;
+            # The mirror step verified the pinned Console source, revision and both architectures.
+            bootstrap-console) exit 0 ;;
+            bootstrap-registry) ref="$REGISTRY_PREFIX/package-v2-bootstrap-registry:$VERSION" ;;
+            resource-k8s) ref="$REGISTRY_PREFIX/package-v2-k8s:$VERSION" ;;
+            resource-containerd) ref="$REGISTRY_PREFIX/package-v2-containerd:$VERSION" ;;
+            resource-k8s-extension) ref="$REGISTRY_PREFIX/package-v2-k8s-extension:$VERSION" ;;
+            resource-calico) ref="$REGISTRY_PREFIX/package-v2-calico:$VERSION" ;;
+          esac
+          if [[ -n "$ref" ]]; then
+            for arch in $ARCHITECTURES; do
+              crane digest --platform "linux/$arch" "$ref"
+              config="$(crane config --platform "linux/$arch" "$ref")"
+              jq -e --arg source "$KC_SOURCE_URL" --arg revision "$KC_SOURCE_REVISION" --arg reusable "$VERSIONED_PACKAGE" \
+                '.config.Labels["org.opencontainers.image.source"] == $source and
+                 (if $reusable == "true" then
+                    (.config.Labels["org.opencontainers.image.revision"] | test("^[0-9a-f]{40}$"))
+                  else .config.Labels["org.opencontainers.image.revision"] == $revision end)' <<< "$config"
+            done
+          fi
+          if [[ -f "$KC_RESOURCE_DIR/images.lock" ]]; then
+            while IFS=$'\t' read -r _resource _version arch _source target; do
+              [[ "$arch" == "arch" || -z "$target" ]] && continue
+              case " $ARCHITECTURES " in
+                *" $arch "*) crane digest --platform "linux/$arch" "$target" ;;
+              esac
+            done < "$KC_RESOURCE_DIR/images.lock"
+          fi
+
+      - name: Publish summary
+        env:
+          COMPONENT: ${{ steps.settings.outputs.component }}
+          VERSION: ${{ steps.settings.outputs.version }}
+          ARCHITECTURES: ${{ steps.settings.outputs.architectures }}
+          REGISTRY_PREFIX: ${{ steps.settings.outputs.registry_prefix }}
+        run: |
+          {
+            echo "### OCI component published"
+            echo
+            echo "- Component: \`$COMPONENT\`"
+            echo "- Version/tag: \`$VERSION\`"
+            echo "- Architectures: \`$ARCHITECTURES\`"
+            echo "- Registry prefix: \`$REGISTRY_PREFIX\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release assembly input
+        if: inputs.upload_release_input && !startsWith(steps.settings.outputs.component, 'bootstrap-')
+        uses: actions/upload-artifact@v7
+        with:
+          name: oci-release-input-${{ github.run_id }}-${{ steps.settings.outputs.component }}-${{ steps.settings.outputs.version }}
+          path: ${{ runner.temp }}/kc-resource
+          if-no-files-found: error
+          retention-days: 2

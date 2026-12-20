@@ -1,109 +1,360 @@
+/*
+ * Copyright KubeClipper Authors.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package v1
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/emicklei/go-restful"
 	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	mockcluster "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
+	"github.com/kubeclipper/kubeclipper/pkg/component"
+	"github.com/kubeclipper/kubeclipper/pkg/constatns"
+	delivery "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
+	"github.com/kubeclipper/kubeclipper/pkg/models/core"
+	operationstore "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
-	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
+	"github.com/kubeclipper/kubeclipper/pkg/simple/generic"
 )
+
+func TestClusterCreateRechecksOCIPlanBeforeWriting(t *testing.T) {
+	useUnlockedInventory(t)
+	const registryHost, kubeVersion, criVersion = "registry.example.invalid", "v1.36.4", "2.2.4"
+	node := checkNodeFixture("node-a", "192.168.4.11")
+	node.UID = "node-uid"
+	node.Status.Ipv4DefaultIP = node.Status.NodeIpv4DefaultIP
+	node.Status.NodeInfo.Arch = "amd64"
+	node.Status.NodeInfo.Hostname = node.Name
+	worker := node
+	worker.Name = "node-b"
+	worker.UID = "worker-uid"
+	worker.Status.NodeInfo.Hostname = worker.Name
+	worker.Status.Ipv4DefaultIP = "192.168.4.12"
+	worker.Status.NodeIpv4DefaultIP = worker.Status.Ipv4DefaultIP
+	h, operator := newCheckHandler(t, []v1.Node{node, worker})
+	operator.EXPECT().GetNodeEx(gomock.Any(), worker.Name, gomock.Any()).Return(&worker, nil).AnyTimes()
+	h.genericConfig = &generic.ServerRunOptions{}
+	operator.EXPECT().GetRegistry(gomock.Any(), "kc-package-registry").Return(&v1.Registry{
+		RegistrySpec: v1.RegistrySpec{Host: registryHost, Scheme: "https"},
+	}, nil).AnyTimes()
+	operator.EXPECT().GetNodeEx(gomock.Any(), node.Name, "0").Return(&node, nil).AnyTimes()
+
+	cri := configurePreflightTestDelivery(t, h, registryHost, kubeVersion, criVersion)
+	writes := &preflightOperationStore{}
+	h.operationV2Store = writes
+
+	cluster := checkClusterFixture([]string{"172.25.0.0/16"}, []string{"10.96.0.0/12"}, node.Name)
+	cluster.KubernetesVersion = kubeVersion
+	cluster.Annotations = map[string]string{common.AnnotationOnlyInstallKubernetesComp: "true"}
+	cluster.ContainerRuntime.DataRootDir = "/srv/containerd"
+	cluster.Workers = v1.WorkerNodeList{{ID: worker.Name}}
+	cluster.Etcd.DataDir = "/srv/etcd"
+	body, err := json.Marshal(cluster)
+	require.NoError(t, err)
+	ws := new(restful.WebService).Consumes(restful.MIME_JSON).Produces(restful.MIME_JSON)
+	ws.Route(ws.POST("/clusters").To(h.CreateClusters))
+	api := restful.NewContainer()
+	api.Add(ws)
+
+	const accept = "?acceptPreflightWarnings=true"
+	var original string
+	indexer := h.deliveryIndexer.(*preflightInventory)
+	packages := indexer.inventory.Spec.Packages
+	initial := packages[0].Transport.Digest
+	tests := []struct {
+		change, query string
+		status        v1.PreflightStatus
+		http          int
+	}{
+		{"preview", "?dryRun=true", v1.PreflightWarning, 200},
+		{"invalid", accept, v1.PreflightWarning, 400},
+		{"duplicate", accept, v1.PreflightWarning, 400},
+		{"direct", accept, v1.PreflightFailed, 422},
+		{"direct", accept, v1.PreflightUnverified, 422},
+		{"direct", "", v1.PreflightWarning, 422},
+		{"direct", accept, v1.PreflightWarning, 422},
+		{"direct", accept, v1.PreflightPassed, 422},
+		{"unchanged", "", v1.PreflightWarning, 422},
+		{"tag", accept, v1.PreflightFailed, 422},
+		{"tag", accept, v1.PreflightUnverified, 422},
+		{"tag", accept, v1.PreflightWarning, 409},
+		{"uid", accept, v1.PreflightWarning, 409},
+		{"disk", accept, v1.PreflightWarning, 409},
+		{"input", accept + "&timeout=600", v1.PreflightWarning, 409},
+		{"resolved", "", v1.PreflightPassed, 409},
+		{"noise", accept, v1.PreflightWarning, 200},
+		{"direct", "", v1.PreflightPassed, 200},
+	}
+	for _, tc := range tests {
+		node.UID = "node-uid"
+		packages[0].Transport.Digest = initial
+		if tc.change == "tag" {
+			packages[0].Transport.Digest = "sha256:" + strings.Repeat("d", 64)
+		}
+		if tc.change == "uid" {
+			node.UID = "replacement"
+		}
+		before := writes.created
+		indexer.calls = 0
+		var probes atomic.Int32
+		h.preflightClient = &http.Client{Transport: preflightRoundTripper(func(request *http.Request) (*http.Response, error) {
+			probes.Add(1)
+			var input agentclient.NodePreflightRequest
+			assert.Equal(t, v1.AgentClusterPreflightPath, request.URL.Path)
+			if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+				return nil, err
+			}
+			if input.Containerd == nil {
+				return nil, fmt.Errorf("missing containerd selection")
+			}
+			assert.Equal(t, cri.Transport, input.Containerd.Transport)
+			assert.Equal(t, criVersion, input.Containerd.Version)
+			assert.Equal(t, node.Status.Ipv4DefaultIP == request.URL.Hostname(), input.ControlPlane)
+			if input.ControlPlane {
+				assert.Contains(t, input.DataPaths, cluster.Etcd.DataDir)
+			} else {
+				assert.NotContains(t, input.DataPaths, cluster.Etcd.DataDir)
+			}
+			assert.Contains(t, input.DataPaths, "/srv/containerd")
+			checks := []v1.PreflightCheck{
+				{Name: "cpu", Status: v1.PreflightPassed}, {Name: "memory", Status: tc.status},
+				{Name: "ports", Status: v1.PreflightPassed}, {Name: "glibc", Status: v1.PreflightPassed, Reason: "containerd compatibility"},
+			}
+			for _, path := range input.DataPaths {
+				checks = append(checks, v1.PreflightCheck{Name: "disk", Path: path, Status: v1.PreflightPassed})
+			}
+			if tc.change == "disk" {
+				checks[1].Status = v1.PreflightPassed
+				checks[4].Status = v1.PreflightWarning
+			}
+			if tc.change == "noise" {
+				checks[1].Actual = "1.9 GiB"
+				checks[1].Reason = "translated reason"
+			}
+			data, err := json.Marshal(checks)
+			if err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+		})}
+
+		creates := 0
+		if tc.http == 200 && tc.change != "preview" {
+			operator.EXPECT().GetNodeEx(gomock.Any(), node.Name, "").Return(&node, nil)
+			operator.EXPECT().CreateCluster(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c *v1.Cluster) (*v1.Cluster, error) {
+				creates++
+				require.Equal(t, int32(2), probes.Load(), "a fresh probe must precede persistence")
+				c.UID = "cluster-uid"
+				return c, nil
+			})
+		}
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/clusters"+tc.query, bytes.NewReader(body))
+		request.Header.Set("Content-Type", restful.MIME_JSON)
+		switch tc.change {
+		case "preview", "direct":
+		case "invalid":
+			request.Header.Set(v1.PreflightConfirmationHeader, "v1:zz:zz")
+		case "duplicate":
+			request.Header.Add(v1.PreflightConfirmationHeader, original)
+			request.Header.Add(v1.PreflightConfirmationHeader, original)
+		default:
+			request.Header.Set(v1.PreflightConfirmationHeader, original)
+		}
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, request)
+		require.Equal(t, tc.http, response.Code, response.Body.String())
+		require.Equal(t, creates, writes.created-before)
+		if tc.http == 400 {
+			require.Zero(t, indexer.calls)
+			require.Zero(t, probes.Load())
+			continue
+		}
+		require.Equal(t, 1, indexer.calls, "one inventory resolution per preview or create")
+		require.Equal(t, int32(2), probes.Load())
+		if creates == 0 {
+			var preview v1.ClusterCreatePreview
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+			require.NotNil(t, preview.Confirmation)
+			if tc.change == "preview" {
+				original = preview.Confirmation.HeaderValue()
+				require.True(t, v1.ValidPreflightConfirmation(original))
+			}
+			if tc.http == 409 {
+				require.NotEqual(t, original, preview.Confirmation.HeaderValue())
+				var rejection clusterPreflightRejection
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &rejection))
+				require.Equal(t, "PreflightChanged", rejection.Reason)
+				require.Contains(t, string(rejection.PackagePlan.Raw), packages[0].Transport.Digest)
+			}
+			require.NotNil(t, preview.Preflight)
+			require.Equal(t, tc.status, preview.Preflight.Status)
+			require.Contains(t, response.Body.String(), cri.Transport.Digest)
+		} else {
+			require.Contains(t, response.Body.String(), string(v1.ClusterInstalling))
+		}
+	}
+	require.Equal(t, 2, writes.created)
+}
+
+func configurePreflightTestDelivery(t *testing.T, h *handler, registryHost, kubeVersion, criVersion string) delivery.PackageEntry {
+	t.Helper()
+	policy := delivery.NewSupportPolicy("test")
+	policy.Spec.Policies = []delivery.KubernetesSupportPolicy{{
+		Name: "test", Match: delivery.PolicyMatch{KubernetesVersion: "v1.36.*"},
+		ComponentSlots: []delivery.ComponentSlotRule{{
+			Slot: "cri", Selection: delivery.SelectionOneOf, Required: true,
+			Default: delivery.ComponentChoice{Name: "containerd", Version: criVersion},
+			Options: []delivery.ComponentOption{{Name: "containerd", Kind: "cri", AllowedVersions: []string{criVersion}}},
+		}, {
+			Slot: "k8s-extension", Selection: delivery.SelectionOneOf, Required: true,
+			Default: delivery.ComponentChoice{Name: "k8s-extension", Version: "v1"},
+			Options: []delivery.ComponentOption{{Name: "k8s-extension", Kind: "k8s-extension", AllowedVersions: []string{"v1"}}},
+		}},
+	}}
+	policyData, err := json.Marshal(policy)
+	require.NoError(t, err)
+	h.coreOperator = preflightConfigMaps{
+		configs: map[string]v1.ConfigMap{
+			constatns.DeployConfigConfigMapName:  {Data: map[string]string{constatns.DeployConfigConfigMapKey: "packageRegistry: " + registryHost}},
+			delivery.DeliveryPolicyConfigMapName: {Data: map[string]string{delivery.DeliveryPolicyConfigMapKey: string(policyData)}},
+		},
+	}
+	inventory := delivery.NewPackageInventory("test")
+	component := func(kind, name, version, profile, hexDigit string) delivery.PackageEntry {
+		return delivery.PackageEntry{
+			Kind: kind, Name: name, Version: version, Arch: "amd64", OS: "linux", ContentProfile: profile,
+			Transport: delivery.TransportRef{Type: delivery.TransportOCI,
+				Ref:    registryHost + "/" + delivery.PackageRepository(kind, name) + ":" + version,
+				Digest: "sha256:" + strings.Repeat(hexDigit, 64)},
+			Contents: delivery.ContentsForProfile(profile),
+		}
+	}
+	cri := component("cri", "containerd", criVersion, delivery.ContentProfileRuntime, "c")
+	inventory.Spec.Packages = []delivery.PackageEntry{
+		component("k8s", "k8s", kubeVersion, delivery.ContentProfileK8s, "a"), cri,
+		component("k8s-extension", "k8s-extension", "v1", delivery.ContentProfileExtension, "b"),
+	}
+	h.deliveryIndexer = &preflightInventory{inventory: inventory}
+	return cri
+}
+
+type preflightConfigMaps struct {
+	core.Operator
+	configs map[string]v1.ConfigMap
+}
+
+func (s preflightConfigMaps) GetConfigMap(_ context.Context, name string) (*v1.ConfigMap, error) {
+	cm := s.configs[name]
+	return &cm, nil
+}
+
+type preflightInventory struct {
+	inventory *delivery.PackageInventory
+	calls     int
+}
+
+func (s *preflightInventory) Index(context.Context, string) (*delivery.PackageInventory, error) {
+	s.calls++
+	return s.inventory, nil
+}
 
 type preflightRoundTripper func(*http.Request) (*http.Response, error)
 
-func (f preflightRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
+func (f preflightRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
 }
 
-func TestCreateClusterEnforcesPreflightBeforePersisting(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		path   string
-		status corev1.PreflightStatus
-		want   int
-		writes bool
-	}{
-		{"preview only", "/clusters/preflight", corev1.PreflightPassed, http.StatusOK, false},
-		{"new warnings", "/clusters", corev1.PreflightWarning, http.StatusUnprocessableEntity, false},
-		{"confirmed warning", "/clusters?acceptPreflightWarnings=true", corev1.PreflightWarning, http.StatusInternalServerError, true},
-		{"port conflict cannot be overridden", "/clusters?acceptPreflightWarnings=true", corev1.PreflightFailed, http.StatusUnprocessableEntity, false},
-		{"unverified cannot be overridden", "/clusters?acceptPreflightWarnings=true", corev1.PreflightUnverified, http.StatusUnprocessableEntity, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			operator := mockcluster.NewMockOperator(gomock.NewController(t))
-			c := c1.DeepCopy()
-			c.Masters, c.Workers, c.ImageRegistry = c.Masters[:1], nil, ""
-			c.Annotations = map[string]string{common.AnnotationOnlyInstallKubernetesComp: ""}
-			c.ContainerRuntime = corev1.ContainerRuntime{Type: corev1.CRIContainerd, Version: "2.2.4", DataRootDir: "/data/containerd"}
-			c.KubernetesVersion = "v1.37.0"
-			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: c.Masters[0].ID}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.10", AgentLogPort: 18080}}
-			operator.EXPECT().GetNodeEx(gomock.Any(), node.Name, "0").Return(node, nil).Times(2)
-			operator.EXPECT().GetClusterEx(gomock.Any(), c.Name, "0").Return(nil, apierrors.NewNotFound(corev1.Resource("clusters"), c.Name))
-			operator.EXPECT().ListNodes(gomock.Any(), gomock.Any()).Return(&corev1.NodeList{Items: []corev1.Node{*node}}, nil)
-			if tc.writes {
-				operator.EXPECT().CreateCluster(gomock.Any(), gomock.Any()).Return(nil, errors.New("reached cluster write"))
-			}
-			h := &handler{
-				clusterOperator: operator,
-				preflightClient: &http.Client{Transport: preflightRoundTripper(func(req *http.Request) (*http.Response, error) {
-					if req.URL.Host != "192.0.2.10:18080" || req.URL.Path != corev1.AgentClusterPreflightPath {
-						t.Error("unexpected agent endpoint", req.URL)
-					}
-					var input corev1.NodePreflightRequest
-					if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
-						return nil, err
-					}
-					if !input.ControlPlane || input.ContainerdVersion == nil || *input.ContainerdVersion != "2.2.4" {
-						t.Error("unexpected probe input", input)
-					}
-					ports := corev1.PreflightCheck{Name: "ports", Status: corev1.PreflightPassed}
-					glibc := corev1.PreflightCheck{Name: "glibc", Status: tc.status}
-					if tc.status == corev1.PreflightFailed {
-						ports.Status = corev1.PreflightFailed
-						ports.Reason = "TCP ports already in use: 6443"
-						glibc.Status = corev1.PreflightPassed
-					}
-					checks := []corev1.PreflightCheck{
-						{Name: "cpu", Status: corev1.PreflightPassed},
-						{Name: "memory", Status: corev1.PreflightPassed},
-						ports,
-						glibc,
-					}
-					for _, path := range input.DataPaths {
-						checks = append(checks, corev1.PreflightCheck{Name: "disk", Path: path, Status: corev1.PreflightPassed})
-					}
-					payload, err := json.Marshal(checks)
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(payload))}, err
-				})},
-			}
-			container := restful.NewContainer()
-			container.Add(SetupWebService(h))
-			payload, err := json.Marshal(c)
-			require.NoError(t, err)
-			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/core.kubeclipper.io/v1"+tc.path, bytes.NewReader(payload))
-			request.Header.Set("Content-Type", "application/json")
-			response := httptest.NewRecorder()
-			container.ServeHTTP(response, request)
-			require.Equal(t, tc.want, response.Code, response.Body.String())
-			if tc.writes {
-				require.Contains(t, response.Body.String(), "reached cluster write")
-			} else {
-				require.Contains(t, response.Body.String(), node.Status.Ipv4DefaultIP)
-			}
-			if tc.status == corev1.PreflightFailed {
-				require.Contains(t, response.Body.String(), "TCP ports already in use: 6443")
-			}
-		})
+type preflightOperationStore struct {
+	operationstore.Store
+	created int
+}
+
+func (s *preflightOperationStore) CreateOperation(_ context.Context, op *operations.Operation) (*operations.Operation, error) {
+	s.created++
+	return op, nil
+}
+
+func TestClusterConfirmationCORS(t *testing.T) {
+	api := restful.NewContainer()
+	api.Filter(ClusterConfirmationCORS)
+	api.Add(SetupWebService(nil))
+	req := httptest.NewRequest(http.MethodOptions, "/api/core.kubeclipper.io/v1/clusters", nil)
+	req.Header.Set("Origin", "https://console.example")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "content-type,x-kc-preflight-confirmation")
+	res := httptest.NewRecorder()
+	api.ServeHTTP(res, req)
+	require.Equal(t, 204, res.Code)
+	require.Contains(t, res.Header().Get("Access-Control-Allow-Headers"), v1.PreflightConfirmationHeader)
+	require.Empty(t, res.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestConfirmationIgnoresNoiseAndPreservesMasterOrder(t *testing.T) {
+	c := &v1.Cluster{CertSANs: []string{"a", "b"}, Masters: v1.WorkerNodeList{{ID: "first"}, {ID: "second"}}}
+	c.Status.Registries = []v1.RegistrySpec{{Host: "registry", RegistryAuth: &v1.RegistryAuth{Password: "one"}}}
+	meta := &component.ExtraMetadata{Masters: component.NodeList{{ID: "first", UID: "uid"}}}
+	report := v1.ClusterPreflightReport{Nodes: []v1.NodePreflightResult{{ID: "first", Checks: []v1.PreflightCheck{
+		{Name: "disk", Path: "/data", Status: v1.PreflightWarning, ReasonCode: "BelowRecommended", ThresholdBytes: 42},
+		{Name: "memory", Status: v1.PreflightWarning},
+	}}}}
+	digest := func() v1.PreflightConfirmation {
+		visible, err := previewCluster(c)
+		require.NoError(t, err)
+		require.Nil(t, visible.Status.Registries[0].RegistryAuth)
+		confirm, err := createConfirmation(visible, meta, report, "5400")
+		require.NoError(t, err)
+		return *confirm
 	}
+	a, b := "a", "b"
+	c.ContainerRuntime.Registries = []v1.CRIRegistry{{RegistryRef: &a}, {RegistryRef: &b}}
+	initial := digest()
+	slices.Reverse(c.ContainerRuntime.Registries)
+	c.CreationTimestamp = metav1.Now()
+	c.Status.Registries[0].RegistryAuth.Password = "two"
+	slices.Reverse(c.CertSANs)
+	checks := report.Nodes[0].Checks
+	checks[0].Actual = "10 GiB"
+	checks[0].Expected = "translated"
+	slices.Reverse(checks)
+	require.Equal(t, initial, digest())
+	checks[1].ThresholdBytes++
+	require.NotEqual(t, initial.WarningDigest, digest().WarningDigest)
+	checks[1].ThresholdBytes--
+	checks[1].ReasonCode = "Changed"
+	require.NotEqual(t, initial.WarningDigest, digest().WarningDigest)
+	slices.Reverse(c.Masters)
+	require.NotEqual(t, initial.PlanDigest, digest().PlanDigest)
+	slices.Reverse(c.Masters)
+	c.ResolvedImageRegistry = "registry/team"
+	require.NotEqual(t, initial.PlanDigest, digest().PlanDigest)
 }
