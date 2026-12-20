@@ -24,7 +24,7 @@ jobs:
       - name: Setup Golang with cache
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: '1.26.12'
           cache: true
       - name: Checkfmt
         shell: bash

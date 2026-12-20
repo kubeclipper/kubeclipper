@@ -44,7 +44,7 @@ format-deps:
 		go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2; \
 	fi
 	@if ! command -v goimports >/dev/null 2>&1; then \
-		go install golang.org/x/tools/cmd/goimports@latest; \
+		go install golang.org/x/tools/cmd/goimports@v0.54.0; \
 	fi
 
 checkfmt: format-deps fmt goimports lint
