@@ -1,14 +1,11 @@
 `release-manifest.yaml` is the checked-in tag inventory for the release. Every
 kcctl build embeds it, including the copy inside the bootstrap package.
 
-Regenerate it from the complete resource build using
-`scripts/open-packaging/generate-release-manifest.sh --include-bootstrap --arch all`
-and the desired `--output` path. Qualification compares the assembled inventory
-with this file and verifies every published tag and platform. Release builds
-bind their global registry prefix through the existing source configuration.
-
-The inventory records versions and tags. OCI content digests and offline
-checksums are computed and verified during transport.
+Regenerate it with `python3 scripts/open-packaging/catalog.py --packages ../packages`
+from the KC repository root. The packages checkout must match packagesRevision
+in packaging/resources.yaml. CI runs the same command with --check.
+Qualification verifies the selected tags and platforms and records their
+digests in the release lock.
 
 ## Release locks
 
@@ -22,7 +19,7 @@ and checksum. Obtain both from a trusted channel. A checksum detects damage
 but does not authenticate the publisher.
 
 Keep top-level `lockRequired: true` in packaging/resources.yaml and regenerate
-the embedded inventory for each release using `package-v2-*` repositories.
+the embedded inventory for each release using `package-*` repositories.
 This sets metadata.lockRequired. Leave older inventories unchanged. The lock
 uses SHA-256 over the compact JSON inventory with registry fields cleared
 and sources replaced by their matching relative targets. The order of the

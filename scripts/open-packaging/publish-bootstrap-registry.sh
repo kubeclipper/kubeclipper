@@ -15,13 +15,13 @@ Usage:
   publish-bootstrap-registry.sh [flags]
 
 Publishes:
-  <registry-prefix>/package-v2-bootstrap-registry:<version>
+  <registry-prefix>/package-registry:<version>
 
 Contents:
   registry
 
 Flags:
-  --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper/kubeclipper.
+  --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper.
   --version <version>      distribution registry version. Default: 3.1.1.
   --arch <arch>            Target architecture. Default: go env GOARCH.
   -h, --help               Show this help.

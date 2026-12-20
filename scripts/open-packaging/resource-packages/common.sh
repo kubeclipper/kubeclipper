@@ -74,7 +74,7 @@ publish_resource_package() {
   shift 5
 
   if [[ -n "${KC_PUBLISHED_PACKAGE_DIGEST:-}" ]]; then
-    local target="$registry/package-v2-$name:${KC_PACKAGE_STAGING_TAG:-$version}"
+    local target="$registry/package-$name:${KC_PACKAGE_STAGING_TAG:-$version}"
     local digest
     digest="$(crane digest "$target")"
     [[ "$digest" == "$KC_PUBLISHED_PACKAGE_DIGEST" ]] || die "published package digest mismatch: $target"

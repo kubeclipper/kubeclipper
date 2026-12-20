@@ -57,7 +57,7 @@ func TestRefreshBootstrapInventoryFallsBackWhenCatalogDenied(t *testing.T) {
 		fallbackInventory: fallbackInventory,
 	}
 
-	inventory, err := refreshBootstrapInventory(context.Background(), fake, "ghcr.io/lixd/kubeclipper", deployBootstrapAssets)
+	inventory, err := refreshBootstrapInventory(context.Background(), fake, "ghcr.io/lixd", deployBootstrapAssets)
 	if err != nil {
 		t.Fatalf("refreshBootstrapInventory() = %v, want the fixed-repository fallback to succeed", err)
 	}
@@ -65,10 +65,10 @@ func TestRefreshBootstrapInventoryFallsBackWhenCatalogDenied(t *testing.T) {
 		t.Fatal("the fallback inventory was not used")
 	}
 	want := []string{
-		"package-v2-bootstrap-kubeclipper",
-		"package-v2-bootstrap-etcd",
-		"package-v2-bootstrap-console",
-		"package-v2-bootstrap-registry",
+		"package-kubeclipper",
+		"package-etcd",
+		"package-console",
+		"package-registry",
 	}
 	if len(fake.fallbackRepos) != len(want) {
 		t.Fatalf("fallback repositories = %v, want %v", fake.fallbackRepos, want)

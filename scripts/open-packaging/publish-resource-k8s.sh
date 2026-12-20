@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/resource-packages/common.sh"
 
-registry_prefix="ghcr.io/kubeclipper/kubeclipper"
+registry_prefix="ghcr.io/kubeclipper"
 image_registry_prefix=""
 version="v1.38.0"
 arch="amd64"
@@ -21,11 +21,11 @@ Usage:
   publish-resource-k8s.sh [flags]
 
 Builds and publishes:
-  <registry-prefix>/package-v2-k8s:<version>
+  <registry-prefix>/package-k8s:<version>
   Kubernetes runtime images listed by kubeadm.
 
 Flags:
-  --registry-prefix <ref>       Package Registry prefix. Default: ghcr.io/kubeclipper/kubeclipper.
+  --registry-prefix <ref>       Package Registry prefix. Default: ghcr.io/kubeclipper.
   --image-registry-prefix <ref> Runtime image Registry prefix. Default: --registry-prefix.
   --version <vX.Y.Z>            Kubernetes version. Default: v1.38.0.
   --arch <amd64|arm64>          Target architecture. Default: amd64.

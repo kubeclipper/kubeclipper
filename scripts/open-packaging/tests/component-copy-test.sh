@@ -103,7 +103,7 @@ export COPY_TEST_VERSION=v1.6.1-test
 cat > "$workdir/bin/crane" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-repository=package-v2-bootstrap-etcd
+repository=package-etcd
 canonical="canonical/$repository:$COPY_TEST_VERSION"
 built="$COPY_TEST_BUILD_PREFIX/$repository:$COPY_TEST_TAG"
 case "$1" in
@@ -190,7 +190,7 @@ for target_prefix in candidate canonical; do
   [[ "$(grep -c '^build ' "$workdir/events")" == 2 ]]
   if [[ "$target_prefix" == canonical ]]; then
     [[ -f "$workdir/promoted" && "$(grep -c '^copy ' "$workdir/events")" == 1 ]]
-    grep -Fq "copy $COPY_TEST_BUILD_PREFIX/package-v2-bootstrap-etcd@" "$workdir/events"
+    grep -Fq "copy $COPY_TEST_BUILD_PREFIX/package-etcd@" "$workdir/events"
   else
     [[ ! -f "$workdir/promoted" ]]
     if grep -q '^copy ' "$workdir/events"; then

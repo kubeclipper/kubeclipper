@@ -55,7 +55,7 @@ for item in document["artifacts"]:
     assert "digest" not in item
     assert "sourceRevision" not in item
     assert ":" in item["target"] and "@" not in item["target"]
-assert packages[("bootstrap", "kubeclipper")]["target"] == "package-v2-bootstrap-kubeclipper:v1.8.0"
+assert packages[("bootstrap", "kubeclipper")]["target"] == "package-kubeclipper:v1.8.0"
 assert packages[("k8s", "k8s")]["platforms"] == ["linux/amd64", "linux/arm64"]
 assert len([item for item in document["artifacts"] if item["type"] == "runtime-image"]) == 1
 CHECK

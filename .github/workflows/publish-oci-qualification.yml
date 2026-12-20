@@ -13,40 +13,36 @@ jobs:
   prepare:
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
+      version: ${{ steps.core.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Build qualification publish matrix
-        id: matrix
+      - uses: imjasonh/setup-crane@v0.7
+      - name: Check anonymous access to existing dependencies
+        env:
+          OWNER: ${{ github.repository_owner }}
         run: |
-          set -euo pipefail
-          matrix="$(go run ./tools/release-policy-verify --manifest packaging/resources.yaml --publish-matrix)"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          sudo apt-get update && sudo apt-get install -y python3-yaml
+          export DOCKER_CONFIG="$RUNNER_TEMP/anonymous"
+          mkdir -p "$DOCKER_CONFIG"
+          python3 scripts/open-packaging/qualification-inventory.py "ghcr.io/${OWNER,,}" "$RUNNER_TEMP/preflight.yaml" --preflight
+      - id: core
+        run: |
+          version=$(awk '$1 == "kubeclipperVersion:" {print $2}' packaging/resources.yaml)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     uses: ./.github/workflows/_publish-oci-component.yml
     with:
-      component: ${{ matrix.component }}
-      version: ${{ matrix.version }}
-      architecture: all
-      registry_prefix: ghcr.io/${{ github.repository_owner }}/kubeclipper
-      upload_release_input: true
-    secrets: inherit
+      version: ${{ needs.prepare.outputs.version }}
+      registry_prefix: ghcr.io/${{ github.repository_owner }}
 
   manifest:
     needs: publish
     runs-on: ubuntu-24.04
     env:
-      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}/kubeclipper
+      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -66,32 +62,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-yaml
 
-      - name: Download release assembly inputs
-        uses: actions/download-artifact@v8
-        with:
-          pattern: oci-release-input-${{ github.run_id }}-*
-          path: ${{ runner.temp }}/kc-release
-          merge-multiple: true
-
-      - name: Rebuild merged release metadata
+      - name: Select existing dependencies and qualify the core candidate
         run: |
-          scripts/open-packaging/generate-resource-metadata.sh \
-            --resource-dir "$RUNNER_TEMP/kc-release" \
-            --image-registry "$REGISTRY_PREFIX"
-          echo "RESOURCE_DIR=$RUNNER_TEMP/kc-release" >> "$GITHUB_ENV"
-
-      - name: Generate release tag inventory
-        run: |
-          scripts/open-packaging/generate-release-manifest.sh \
-            --build-manifest packaging/resources.yaml \
-            --resource-dir "$RESOURCE_DIR" \
-            --output "$RESOURCE_DIR/release-manifest.yaml" \
-            --package-registry "$REGISTRY_PREFIX" \
-            --image-registry "$REGISTRY_PREFIX" \
-            --include-bootstrap \
-            --arch all
+          set -euo pipefail
+          RESOURCE_DIR="$RUNNER_TEMP/kc-release"
+          mkdir -p "$RESOURCE_DIR"
+          echo "RESOURCE_DIR=$RESOURCE_DIR" >> "$GITHUB_ENV"
+          python3 scripts/open-packaging/qualification-inventory.py "$REGISTRY_PREFIX" "$RESOURCE_DIR/release-manifest.yaml"
           go run ./tools/release-policy-verify --manifest packaging/resources.yaml --release-manifest "$RESOURCE_DIR/release-manifest.yaml"
-          go run -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-v2-bootstrap-kubeclipper:candidate-$GITHUB_SHA" ./tools/release-lock --manifest "$RESOURCE_DIR/release-manifest.yaml" > "$RESOURCE_DIR/qualification-lock.yaml"
+          go run -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-kubeclipper:candidate-$GITHUB_SHA" ./tools/release-lock --manifest "$RESOURCE_DIR/release-manifest.yaml" > "$RESOURCE_DIR/qualification-lock.yaml"
           KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/open-packaging/verify-release-manifest.sh \
             --manifest "$RESOURCE_DIR/release-manifest.yaml" \
             --release-lock "$RESOURCE_DIR/qualification-lock.yaml" \
@@ -115,7 +94,7 @@ jobs:
       contents: read
       packages: read
     env:
-      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}/kubeclipper
+      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -133,7 +112,7 @@ jobs:
 
       - name: Build kcctl
         run: |
-          go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-v2-bootstrap-kubeclipper:candidate-$GITHUB_SHA -X github.com/kubeclipper/kubeclipper/pkg/delivery/source.GlobalPackageRegistry=$REGISTRY_PREFIX" \
+          go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-kubeclipper:candidate-$GITHUB_SHA -X github.com/kubeclipper/kubeclipper/pkg/delivery/source.GlobalPackageRegistry=$REGISTRY_PREFIX" \
             -o "$RUNNER_TEMP/kcctl" ./cmd/kcctl
 
       - name: Verify embedded export inventory

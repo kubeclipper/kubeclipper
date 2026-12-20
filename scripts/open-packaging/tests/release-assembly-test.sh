@@ -79,14 +79,14 @@ PY
 
 "$ROOT/scripts/open-packaging/generate-resource-metadata.sh" \
   --resource-dir "$workdir/resource" \
-  --image-registry ghcr.io/kubeclipper/kubeclipper
+  --image-registry ghcr.io/kubeclipper
 
 "$ROOT/scripts/open-packaging/generate-release-manifest.sh" \
   --build-manifest "$ROOT/packaging/resources.yaml" \
   --resource-dir "$workdir/resource" \
   --output "$workdir/release.yaml" \
-  --package-registry ghcr.io/kubeclipper/kubeclipper \
-  --image-registry ghcr.io/kubeclipper/kubeclipper \
+  --package-registry ghcr.io/kubeclipper \
+  --image-registry ghcr.io/kubeclipper \
   --include-bootstrap \
   --arch all
 
@@ -108,8 +108,8 @@ with open(release_path, encoding="utf-8") as stream:
 assert release["metadata"]["version"] == build["release"]
 assert "sourceRevision" not in release["metadata"]
 assert release["registries"] == {
-    "package": "ghcr.io/kubeclipper/kubeclipper",
-    "image": "ghcr.io/kubeclipper/kubeclipper",
+    "package": "ghcr.io/kubeclipper",
+    "image": "ghcr.io/kubeclipper",
 }
 
 artifacts = release["artifacts"]
@@ -187,12 +187,12 @@ PATH="$workdir/bin:$PATH" \
   "$ROOT/scripts/open-packaging/verify-release-manifest.sh" \
   --manifest "$workdir/release.yaml" \
   --release-lock "$workdir/release.yaml.lock" \
-  --registry ghcr.io/kubeclipper/kubeclipper
+  --registry ghcr.io/kubeclipper
 
 sed 's/^inventorySHA256:.*/inventorySHA256: incorrect/' "$workdir/release.yaml.lock" > "$workdir/invalid.lock"
 if PATH="$workdir/bin:$PATH" "$ROOT/scripts/open-packaging/verify-release-manifest.sh" \
   --manifest "$workdir/release.yaml" --release-lock "$workdir/invalid.lock" \
-  --registry ghcr.io/kubeclipper/kubeclipper > "$workdir/invalid.log" 2>&1; then
+  --registry ghcr.io/kubeclipper > "$workdir/invalid.log" 2>&1; then
   echo 'verification accepted an unrelated inventory hash' >&2
   exit 1
 fi

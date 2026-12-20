@@ -45,7 +45,7 @@ func transferBundle(t *testing.T, seed int64) *Bundle {
 		image := imagetest.Bootstrap(t, name, "v2.0.11", ArchAMD64, "", data)
 		digest, err := image.Digest()
 		require.NoError(t, err)
-		target := "package-v2-bootstrap-" + name + ":v2.0.11"
+		target := "package-" + name + ":v2.0.11"
 		require.NoError(t, appendBundleContent(path, target, image))
 		m.Artifacts = append(m.Artifacts, Artifact{
 			Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: name, Version: "v2.0.11"},
@@ -148,7 +148,7 @@ func TestSyncFailureCancelsPeerAndStopsDispatch(t *testing.T) {
 	opts.Out = &out
 	_, err := Sync(ctx, b.Manifest, opts)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "inspect target "+opts.Registry+"/package-v2-bootstrap-registry")
+	require.Contains(t, err.Error(), "inspect target "+opts.Registry+"/package-registry")
 	select {
 	case <-canceled:
 	case <-ctx.Done():
@@ -207,7 +207,7 @@ func TestSyncTransferRecovery(t *testing.T) {
 				var interrupted atomic.Bool
 				meter := &transferMeter{delay: time.Millisecond}
 				meter.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if strings.Contains(r.URL.Path, "bootstrap-runtime-b/") && !interrupted.Load() {
+					if strings.Contains(r.URL.Path, "package-runtime-b/") && !interrupted.Load() {
 						if point == "layer" && r.Method == http.MethodPatch && r.ContentLength > 1<<19 {
 							_, err := io.CopyN(io.Discard, r.Body, 1<<19)
 							if err != nil {

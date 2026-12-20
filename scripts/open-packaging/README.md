@@ -47,10 +47,10 @@ scripts/open-packaging/build-offline-resources.sh \
 Publishing is split by content type:
 
 - `configs.tar.gz` becomes a standard OCI package image under
-  `package-v2-*`. The image filesystem stores files under
+  `package-*`. The image filesystem stores files under
   `/opt/kubeclipper/resource/`.
 - `charts.tgz` is included unchanged in the component package image under
-  `package-v2-*`; it is extracted before Helm installation.
+  `package-*`; it is extracted before Helm installation.
 - `images.lock` is copied with `crane` or `skopeo` by
   `push-runtime-images.sh`. It is release-side metadata and is never consumed
   by KubeClipper server during cluster creation.
@@ -107,38 +107,25 @@ uses `crane` for Helm chart entries, and chart mirroring should use
 
 ## GitHub Actions Publishing
 
-Each publishable component has its own workflow. The workflows share only the
-internal setup/publish implementation in `_publish-oci-component.yml`; they do
-not run an aggregate release build:
-
-| Workflow | Trigger | Output |
+| Repository | Workflow | Output |
 | --- | --- | --- |
-| `publish-bootstrap-kubeclipper.yml` | Push to `main`, `master`, `release-*`, a `v*` tag, or manual | KubeClipper server/agent package image |
-| `publish-bootstrap-etcd.yml` | Manual | Versioned etcd package index, always amd64 + arm64 |
-| `kubeclipper/console` → `publish-oci.yml` | Console push or manual | Caddy/Console package image |
-| `publish-bootstrap-registry.yml` | Manual | Distribution Registry package image |
-| `publish-resource-k8s.yml` | Manual | Kubernetes package image and runtime images |
-| `publish-resource-containerd.yml` | Manual | containerd package image |
-| `publish-resource-k8s-extension.yml` | Manual | Kubernetes helper package image and runtime images |
-| `publish-resource-calico.yml` | Manual | Tigera operator Helm OCI chart and Calico runtime images |
-| `publish-resource-kc-runtime.yml` | Manual | KubeClipper helper runtime images |
-| `publish-resource-nfs.yml` | Manual | NFS provisioner or NFS CSI runtime images |
+| kubeclipper/kubeclipper | publish-bootstrap-kubeclipper.yml | package-kubeclipper on master and release branches |
+| kubeclipper/console | publish-oci.yml | package-console on master and version tags |
+| kubeclipper/kubectl | build.yml | kubectl on main and version tags |
+| kubeclipper/packages | publish.yml | versioned dependencies and runtime images |
 
-The automatic KubeClipper workflow derives its package tag from the Git ref:
+The KC qualification workflow builds the core candidate, reads the committed
+inventory and verifies published dependencies. Use the standalone scripts below
+for local offline fixtures. Production dependency publication belongs to
+[kubeclipper/packages](https://github.com/kubeclipper/packages).
 
-```text
-Git tag v2.0.0       -> v2.0.0
-main or master       -> latest
-release-1.8          -> release-1.8
+To change the supported versions, pin the reviewed packages commit in
+`packaging/resources.yaml`, select versions there, then run:
+
+```sh
+python3 scripts/open-packaging/catalog.py --packages ../packages
+go run ./tools/release-policy-verify --manifest packaging/resources.yaml
 ```
-
-Other branch names are converted to valid OCI tags by replacing unsupported
-characters such as `/` with `-`. `latest` is accepted only for the
-`bootstrap/kubeclipper` package; release policy and cluster resource packages
-still require explicit versions. All component workflows publish directly to
-GHCR with `GITHUB_TOKEN` and verify the resulting package, chart, and runtime
-image references. Leave `registry_prefix` empty to use
-`ghcr.io/<repository-owner>/kubeclipper`.
 
 `kcctl` is available both as a GitHub Release binary and in the core bootstrap
 package. For an organization, make the resulting GHCR packages public or
@@ -312,7 +299,7 @@ reused. Component copies update stale destination tags and verify the digest.
 Use a new version when earlier releases still depend on the old content.
 
 Build the KC, etcd and registry packages and mirror the prebuilt Console image. `--registry-prefix` defaults to
-`ghcr.io/kubeclipper/kubeclipper`.
+`ghcr.io/kubeclipper`.
 
 ```bash
 scripts/open-packaging/publish-bootstrap-kubeclipper.sh \
@@ -331,7 +318,7 @@ scripts/open-packaging/publish-bootstrap-registry.sh \
 ```
 
 Use `--registry-prefix 10.0.0.10:5000` when publishing to a private Registry
-instead of the default `ghcr.io/kubeclipper/kubeclipper`.
+instead of the default `ghcr.io/kubeclipper`.
 
 Default inputs:
 
@@ -350,10 +337,10 @@ Registry image. `--arch` remains available as an explicit override.
 The published image refs follow the KubeClipper package layout:
 
 ```text
-<registry>/package-v2-bootstrap-kubeclipper:<version> # server + agent
-<registry>/package-v2-bootstrap-etcd:<version>        # etcd + etcdctl + etcdutl
-<registry>/package-v2-bootstrap-console:<version>     # caddy + kc-console
-<registry>/package-v2-bootstrap-registry:<version>    # registry
+<registry>/package-kubeclipper:<version> # server + agent
+<registry>/package-etcd:<version>        # etcd + etcdctl + etcdutl
+<registry>/package-console:<version>     # caddy + kc-console
+<registry>/package-registry:<version>    # registry
 ```
 
 ## 3. Publish Cluster Resource Packages
@@ -390,7 +377,7 @@ scripts/open-packaging/publish-resource-nfs.sh \
 ```
 
 `publish-resource-calico.sh` publishes `charts.tgz` inside the standard package
-image `package-v2-calico:<version>`. The Registry inventory reads
+image `package-calico:<version>`. The Registry inventory reads
 the package manifest and its architecture. Agents verify and extract the package,
 then pass the original chart archive to Helm. No native Helm OCI repository is
 required.
@@ -423,13 +410,13 @@ scripts/open-packaging/push-runtime-images.sh \
 The publisher deliberately separates the old static-server payloads:
 
 - `configs.tar.gz` and bootstrap binaries are pushed as standard OCI package
-  images under `package-v2-*`. The config label maps each local file to its
+  images under `package-*`. The config label maps each local file to its
   own filesystem layer at `/opt/kubeclipper/resource/<file>`.
 - Runtime images are not embedded in package images. In the open build flow,
   `images.lock` is mirrored as normal runtime images with
   `push-runtime-images.sh`.
 - `charts.tgz` is stored unchanged inside the component package image. Calico
-  uses `package-v2-calico:<version>`, with an architecture descriptor
+  uses `package-calico:<version>`, with an architecture descriptor
   and source revision like other packages. Agents extract and verify the chart
   archive using the package fetcher before invoking Helm. The registry only needs
   to support ordinary OCI image config and layer media types.
@@ -459,31 +446,31 @@ Registry implementation, including Harbor:
 skopeo sync \
   --src docker \
   --dest docker \
-  ghcr.io/kubeclipper/kubeclipper/package-v2-k8s \
-  harbor.local/kubeclipper/package-v2-k8s
+  ghcr.io/kubeclipper/package-k8s \
+  harbor.local/kubeclipper/package-k8s
 ```
 
 Or copy one package image by digest/tag:
 
 ```bash
 skopeo copy --all \
-  docker://ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.38.0 \
-  docker://harbor.local/kubeclipper/package-v2-k8s:v1.38.0
+  docker://ghcr.io/kubeclipper/package-k8s:v1.38.0 \
+  docker://harbor.local/kubeclipper/package-k8s:v1.38.0
 ```
 
 For fully offline environments, users can also use native image archives:
 
 ```bash
-docker pull ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.38.0
-docker save ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.38.0 \
+docker pull ghcr.io/kubeclipper/package-k8s:v1.38.0
+docker save ghcr.io/kubeclipper/package-k8s:v1.38.0 \
   -o kubeclipper-package-images.tar
 docker load -i kubeclipper-package-images.tar
-docker tag ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.38.0 \
-  harbor.local/kubeclipper/package-v2-k8s:v1.38.0
-docker push harbor.local/kubeclipper/package-v2-k8s:v1.38.0
+docker tag ghcr.io/kubeclipper/package-k8s:v1.38.0 \
+  harbor.local/kubeclipper/package-k8s:v1.38.0
+docker push harbor.local/kubeclipper/package-k8s:v1.38.0
 ```
 
-Charts are included in ordinary package images such as `package-v2-calico`, so
+Charts are included in ordinary package images such as `package-calico`, so
 they use the same Registry mirroring commands as other packages.
 
 For an official release, the preferred connected-site mirror command is:
@@ -606,7 +593,7 @@ kcctl registry deploy \
   --node 10.0.0.10 \
   --registry-port 5000 \
   --pk-file ~/.ssh/id_ed25519 \
-  --package-registry ghcr.io/kubeclipper/kubeclipper --release-lock release-lock.yaml
+  --package-registry ghcr.io/kubeclipper --release-lock release-lock.yaml
 
 # 2. Build and push Kubernetes/CRI/CNI package images (including charts) and runtime images.
 scripts/open-packaging/build-offline-resources.sh \
@@ -674,16 +661,9 @@ production policy. Dynamic inventory uses the Registry Catalog API and filters
 repositories to the configured project prefix; use Harbor or another Registry
 that implements `/v2/_catalog` because GHCR does not expose that API.
 
-### Console fork 制品
+### Console versions
 
-Console 仓库编译前端并将 Caddy 和静态文件发布为双架构 OCI 镜像。更新 packaging/resources.yaml 中的 consoleRepository、consoleVersion、consoleSourceRevision 和 consoleImageDigest，并同步内嵌清单中的版本。KC 通过索引摘要复制镜像，校验两个架构的来源、版本和提交。AIO 使用同一镜像，仅在浏览器联测时检出对应版本的测试代码。
-
-Package repositories use one flat name: `package-v2-bootstrap-<name>` for platform
-bootstrap assets and `package-<name>` for component packages, including charts.
-For a namespace-scoped Registry such as
-`registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`, runtime repositories are
-also flat (`calico-node`, `nfs-plugin`, etc.). The publisher
-and agent templates share the aliases in
-`pkg/delivery/registry/image_repositories.json`. Registries configured without a
-namespace retain upstream runtime image paths; CoreDNS keeps its kubeadm name
-`coredns`. Package kind and platform are verified from the package manifest.
+KC selects the Console version in packaging/resources.yaml. The release lock
+records the resolved revision and digest. The local AIO smoke test uses the
+explicitly pinned test/e2e/oci/console-fixture.yaml until the new Console
+release is available. Do not use this test input for release qualification.

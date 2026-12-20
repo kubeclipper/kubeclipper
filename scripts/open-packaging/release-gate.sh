@@ -154,7 +154,7 @@ if not bootstrap:
     die("qualification manifest lists no bootstrap/kubeclipper artifact")
 for artifact in bootstrap:
     component = artifact["component"]
-    expected = f"package-v2-bootstrap-kubeclipper:{release_tag}"
+    expected = f"package-kubeclipper:{release_tag}"
     if component.get("version") != release_tag or artifact.get("target") != expected:
         die(f"bootstrap/kubeclipper must use release tag {release_tag}")
 print(f"[release-gate] manifest ok: version={version} bootstrap_artifacts={len(bootstrap)}")

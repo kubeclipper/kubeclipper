@@ -186,7 +186,7 @@ failed = 0
 for index, artifact in enumerate(document.get("artifacts") or []):
     reference = f'{registry}/{str(artifact.get("target") or "").lstrip("/")}'
     try:
-        if artifact["target"].startswith("package-v2-bootstrap-kubeclipper:") and os.getenv("KC_CANDIDATE_SHA"):
+        if artifact["target"].startswith("package-kubeclipper:") and os.getenv("KC_CANDIDATE_SHA"):
             reference = reference.rsplit(":", 1)[0] + ":candidate-" + os.environ["KC_CANDIDATE_SHA"]
         if not artifact.get("target"):
             raise ValueError(f"artifact[{index}] target is required")

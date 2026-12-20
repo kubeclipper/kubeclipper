@@ -15,7 +15,7 @@ Usage:
   publish-bootstrap-etcd.sh [flags]
 
 Publishes:
-  <registry-prefix>/package-v2-bootstrap-etcd:<version>
+  <registry-prefix>/package-etcd:<version>
 
 Contents:
   etcd
@@ -23,7 +23,7 @@ Contents:
   etcdutl
 
 Flags:
-  --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper/kubeclipper.
+  --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper.
   --version <version>      etcd version. Default: 3.6.18.
   --arch <arch>            Target architecture. Default: go env GOARCH.
   -h, --help               Show this help.

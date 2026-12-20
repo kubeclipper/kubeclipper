@@ -79,6 +79,21 @@ jobs:
           print(f'{len(workflows)} publish workflow YAML files are valid')
           PY
 
+      - name: Read pinned dependency revision
+        id: catalog
+        run: |
+          revision=$(awk '$1 == "packagesRevision:" {print $2}' packaging/resources.yaml)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: kubeclipper/packages
+          ref: ${{ steps.catalog.outputs.revision }}
+          path: dist/packages
+          persist-credentials: false
+      - name: Check selected dependency inventory
+        run: python3 scripts/open-packaging/catalog.py --packages dist/packages --check
+
       - name: Help smoke tests
         run: |
           scripts/open-packaging/build-offline-resources.sh --help >/dev/null
@@ -117,7 +132,7 @@ jobs:
             --name nfs --version v4.1.0 --arch amd64 --output /tmp/kc-release-manifest
           scripts/open-packaging/generate-resource-metadata.sh \
             --resource-dir /tmp/kc-release-manifest \
-            --image-registry ghcr.io/${{ github.repository_owner }}/kubeclipper
+            --image-registry ghcr.io/${{ github.repository_owner }}
           scripts/open-packaging/generate-release-manifest.sh \
             --build-manifest packaging/resources.yaml \
             --resource-dir /tmp/kc-release-manifest \

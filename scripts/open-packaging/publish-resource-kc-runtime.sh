@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/resource-packages/common.sh"
 
-image_registry_prefix="ghcr.io/kubeclipper/kubeclipper"
+image_registry_prefix="ghcr.io/kubeclipper"
 version="v2.0.0"
 arch="amd64"
 images_file=""
@@ -19,7 +19,7 @@ Builds and publishes:
   KubeClipper runtime helper images such as lvscare and kubectl.
 
 Flags:
-  --image-registry-prefix <ref> Runtime image Registry prefix. Default: ghcr.io/kubeclipper/kubeclipper.
+  --image-registry-prefix <ref> Runtime image Registry prefix. Default: ghcr.io/kubeclipper.
   --version <version>           Runtime image-list version. Default: v2.0.0.
   --arch <amd64|arm64>          Target architecture. Default: amd64.
   -h, --help                    Show this help.

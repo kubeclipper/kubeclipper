@@ -102,7 +102,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 	defer server.Close()
 	host := strings.TrimPrefix(server.URL, "http://")
 	canonicalPrefix := host + "/canonical"
-	canonical := canonicalPrefix + "/package-v2-bootstrap-etcd:3.6.18"
+	canonical := canonicalPrefix + "/package-etcd:3.6.18"
 	var index v1.ImageIndex = empty.Index
 	for _, arch := range []string{"amd64", "arm64"} {
 		img := testEtcdReleaseImage(t, arch, strings.Repeat("a", 40))
@@ -128,7 +128,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 				t.Fatalf("reuse etcd package: %v\n%s", runErr, output)
 			}
 		}
-		target := targetPrefix + "/package-v2-bootstrap-etcd:3.6.18"
+		target := targetPrefix + "/package-etcd:3.6.18"
 		actual, readErr := crane.Digest(target)
 		if readErr != nil || actual != want.String() {
 			t.Fatalf("candidate package digest = %q, %v; want %s", actual, readErr, want)
@@ -146,7 +146,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 	}
 
 	// A stale candidate tag is updated to the verified canonical index.
-	conflict := host + "/conflict/package-v2-bootstrap-etcd:3.6.18"
+	conflict := host + "/conflict/package-etcd:3.6.18"
 	if copyErr := crane.Copy(canonical, conflict); copyErr != nil {
 		t.Fatal(copyErr)
 	}
@@ -193,7 +193,7 @@ func TestEtcdReleaseReusesOriginalMultiArchPackage(t *testing.T) { //nolint:gocy
 		if invalidErr == nil {
 			t.Fatalf("invalid shared package was accepted\n%s", invalidOutput)
 		}
-		if _, lookupErr := crane.Digest(host + "/invalid/package-v2-bootstrap-etcd:3.6.18"); lookupErr == nil {
+		if _, lookupErr := crane.Digest(host + "/invalid/package-etcd:3.6.18"); lookupErr == nil {
 			t.Fatal("invalid shared package was copied")
 		}
 	}
@@ -271,10 +271,7 @@ func TestOtherVersionedPackagesReuseOriginalIndex(t *testing.T) {
 			defer server.Close()
 			host := strings.TrimPrefix(server.URL, "http://")
 			canonical := host + "/canonical"
-			repository := "package-v2-" + tc.name
-			if tc.kind == "bootstrap" {
-				repository = "package-v2-bootstrap-" + tc.name
-			}
+			repository := "package-" + tc.name
 			var index v1.ImageIndex = empty.Index
 			for _, arch := range []string{"amd64", "arm64"} {
 				img := testVersionedReleaseImage(t, tc.kind, tc.name, tc.version, arch, strings.Repeat("a", 40))
@@ -422,7 +419,7 @@ while [[ $# -gt 0 ]]; do
   shift 2
 done
 printf '%s\n' "$arch" >> "$KC_RELEASE_PRODUCER_LOG"
-crane publish-fixture "$KC_RELEASE_FIXTURE_SOURCE:$arch" "$registry/package-v2-$name:$version" "$arch"
+crane publish-fixture "$KC_RELEASE_FIXTURE_SOURCE:$arch" "$registry/package-$name:$version" "$arch"
 `
 	producerPath := filepath.Join(filepath.Dir(script), "..", "publish-oci-package.sh")
 	if writeErr := os.WriteFile(producerPath, []byte(producer), 0755); writeErr != nil { // #nosec G306 -- Executable fixture producer.
@@ -432,10 +429,10 @@ crane publish-fixture "$KC_RELEASE_FIXTURE_SOURCE:$arch" "$registry/package-v2-$
 	if firstErr == nil {
 		t.Fatalf("interrupted publication unexpectedly succeeded\n%s", output)
 	}
-	if _, lookupErr := crane.Digest(canonical + "/package-v2-k8s:v1.37.0"); lookupErr == nil {
+	if _, lookupErr := crane.Digest(canonical + "/package-k8s:v1.37.0"); lookupErr == nil {
 		t.Fatal("incomplete candidate was promoted")
 	}
-	partial, partialErr := crane.Get(target + "/package-v2-k8s:v1.37.0")
+	partial, partialErr := crane.Get(target + "/package-k8s:v1.37.0")
 	require.NoError(t, partialErr)
 	partialIndex, indexErr := partial.ImageIndex()
 	require.NoError(t, indexErr)
@@ -450,11 +447,11 @@ crane publish-fixture "$KC_RELEASE_FIXTURE_SOURCE:$arch" "$registry/package-v2-$
 	if digestErr != nil {
 		t.Fatal(digestErr)
 	}
-	actual, readErr := crane.Digest(target + "/package-v2-k8s:v1.37.0")
+	actual, readErr := crane.Digest(target + "/package-k8s:v1.37.0")
 	if readErr != nil || actual != want.String() {
 		t.Fatalf("complete candidate package = %s, %v; want %s", actual, readErr, want)
 	}
-	_, canonicalErr := crane.Digest(canonical + "/package-v2-k8s:v1.37.0")
+	_, canonicalErr := crane.Digest(canonical + "/package-k8s:v1.37.0")
 	var registryErr *transport.Error
 	require.ErrorAs(t, canonicalErr, &registryErr)
 	require.Equal(t, http.StatusNotFound, registryErr.StatusCode, "candidate publication wrote to the canonical repository")
@@ -479,7 +476,7 @@ crane publish-fixture "$KC_RELEASE_FIXTURE_SOURCE:$arch" "$registry/package-v2-$
 	require.NoError(t, err, "%s", output)
 	want, err = expected.Digest()
 	require.NoError(t, err)
-	actual, err = crane.Digest(target + "/package-v2-k8s:v1.37.0")
+	actual, err = crane.Digest(target + "/package-k8s:v1.37.0")
 	require.NoError(t, err)
 	require.Equal(t, want.String(), actual)
 }

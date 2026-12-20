@@ -35,7 +35,7 @@ artifacts:
     kind: bootstrap
     name: kubeclipper
     version: $version
-  target: package-v2-bootstrap-kubeclipper:$version
+  target: package-kubeclipper:$version
   source: ghcr.io/example/kubeclipper/qualification-abc123/kubeclipper:kubeclipper
 - component:
     kind: k8s
@@ -170,7 +170,7 @@ expect_block "manifest version mismatch" \
 # 8. bootstrap target uses a different tag.
 BOOTSTRAP_MANIFEST="$WORKDIR/bootstrap-manifest.yaml"
 write_manifest "$BOOTSTRAP_MANIFEST" "$RELEASE_TAG"
-sed 's/package-v2-bootstrap-kubeclipper:.*/package-v2-bootstrap-kubeclipper:v0.0.1/' "$BOOTSTRAP_MANIFEST" > "$BOOTSTRAP_MANIFEST.next"
+sed 's/package-kubeclipper:.*/package-kubeclipper:v0.0.1/' "$BOOTSTRAP_MANIFEST" > "$BOOTSTRAP_MANIFEST.next"
 mv "$BOOTSTRAP_MANIFEST.next" "$BOOTSTRAP_MANIFEST"
 expect_block "bootstrap target tag mismatch" \
   gate --release-tag "$RELEASE_TAG" --candidate-sha "$CANDIDATE" \

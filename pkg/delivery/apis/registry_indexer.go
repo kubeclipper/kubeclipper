@@ -83,7 +83,7 @@ type PackageRef struct {
 }
 
 // PackageRepository returns the flat repository used by all package producers and consumers.
-func PackageRepository(_ string, name string) string {
+func PackageRepository(_, name string) string {
 	return PackageRepositoryPrefix + name
 }
 

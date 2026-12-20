@@ -128,7 +128,7 @@ func TestRegistryBinaryColdStartFromBundle(t *testing.T) {
 		{Kind: "bootstrap", Name: "kubeclipper", Version: manifest.Metadata.Version},
 		{Kind: "bootstrap", Name: "registry", Version: "3.1.1"},
 	} {
-		target := "package-v2-bootstrap-" + component.Name + ":" + component.Version
+		target := "package-" + component.Name + ":" + component.Version
 		image := imagetest.Bootstrap(t, component.Name, component.Version, "amd64", "", []byte("binary"))
 		require.NoError(t, crane.Push(image, prefix+"/"+target, crane.Insecure))
 		manifest.Artifacts = append(manifest.Artifacts, releasemanifest.Artifact{

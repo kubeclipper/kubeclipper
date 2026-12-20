@@ -81,7 +81,7 @@ func TestReleaseVerifierPlatforms(t *testing.T) {
 					prefix := strings.TrimPrefix(server.URL, "http://") + "/release"
 					bootstrap := Artifact{Type: ArtifactTypePackage,
 						Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
-						Target:    "package-v2-bootstrap-kubeclipper:v2.0.11", Platforms: []string{PlatformAMD64, PlatformARM64}}
+						Target:    "package-kubeclipper:v2.0.11", Platforms: []string{PlatformAMD64, PlatformARM64}}
 					bootstrap.Source = prefix + "/" + bootstrap.Target
 					manifest := &Manifest{APIVersion: APIVersion, Kind: Kind,
 						Metadata:   Metadata{Name: "verifier", Version: "v2.0.11"},

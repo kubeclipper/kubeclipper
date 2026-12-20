@@ -42,8 +42,8 @@ Examples:
   scripts/open-packaging/build-offline-resources.sh \
     --manifest packaging/resources.yaml \
     --output /tmp/kc-resource \
-    --registry ghcr.io/kubeclipper/kubeclipper \
-    --image-registry ghcr.io/kubeclipper/kubeclipper \
+    --registry ghcr.io/kubeclipper \
+    --image-registry ghcr.io/kubeclipper \
     --push
 EOF
 }

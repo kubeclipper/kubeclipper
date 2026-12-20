@@ -30,7 +30,7 @@ func TestVerifyCommandChartAndInputBoundaries(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
 - type: helm-chart
   component: {kind: addon, name: example, version: 1.0.0}
-  source: ghcr.io/kubeclipper/kubeclipper/charts/example:1.0.0
+  source: ghcr.io/kubeclipper/charts/example:1.0.0
   target: charts/example:1.0.0
   digest: `+d.String()+"\n"), 0600))
 	var out bytes.Buffer
@@ -55,7 +55,7 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
 - type: runtime-image
   component: {kind: k8s, name: k8s, version: v1.37.0}
-  source: ghcr.io/kubeclipper/kubeclipper/pause:3.10
+  source: ghcr.io/kubeclipper/pause:3.10
   target: pause:3.10
   platforms: ["linux/amd64"]
 `), 0600))
@@ -70,7 +70,7 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	cmd.SetArgs(append([]string{"sync", "--dry-run"}, flags...))
 	require.NoError(t, cmd.Execute())
 	require.Contains(t, out.String(), "-> "+host+"/img/pause:3.10")
-	require.Contains(t, out.String(), "-> "+host+"/pkg/package-v2-k8s:")
+	require.Contains(t, out.String(), "-> "+host+"/pkg/package-k8s:")
 	out.Reset()
 	cmd = NewCmdRegistry(streams)
 	cmd.SetArgs(append([]string{"verify", "--output", "json"}, flags...))

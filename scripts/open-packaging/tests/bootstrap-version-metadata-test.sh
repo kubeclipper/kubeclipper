@@ -47,9 +47,9 @@ fi
 
 grep -Fq 'fetch-depth: 0' "$ROOT/.github/workflows/_publish-oci-component.yml"
 # shellcheck disable=SC2016 # Match the workflow's literal shell variable references.
-grep -Fq 'go build -o "$tools_dir/oci-publish"' "$ROOT/.github/workflows/_publish-oci-component.yml"
+grep -Fq 'go build -o "$KC_OCI_PUBLISH_BIN"' "$ROOT/.github/workflows/_publish-oci-component.yml"
 # shellcheck disable=SC2016 # Match the workflow's literal shell variable references.
-grep -Fq 'KC_OCI_PUBLISH_BIN=$tools_dir/oci-publish' "$ROOT/.github/workflows/_publish-oci-component.yml"
+grep -Fq 'KC_OCI_PUBLISH_BIN="$RUNNER_TEMP/oci-publish"' "$ROOT/.github/workflows/_publish-oci-component.yml"
 if grep -Fq 'go build -o bin/oci-publish' "$ROOT/.github/workflows/_publish-oci-component.yml"; then
   echo "publish workflow still writes build tools into the source tree" >&2
   exit 1

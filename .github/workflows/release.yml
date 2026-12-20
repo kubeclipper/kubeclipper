@@ -211,7 +211,7 @@ jobs:
       actions: read
       packages: write
     env:
-      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}/kubeclipper
+      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

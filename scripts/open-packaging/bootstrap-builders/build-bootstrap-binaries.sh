@@ -40,7 +40,7 @@ Output:
 
 Notes:
   kcctl registry deploy should normally bootstrap the first Registry from a
-  standard package-v2-bootstrap-registry package. The binary artifact is optional
+  standard package-registry package. The binary artifact is optional
   here and only built when a local file is provided.
 EOF
 }

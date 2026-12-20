@@ -18,8 +18,8 @@ YAML
 cat > "$tmp/crane" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-source_ref="ghcr.io/fixture/console/package-v2-bootstrap-console@$DIGEST"
-target="mirror/package-v2-bootstrap-console:v2.0.0"
+source_ref="ghcr.io/fixture/package-console@$DIGEST"
+target="mirror/package-console:v2.0.0"
 case "$1" in
   digest)
     [[ "$2" == "$target" ]]

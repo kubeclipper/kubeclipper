@@ -62,14 +62,14 @@ func TestRegistryPackageIndexerIndex(t *testing.T) {
 	})
 	client := &fakeRegistryClient{
 		repositories: []string{
-			"package-v2-containerd",
+			"package-containerd",
 			"library/nginx",
 		},
 		tags: map[string][]string{
-			"package-v2-containerd": {"2.1.0"},
+			"package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {{
+			"registry.local/package-containerd:2.1.0": {{
 				Digest: testDigest,
 				Platform: &v1.Platform{
 					OS:           "linux",
@@ -93,7 +93,7 @@ func TestRegistryPackageIndexerIndex(t *testing.T) {
 	if pkg.Kind != "cri" || pkg.Name != "containerd" || pkg.Version != "2.1.0" || pkg.Arch != "amd64" {
 		t.Fatalf("package identity = %+v", pkg)
 	}
-	if pkg.Transport.Ref != "registry.local/package-v2-containerd:2.1.0" {
+	if pkg.Transport.Ref != "registry.local/package-containerd:2.1.0" {
 		t.Fatalf("transport ref = %q", pkg.Transport.Ref)
 	}
 	if pkg.Transport.Digest == "" {
@@ -120,11 +120,11 @@ func TestRegistryPackageIndexerIndexesKnownRepositoriesWithoutCatalog(t *testing
 			{Name: "kubeclipper-agent", File: "kubeclipper-agent", Digest: testDigest},
 		},
 	})
-	repository := "team-a/package-v2-bootstrap-kubeclipper"
+	repository := "team-a/package-kubeclipper"
 	client := &fakeRegistryClient{
 		tags: map[string][]string{repository: {"v2.0.0"}},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"harbor.example.com/team-a/package-v2-bootstrap-kubeclipper:v2.0.0": {{
+			"harbor.example.com/team-a/package-kubeclipper:v2.0.0": {{
 				Digest:   testDigest,
 				Platform: &v1.Platform{OS: "linux", Architecture: "amd64"},
 				Image:    img,
@@ -135,7 +135,7 @@ func TestRegistryPackageIndexerIndexesKnownRepositoriesWithoutCatalog(t *testing
 	inventory, err := NewRegistryPackageInventoryIndexer(client).IndexPackageRepositories(
 		context.Background(),
 		"harbor.example.com/team-a",
-		[]string{"package-v2-bootstrap-kubeclipper", "package-v2-bootstrap-kubeclipper"},
+		[]string{"package-kubeclipper", "package-kubeclipper"},
 	)
 	if err != nil {
 		t.Fatalf("IndexPackageRepositories() error: %+v", err)
@@ -207,14 +207,14 @@ func TestRegistryPackageIndexerScopesProjectPrefix(t *testing.T) {
 	})
 	client := &fakeRegistryClient{
 		repositories: []string{
-			"team-a/package-v2-containerd",
-			"team-b/package-v2-containerd",
+			"team-a/package-containerd",
+			"team-b/package-containerd",
 		},
 		tags: map[string][]string{
-			"team-a/package-v2-containerd": {"2.1.0"},
+			"team-a/package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"harbor.example.com/team-a/package-v2-containerd:2.1.0": {{
+			"harbor.example.com/team-a/package-containerd:2.1.0": {{
 				Digest: testDigest,
 				Image:  img,
 			}},
@@ -227,7 +227,7 @@ func TestRegistryPackageIndexerScopesProjectPrefix(t *testing.T) {
 	if len(inventory.Spec.Packages) != 1 {
 		t.Fatalf("package count = %d, want 1", len(inventory.Spec.Packages))
 	}
-	if got := inventory.Spec.Packages[0].Transport.Ref; got != "harbor.example.com/team-a/package-v2-containerd:2.1.0" {
+	if got := inventory.Spec.Packages[0].Transport.Ref; got != "harbor.example.com/team-a/package-containerd:2.1.0" {
 		t.Fatalf("transport ref = %q", got)
 	}
 	if client.tagCalls != 1 || client.resolveCalls != 1 {
@@ -265,12 +265,12 @@ func TestRegistryPackageIndexerProjectsMultiArchArtifacts(t *testing.T) {
 		},
 	})
 	client := &fakeRegistryClient{
-		repositories: []string{"package-v2-containerd"},
+		repositories: []string{"package-containerd"},
 		tags: map[string][]string{
-			"package-v2-containerd": {"2.1.0"},
+			"package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {
+			"registry.local/package-containerd:2.1.0": {
 				{
 					Digest: testDigest,
 					Platform: &v1.Platform{
@@ -375,12 +375,12 @@ func TestRegistryPackageIndexerSkipsInvalidArtifact(t *testing.T) {
 		},
 	})
 	client := &fakeRegistryClient{
-		repositories: []string{"package-v2-containerd"},
+		repositories: []string{"package-containerd"},
 		tags: map[string][]string{
-			"package-v2-containerd": {"2.1.0"},
+			"package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {
+			"registry.local/package-containerd:2.1.0": {
 				{
 					Digest: testDigest2,
 					Image:  empty.Image,
@@ -424,12 +424,12 @@ func TestRegistryPackageIndexerDoesNotDownloadPayloads(t *testing.T) {
 		},
 	})
 	client := &fakeRegistryClient{
-		repositories: []string{"package-v2-containerd"},
+		repositories: []string{"package-containerd"},
 		tags: map[string][]string{
-			"package-v2-containerd": {"2.1.0"},
+			"package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {{
+			"registry.local/package-containerd:2.1.0": {{
 				Digest: testDigest,
 				Image:  img,
 			}},
@@ -460,12 +460,12 @@ func TestRegistryPackageIndexerSkipsUnresolvableTag(t *testing.T) {
 		},
 	})
 	client := &fakeRegistryClient{
-		repositories: []string{"package-v2-containerd"},
+		repositories: []string{"package-containerd"},
 		tags: map[string][]string{
-			"package-v2-containerd": {"broken", "2.1.0"},
+			"package-containerd": {"broken", "2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {{
+			"registry.local/package-containerd:2.1.0": {{
 				Digest: testDigest,
 				Image:  validImage,
 			}},
@@ -513,12 +513,12 @@ func TestRegistryPackageIndexerFailsOnDuplicateIdentity(t *testing.T) {
 		},
 	})
 	client := &fakeRegistryClient{
-		repositories: []string{"package-v2-containerd"},
+		repositories: []string{"package-containerd"},
 		tags: map[string][]string{
-			"package-v2-containerd": {"2.1.0"},
+			"package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {
+			"registry.local/package-containerd:2.1.0": {
 				{
 					Digest: testDigest,
 					Image:  first,
@@ -673,12 +673,12 @@ func TestRegistryPackageIndexerCachesResultsUntilRefresh(t *testing.T) {
 		},
 	})
 	client := &fakeRegistryClient{
-		repositories: []string{"package-v2-containerd"},
+		repositories: []string{"package-containerd"},
 		tags: map[string][]string{
-			"package-v2-containerd": {"2.1.0"},
+			"package-containerd": {"2.1.0"},
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-containerd:2.1.0": {{
+			"registry.local/package-containerd:2.1.0": {{
 				Digest: testDigest,
 				Image:  img,
 			}},
@@ -731,13 +731,13 @@ func TestIndexRepositoriesToleratesMissingRepositories(t *testing.T) {
 	})
 	client := &fakeRegistryClient{
 		tags: map[string][]string{
-			"package-v2-k8s": {"v1.37.0"},
+			"package-k8s": {"v1.37.0"},
 		},
 		tagErrors: map[string]error{
-			"package-v2-k8s-extension": nameUnknown,
+			"package-k8s-extension": nameUnknown,
 		},
 		artifacts: map[string][]RegistryPackageArtifact{
-			"registry.local/package-v2-k8s:v1.37.0": {{
+			"registry.local/package-k8s:v1.37.0": {{
 				Digest: testDigest,
 				Image:  img,
 			}},
@@ -745,8 +745,8 @@ func TestIndexRepositoriesToleratesMissingRepositories(t *testing.T) {
 	}
 	indexer := NewRegistryPackageInventoryIndexer(client)
 	inventory, err := indexer.IndexRepositories(context.Background(), "registry.local", []string{
-		"package-v2-k8s",
-		"package-v2-k8s-extension",
+		"package-k8s",
+		"package-k8s-extension",
 	})
 	if err != nil {
 		t.Fatalf("IndexRepositories() error: %+v", err)
@@ -768,11 +768,11 @@ func TestIndexRepositoriesPropagatesRegistryErrors(t *testing.T) {
 	}
 	client := &fakeRegistryClient{
 		tagErrors: map[string]error{
-			"package-v2-k8s": unauthorized,
+			"package-k8s": unauthorized,
 		},
 	}
 	indexer := NewRegistryPackageInventoryIndexer(client)
-	_, err := indexer.IndexRepositories(context.Background(), "registry.local", []string{"package-v2-k8s"})
+	_, err := indexer.IndexRepositories(context.Background(), "registry.local", []string{"package-k8s"})
 	if err == nil {
 		t.Fatalf("IndexRepositories() expected error for unauthorized registry")
 	}
@@ -786,7 +786,7 @@ func TestPolicyRepositoryInventoryUsesScopedCache(t *testing.T) {
 	client := &fakeRegistryClient{}
 	indexer := NewRegistryPackageInventoryIndexer(client)
 	ctx := context.Background()
-	repos := []string{"package-v2-k8s", "package-v2-containerd"}
+	repos := []string{"package-k8s", "package-containerd"}
 	first, err := indexer.IndexRepositories(ctx, "registry.local", repos)
 	if err != nil {
 		t.Fatal(err)
@@ -825,9 +825,9 @@ func TestPolicyRepositoryInventoryUsesScopedCache(t *testing.T) {
 }
 
 func TestPolicyRepositoryInventoryFailureIsNotCached(t *testing.T) {
-	client := &fakeRegistryClient{tagErrors: map[string]error{"package-v2-k8s": errors.New("registry unavailable")}}
+	client := &fakeRegistryClient{tagErrors: map[string]error{"package-k8s": errors.New("registry unavailable")}}
 	indexer := NewRegistryPackageInventoryIndexer(client)
-	repositories := []string{"package-v2-k8s"}
+	repositories := []string{"package-k8s"}
 	if _, err := indexer.IndexRepositories(context.Background(), "registry.local", repositories); err == nil {
 		t.Fatal("registry failure was hidden")
 	}
@@ -864,7 +864,7 @@ func (c *blockedRepositoryClient) ListTags(ctx context.Context, _, _ string) ([]
 func TestRepositoryReadsCoalesceAndWaitersCancel(t *testing.T) {
 	client := &blockedRepositoryClient{started: make(chan struct{}), release: make(chan struct{})}
 	indexer := NewRegistryPackageInventoryIndexer(client)
-	repositories := []string{"package-v2-k8s"}
+	repositories := []string{"package-k8s"}
 	results := make(chan error, 9)
 	go func() {
 		_, err := indexer.IndexRepositories(context.Background(), "registry.local", repositories)
@@ -910,7 +910,7 @@ func TestCanceledRepositoryScanDoesNotPublishCache(t *testing.T) {
 	defer cancel()
 	client := &cancelingRepositoryClient{cancel: cancel}
 	indexer := NewRegistryPackageInventoryIndexer(client)
-	repositories := []string{"package-v2-k8s"}
+	repositories := []string{"package-k8s"}
 	if _, err := indexer.IndexRepositories(ctx, "registry.local", repositories); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled scan returned %v", err)
 	}

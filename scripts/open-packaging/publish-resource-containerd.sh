@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/resource-packages/common.sh"
 
-registry_prefix="ghcr.io/kubeclipper/kubeclipper"
+registry_prefix="ghcr.io/kubeclipper"
 version="2.3.8"
 arch="amd64"
 runc_version="1.3.3"
@@ -17,10 +17,10 @@ Usage:
   publish-resource-containerd.sh [flags]
 
 Builds and publishes:
-  <registry-prefix>/package-v2-containerd:<version>
+  <registry-prefix>/package-containerd:<version>
 
 Flags:
-  --registry-prefix <ref>  Package Registry prefix. Default: ghcr.io/kubeclipper/kubeclipper.
+  --registry-prefix <ref>  Package Registry prefix. Default: ghcr.io/kubeclipper.
   --version <version>      containerd version. Default: 2.3.8.
   --arch <amd64|arm64>     Target architecture. Default: amd64.
   --runc-version <version> runc version. Default: 1.3.3.

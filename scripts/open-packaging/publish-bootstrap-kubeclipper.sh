@@ -16,7 +16,7 @@ Usage:
   publish-bootstrap-kubeclipper.sh --version <version> [flags]
 
 Publishes:
-  <registry-prefix>/package-v2-bootstrap-kubeclipper:<version>
+  <registry-prefix>/package-kubeclipper:<version>
 
 Contents:
   kubeclipper-server
@@ -24,7 +24,7 @@ Contents:
   kcctl
 
 Flags:
-  --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper/kubeclipper.
+  --registry-prefix <ref>  Registry prefix used to publish the package image. Default: ghcr.io/kubeclipper.
   --version <version>      Package image version, e.g. v2.0.0.
   --arch <arch>            Target architecture. Default: go env GOARCH.
   -h, --help               Show this help.

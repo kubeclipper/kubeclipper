@@ -149,7 +149,7 @@ for component in sorted(os.listdir(resource_dir)):
                               for filename in ("configs.tar.gz", "charts.tgz"))
             if has_payload and component in package_map:
                 component_kind, name = package_map[component]
-                ref = f"{package_registry}/package-v2-{name}:{version}"
+                ref = f"{package_registry}/package-{name}:{version}"
                 package_groups.setdefault((component_kind, name, version, ref), []).append(platform)
 
 for (component_kind, name, version, ref), platforms in sorted(package_groups.items()):
@@ -218,7 +218,7 @@ if include_bootstrap:
     for name, version in bootstrap_refs:
         if not version:
             raise SystemExit(f"bootstrap.{name} version is required")
-        ref = f"{package_registry}/package-v2-bootstrap-{name}:{version}"
+        ref = f"{package_registry}/package-{name}:{version}"
         add_artifact("package-image", "bootstrap", name, version, ref, ref[len(package_registry) + 1:], architectures)
 
 artifacts.sort(key=lambda item: (

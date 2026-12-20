@@ -11,11 +11,11 @@ target_prefix="${3%/}"
 version="$4"
 unset KC_PUBLISHED_PACKAGE_DIGEST KC_PACKAGE_STAGING_TAG
 case "$component" in
-  bootstrap-etcd|bootstrap-console|bootstrap-registry) kind=bootstrap; name="${component#bootstrap-}"; repository="package-v2-$component" ;;
-  resource-k8s) kind=k8s; name=k8s; repository=package-v2-k8s ;;
-  resource-containerd) kind=cri; name=containerd; repository=package-v2-containerd ;;
-  resource-k8s-extension) kind=k8s-extension; name=k8s-extension; repository=package-v2-k8s-extension ;;
-  resource-calico) kind=cni; name=calico; repository=package-v2-calico ;;
+  bootstrap-etcd|bootstrap-console|bootstrap-registry) kind=bootstrap; name="${component#bootstrap-}"; repository="package-$name" ;;
+  resource-k8s) kind=k8s; name=k8s; repository=package-k8s ;;
+  resource-containerd) kind=cri; name=containerd; repository=package-containerd ;;
+  resource-k8s-extension) kind=k8s-extension; name=k8s-extension; repository=package-k8s-extension ;;
+  resource-calico) kind=cni; name=calico; repository=package-calico ;;
   *) echo "unsupported versioned package component: $component" >&2; exit 2 ;;
 esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -138,18 +138,22 @@ with open(sys.argv[1], encoding="utf-8") as stream:
     bootstrap = yaml.safe_load(stream)["bootstrap"]
 if sys.argv[2] != bootstrap["consoleVersion"]:
     raise SystemExit("Console version differs from packaging/resources.yaml")
-revision = bootstrap["consoleSourceRevision"]
-digest = bootstrap["consoleImageDigest"]
-if not re.fullmatch("[0-9a-f]{40}", revision) or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+revision = bootstrap.get("consoleSourceRevision", "-")
+digest = bootstrap.get("consoleImageDigest", "-")
+if (revision, digest) != ("-", "-") and (not re.fullmatch("[0-9a-f]{40}", revision) or not re.fullmatch("sha256:[0-9a-f]{64}", digest)):
     raise SystemExit("invalid Console revision or image digest")
-repository = bootstrap["consoleRepository"]
+repository = bootstrap.get("consoleRepository", "kubeclipper/console")
 if not re.fullmatch("[a-z0-9-]+/console", repository):
     raise SystemExit("invalid Console GitHub repository")
-print(revision, digest, repository)
+print(revision, digest, repository, bootstrap.get("consoleImageRepository", "ghcr.io/" + repository.split("/")[0] + "/package-console"))
 PYTHON
 )"
-  read -r revision digest console_repo <<< "$pin"
-  pinned="ghcr.io/$console_repo/$repository@$digest"
+  read -r revision digest console_repo image_repo <<< "$pin"
+  if [[ "$digest" == - ]]; then
+    digest="$(crane digest "$image_repo:$version")"
+    revision=""
+  fi
+  pinned="$image_repo@$digest"
   KC_SOURCE_URL="https://github.com/$console_repo" verify_package "$pinned" "" "$revision"
   copy_package "$pinned" "$target" "$digest"
   exit 0

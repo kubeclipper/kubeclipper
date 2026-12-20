@@ -57,6 +57,10 @@ jobs:
               c = artifact["component"]
               if artifact["type"] != "package-image" or (c["kind"] != "bootstrap" and (c["name"], c["version"]) not in dependencies):
                   continue
+              if c["name"] == "console":
+                  fixture = yaml.safe_load(pathlib.Path("test/e2e/oci/console-fixture.yaml").read_text())
+                  c["version"] = fixture["bootstrap"]["consoleVersion"]
+                  artifact["target"] = "package-console:" + c["version"]
               artifact["platforms"] = ["linux/amd64"]
               artifact["source"] = registry + "/" + artifact["target"]
               selected.append(artifact)
@@ -88,7 +92,7 @@ jobs:
           import re
           import yaml
 
-          with open('packaging/resources.yaml', encoding='utf-8') as stream:
+          with open('test/e2e/oci/console-fixture.yaml', encoding='utf-8') as stream:
               bootstrap = yaml.safe_load(stream)['bootstrap']
           revision = bootstrap['consoleSourceRevision']
           repo = bootstrap['consoleRepository']
@@ -145,10 +149,11 @@ jobs:
           scripts/open-packaging/publish-bootstrap-kubeclipper.sh \
             --registry-prefix 127.0.0.1:5000 --version "$KUBE_GIT_VERSION" --arch amd64
           bootstrap_version() {
-            python3 -c 'import sys, yaml; print(yaml.safe_load(open("packaging/resources.yaml"))["bootstrap"][sys.argv[1]])' "$1"
+            python3 -c 'import sys, yaml; print(yaml.safe_load(open("test/e2e/oci/console-fixture.yaml" if sys.argv[1] == "consoleVersion" else "packaging/resources.yaml"))["bootstrap"][sys.argv[1]])' "$1"
           }
           scripts/open-packaging/publish-bootstrap-etcd.sh \
             --registry-prefix 127.0.0.1:5000 --version "$(bootstrap_version etcdVersion)" --arch amd64
+          export KC_BUILD_MANIFEST=test/e2e/oci/console-fixture.yaml
           scripts/open-packaging/publish-bootstrap-console.sh \
             --registry-prefix 127.0.0.1:5000 --version "$(bootstrap_version consoleVersion)" --arch amd64
           scripts/open-packaging/publish-bootstrap-registry.sh \

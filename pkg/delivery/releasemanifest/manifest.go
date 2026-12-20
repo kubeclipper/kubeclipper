@@ -35,7 +35,7 @@ import (
 const (
 	APIVersion           = "delivery.kubeclipper.io/v1alpha1"
 	Kind                 = "ReleaseManifest"
-	OfficialSourcePrefix = "ghcr.io/kubeclipper/kubeclipper"
+	OfficialSourcePrefix = "ghcr.io/kubeclipper"
 
 	ArtifactTypePackage = "package-image"
 	ArtifactTypeChart   = "helm-chart"

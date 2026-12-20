@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/resource-packages/common.sh"
 
-registry_prefix="ghcr.io/kubeclipper/kubeclipper"
+registry_prefix="ghcr.io/kubeclipper"
 image_registry_prefix=""
 version="v3.33.1"
 arch="amd64"
@@ -20,11 +20,11 @@ Usage:
   publish-resource-calico.sh [flags]
 
 Builds and publishes:
-  <registry-prefix>/package-v2-calico:<version>
+  <registry-prefix>/package-calico:<version>
   Calico runtime images from the bundled image list.
 
 Flags:
-  --registry-prefix <ref>       Package Registry prefix. Default: ghcr.io/kubeclipper/kubeclipper.
+  --registry-prefix <ref>       Package Registry prefix. Default: ghcr.io/kubeclipper.
   --image-registry-prefix <ref> Runtime image Registry prefix. Default: --registry-prefix.
   --version <vX.Y.Z>            Calico version. Default: v3.33.1.
   --arch <amd64|arm64>          Target architecture. Default: amd64.
