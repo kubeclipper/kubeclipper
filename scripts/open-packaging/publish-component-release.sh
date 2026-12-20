@@ -9,7 +9,7 @@ component="$1"
 canonical_prefix="${2%/}"
 target_prefix="${3%/}"
 version="$4"
-unset KC_PUBLISHED_PACKAGE_DIGEST
+unset KC_PUBLISHED_PACKAGE_DIGEST KC_PACKAGE_STAGING_TAG
 case "$component" in
   bootstrap-etcd|bootstrap-console|bootstrap-registry) kind=bootstrap; name="${component#bootstrap-}"; repository="package-v2-$component" ;;
   resource-k8s) kind=k8s; name=k8s; repository=package-v2-k8s ;;
@@ -156,7 +156,6 @@ PYTHON
 fi
 
 digest="$(digest_if_present "$canonical")"
-build_prefix="$target_prefix"
 if [[ -n "$digest" ]]; then
   echo "reusing published package: $canonical@$digest"
   verify_package "${canonical%:*}@$digest"
@@ -168,18 +167,12 @@ if [[ -n "$digest" ]]; then
 else
   # Build both architectures under a candidate reference first. Only a verified
   # complete index is promoted to the requested version tag.
-  if [[ "$build_prefix" == "$canonical_prefix" ]]; then
-    build_prefix="$canonical_prefix/qualification-${KC_SOURCE_REVISION:?KC_SOURCE_REVISION is required}"
-  fi
-  if [[ -n "${KC_PACKAGE_REGISTRY_CONFIG:-}" ]]; then
-    (umask 077; jq -e --arg registry "$build_prefix" --arg target "$target_prefix" \
-      'if .registry == $target then .registry = $registry else error("package Registry config does not match target") end' \
-      "$KC_PACKAGE_REGISTRY_CONFIG" > "$workdir/registry.json")
-    export KC_PACKAGE_REGISTRY_CONFIG="$workdir/registry.json"
+  if [[ "$target_prefix" == "$canonical_prefix" ]]; then
+    export KC_PACKAGE_STAGING_TAG="candidate-${KC_SOURCE_REVISION:?KC_SOURCE_REVISION is required}-$version"
   fi
 fi
 
-build_ref="$build_prefix/$repository:$version"
+build_ref="$target_prefix/$repository:${KC_PACKAGE_STAGING_TAG:-$version}"
 for arch in amd64 arm64; do
   if [[ -z "$digest" ]]; then
     unset KC_PUBLISHED_PACKAGE_DIGEST
@@ -197,7 +190,7 @@ for arch in amd64 arm64; do
       fi
     fi
   fi
-  args=(--registry-prefix "$build_prefix" --version "$version" --arch "$arch")
+  args=(--registry-prefix "$target_prefix" --version "$version" --arch "$arch")
   case "$component" in
     resource-k8s|resource-k8s-extension|resource-calico) args+=(--image-registry-prefix "$target_prefix") ;;
   esac

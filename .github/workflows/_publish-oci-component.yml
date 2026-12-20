@@ -185,6 +185,9 @@ jobs:
           for arch in $ARCHITECTURES; do
             case "$COMPONENT" in
               bootstrap-kubeclipper)
+                if [[ "$GITHUB_REF" == refs/tags/oci-qualification-* ]]; then
+                  export KC_PACKAGE_STAGING_TAG="candidate-$GITHUB_SHA"
+                fi
                 scripts/open-packaging/publish-bootstrap-kubeclipper.sh --registry-prefix "$REGISTRY_PREFIX" --version "$VERSION" --arch "$arch"
                 ;;
               resource-kc-runtime)
@@ -210,7 +213,12 @@ jobs:
           set -euo pipefail
           ref=""
           case "$COMPONENT" in
-            bootstrap-kubeclipper) ref="$REGISTRY_PREFIX/package-v2-bootstrap-kubeclipper:$VERSION" ;;
+            bootstrap-kubeclipper)
+              ref="$REGISTRY_PREFIX/package-v2-bootstrap-kubeclipper:$VERSION"
+              if [[ "$GITHUB_REF" == refs/tags/oci-qualification-* ]]; then
+                ref="${ref%:*}:candidate-$GITHUB_SHA"
+              fi
+              ;;
             bootstrap-etcd) ref="$REGISTRY_PREFIX/package-v2-bootstrap-etcd:$VERSION" ;;
             # The mirror step verified the pinned Console source, revision and both architectures.
             bootstrap-console) exit 0 ;;

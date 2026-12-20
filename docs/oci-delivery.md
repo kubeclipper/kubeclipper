@@ -263,6 +263,18 @@ release tag, while the root script defaults to the latest promoted stable releas
 `KC_VERSION` overrides either default. Binary and checksum paths are identical
 for GitHub, OSS and custom download sites.
 
+### GHCR tags
+
+Each component has a fixed package name under `ghcr.io/<owner>/kubeclipper`.
+Set each new package to Public once for anonymous pulls. All its tags share
+visibility, including candidate tags.
+
+For `package-v2-bootstrap-kubeclipper`, pushes to master publish `latest`.
+Qualification publishes `candidate-<commit>` with the intended release version
+inside the package. The release inventory keeps the version tag. After acceptance,
+the stable Git tag workflow verifies the candidate and tags its locked index
+digest with the release version. Dependency packages keep their own versions.
+
 ### Sync GHCR to ACR
 
 Set these repository values under **Settings → Secrets and variables → Actions**:
@@ -283,7 +295,7 @@ Incomplete configuration fails the sync. To copy an existing candidate instead, 
 `sync-acr.yml` is on the fork's default branch, choose **Actions → sync-acr → Run workflow**
 and enter the numeric `qualification_run_id` from a successful `publish-oci-qualification`
 run in that fork. Its inventory artifact must still be available. The job uses that
-run's commit for the GHCR prefix and its original manifest and lock, not the dispatch
+run's commit for the core candidate tag and its original manifest and lock, not the dispatch
 branch's candidate. Neither path requires OSS credentials or creates a GitHub Release.
 
 In `kubeclipper/kubeclipper`, only the gated stable release calls the shared workflow,

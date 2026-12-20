@@ -115,10 +115,10 @@ jobs:
             chmod +x "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
           else
             mv "$dir/qualification-lock.yaml" "$dir/release-lock.yaml"
-            go build -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
+            go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeclipper/package-v2-bootstrap-kubeclipper:candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
           fi
           go run ./tools/release-lock --manifest "$dir/release-manifest.yaml" --verify-lock "$dir/release-lock.yaml"
-          echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeclipper/qualification-${QUALIFICATION_SHA:-$GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeclipper" >> "$GITHUB_ENV"
 
       - name: Probe ACR with the locked core package before syncing release tags
         env:

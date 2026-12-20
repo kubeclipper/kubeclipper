@@ -80,6 +80,7 @@ func main() {
 	opts := parseFlags()
 	result, err := deliverypublisher.NewOCIArtifactPublisher().Publish(deliverypublisher.PublishRequest{
 		PackagePath:      opts.PackagePath,
+		StagingTag:       os.Getenv("KC_PACKAGE_STAGING_TAG"),
 		Kind:             opts.Kind,
 		Name:             opts.Name,
 		Version:          opts.Version,

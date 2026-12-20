@@ -80,6 +80,7 @@ fi
 
 python3 - "$manifest" "$registry" "$arch" "$tool" "$insecure" "$lock" <<'PY'
 import hashlib
+import os
 import json
 import subprocess
 import sys
@@ -185,6 +186,8 @@ failed = 0
 for index, artifact in enumerate(document.get("artifacts") or []):
     reference = f'{registry}/{str(artifact.get("target") or "").lstrip("/")}'
     try:
+        if artifact["target"].startswith("package-v2-bootstrap-kubeclipper:") and os.getenv("KC_CANDIDATE_SHA"):
+            reference = reference.rsplit(":", 1)[0] + ":candidate-" + os.environ["KC_CANDIDATE_SHA"]
         if not artifact.get("target"):
             raise ValueError(f"artifact[{index}] target is required")
         artifact_type = artifact.get("type")

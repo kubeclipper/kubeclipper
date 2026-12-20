@@ -25,6 +25,18 @@ import (
 
 const LockFile = "release-lock.yaml"
 
+// Only qualification binaries set this via -ldflags. The approved inventory,
+// mirror destinations and stable clients always retain the release tag.
+var candidateCoreRef string
+
+func (g artifactGroup) readRef() string {
+	repo, _, staged := strings.Cut(candidateCoreRef, ":candidate-")
+	if staged && strings.HasPrefix(g.Source, repo+":") && strings.HasPrefix(g.Target, "package-v2-bootstrap-kubeclipper:") {
+		return candidateCoreRef
+	}
+	return g.Source
+}
+
 type ReleaseLock struct {
 	SchemaVersion   string           `json:"schemaVersion"`
 	Release         string           `json:"release"`
@@ -82,7 +94,7 @@ func (m *Manifest) Qualify(opts []crane.Option) (*ReleaseLock, error) {
 	}
 	l := &ReleaseLock{SchemaVersion: "v1", Release: m.Metadata.Version, InventorySHA256: hash}
 	for _, g := range groupArtifacts(m.Artifacts) {
-		root, err := remoteSource(g.Source, opts)
+		root, err := remoteSource(g.readRef(), opts)
 		if err != nil {
 			return nil, err
 		}
@@ -268,14 +280,14 @@ func (m *Manifest) readSource(group artifactGroup, arch string, opts []crane.Opt
 		root, err = bundle.source(group.Target)
 	case entry != nil:
 		var head *v1.Descriptor
-		head, err = crane.Head(group.Source, opts...)
+		head, err = crane.Head(group.readRef(), opts...)
 		if err == nil {
 			if head.Digest.String() != entry.RootDigest {
 				if err = entry.verify(&artifactSource{Descriptor: *head}, arch); err != nil {
 					return nil, err
 				}
 			}
-			root, err = byDigest(group.Source, head.Digest.String(), opts)
+			root, err = byDigest(group.readRef(), head.Digest.String(), opts)
 		}
 	default:
 		root, err = remoteSource(group.Source, opts)

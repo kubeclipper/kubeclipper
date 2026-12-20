@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,6 +97,11 @@ func TestLockedRelease(t *testing.T) {
 
 func publishCompressionFixture(t *testing.T, cfg *registry.Config, revision string) *Manifest {
 	t.Helper()
+	return publishCoreFixture(t, cfg, revision, "")
+}
+
+func publishCoreFixture(t *testing.T, cfg *registry.Config, revision, tag string) *Manifest {
+	t.Helper()
 	const version = "v2.0.13"
 	m := &Manifest{APIVersion: APIVersion, Kind: Kind, Metadata: Metadata{Name: "test", Version: version, LockRequired: true},
 		Registries: Registries{Package: cfg.Registry, Image: cfg.Registry}}
@@ -111,6 +117,9 @@ func publishCompressionFixture(t *testing.T, cfg *registry.Config, revision stri
 			require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte(name+"-"+arch), 0600))
 			req := publisher.PublishRequest{PackagePath: damagedBundleArchive(t, dir), Kind: "bootstrap", Name: name,
 				Version: version, Arch: arch, Registry: cfg.Registry, RegistryConfig: cfg, SourceRevision: revision}
+			if name == "kubeclipper" {
+				req.StagingTag = tag
+			}
 			_, err := pub.Publish(req)
 			require.NoError(t, err)
 
@@ -365,4 +374,58 @@ func TestBundleRequiresMatchingRegistryLock(t *testing.T) {
 	require.NoError(t, m.BindLock(data))
 	_, err = Export(t.Context(), m, opts)
 	require.Error(t, err)
+}
+
+func TestCandidateCoreTag(t *testing.T) {
+	server := httptest.NewServer(quietRegistry())
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	src := &registry.Config{Registry: host + "/source", Scheme: "http"}
+	opts, err := src.CraneOptions(t.Context())
+	require.NoError(t, err)
+	revision := strings.Repeat("a", 40)
+	tag := "candidate-" + revision
+	repo := src.Registry + "/package-v2-bootstrap-kubeclipper"
+	m := publishCoreFixture(t, src, revision, tag)
+	stable := repo + ":" + m.Metadata.Version
+	_, err = crane.Digest(stable, opts...)
+	require.Error(t, err)
+	candidateCoreRef = repo + ":" + tag
+	t.Cleanup(func() { candidateCoreRef = "" })
+	lock, err := m.Qualify(opts)
+	require.NoError(t, err)
+	data, err := yaml.Marshal(lock)
+	require.NoError(t, err)
+	require.NoError(t, m.BindLock(data))
+	dst := &registry.Config{Registry: host + "/mirror", Scheme: "http"}
+	_, err = Sync(t.Context(), m, &SyncOptions{Registry: dst.Registry, Config: dst, Arch: ArchAll, SourceOptions: opts})
+	require.NoError(t, err)
+	digest, err := crane.Digest(candidateCoreRef, opts...)
+	require.NoError(t, err)
+	mirror, err := crane.Digest(dst.Registry+"/"+m.Artifacts[0].Target, opts...)
+	require.NoError(t, err)
+	require.Equal(t, digest, mirror)
+	if _, err = exec.LookPath("crane"); err != nil {
+		return
+	}
+	path := filepath.Join(t.TempDir(), "release-lock.yaml")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	promote := func(sha string) error {
+		// #nosec G204 -- fixed test script with separate arguments from a local registry fixture.
+		cmd := exec.CommandContext(t.Context(), "bash", "../../../scripts/open-packaging/promote-core-tag.sh", src.Registry, path, m.Metadata.Version, sha)
+		out, runErr := cmd.CombinedOutput()
+		t.Log(string(out))
+		return runErr
+	}
+	require.Error(t, promote(strings.Repeat("b", 40)))
+	_, err = crane.Digest(stable, opts...)
+	require.Error(t, err)
+	require.NoError(t, promote(revision))
+	candidateCoreRef = ""
+	actual, err := crane.Digest(stable, opts...)
+	require.NoError(t, err)
+	require.Equal(t, digest, actual)
+	released, err := m.Qualify(opts)
+	require.NoError(t, err)
+	require.Equal(t, lock, released)
 }
