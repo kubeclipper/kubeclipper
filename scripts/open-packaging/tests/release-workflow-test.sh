@@ -36,7 +36,7 @@ assert all(requires_prepare(name) for name in jobs)
 assert all("always()" not in str(job.get("if", "")) for job in jobs.values())
 assert workflow["concurrency"] == {"group": "stable-release", "cancel-in-progress": False}
 assert workflow["permissions"]["packages"] == "read"
-assert all(job.get("permissions", {}).get("packages") != "write" for job in jobs.values())
+assert [name for name, job in jobs.items() if job.get("permissions", {}).get("packages") == "write"] == ["manifest"]
 assert "publish" not in jobs, "stable release must reuse the verified candidate"
 
 gate = jobs["release-gate"]
@@ -51,9 +51,11 @@ assert gate_download["run-id"] == "${{ steps.qualification.outputs.run_id }}"
 
 manifest = jobs["manifest"]
 assert manifest["needs"] == "release-gate"
-assert manifest["permissions"]["packages"] == "read"
+assert manifest["permissions"]["packages"] == "write"
+verify = next(step["run"] for step in manifest["steps"] if step.get("name") == "Verify approved qualification manifest")
+assert verify.index("verify-release-manifest.sh") < verify.index("promote-core-tag.sh")
 assert manifest["env"]["REGISTRY_PREFIX"] == (
-    "ghcr.io/${{ github.repository_owner }}/kubeclipper/qualification-${{ github.sha }}"
+    "ghcr.io/${{ github.repository_owner }}/kubeclipper"
 )
 manifest_download = next(
     step["with"]
@@ -70,6 +72,11 @@ embedded = next(step["with"] for step in cli["steps"]
 assert embedded["name"] == "release-manifest-${{ github.run_id }}"
 assert embedded["path"] == "${{ runner.temp }}/kc-build-manifest"
 qualification = yaml.safe_load((Path(sys.argv[1]).parent / "publish-oci-qualification.yml").read_text())
+prefix = manifest["env"]["REGISTRY_PREFIX"]
+assert qualification["jobs"]["publish"]["with"]["registry_prefix"] == prefix
+for job in ("manifest", "sync-roundtrip"):
+    assert qualification["jobs"][job]["env"]["REGISTRY_PREFIX"] == prefix
+    assert "candidateCoreRef=" in str(qualification["jobs"][job])
 component_workflow = yaml.safe_load((Path(sys.argv[1]).parent / "_publish-oci-component.yml").read_text())
 component_steps = component_workflow["jobs"]["publish"]["steps"]
 component_publish = next(step for step in component_steps if step.get("name") == "Build and publish component")
@@ -271,7 +278,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp)
     inventory = dest / "kc-build-manifest/release-manifest.yaml"
     inventory.parent.mkdir(parents=True)
-    inventory.write_text("registries:\n  package: ghcr.io/fixture/kubeclipper/qualification-rev\n")
+    inventory.write_text("registries:\n  package: ghcr.io/fixture/kubeclipper\n")
     log = dest / "build-flags"
     make = dest / "make"
     make.write_text('#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$GOLDFLAGS" "$KUBE_BUILD_PLATFORMS" > "$BUILD_LOG"\n')
@@ -281,7 +288,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["bash", "-eu", "-c", build_release], cwd=dest, env=env, check=True)
     flags, platforms = log.read_text().splitlines()
     for assignment in (
-        "GlobalPackageRegistry=ghcr.io/fixture/kubeclipper/qualification-rev",
+        "GlobalPackageRegistry=ghcr.io/fixture/kubeclipper",
         "GlobalReleaseBaseURL=https://github.com/fixture/repo/releases/download",
         "CNReleaseBaseURL=https://downloads.example.com/kc",
     ):
@@ -312,7 +319,7 @@ for name in ("ACR_REGISTRY", "ACR_NAMESPACE"):
     assert "vars." + name in fork["if"]
 steps = {step["name"]: step["run"] for step in sync_job["steps"] if "run" in step}
 cn_registry = "registry.example.org/fixture-release"
-ghcr = "ghcr.io/fixture/kubeclipper/qualification-rev"
+ghcr = "ghcr.io/fixture/kubeclipper"
 with tempfile.TemporaryDirectory() as tmp:
     output = Path(tmp, "env")
     env = dict(os.environ, GITHUB_ENV=str(output), GITHUB_REPOSITORY="fixture/kubeclipper",
@@ -385,7 +392,7 @@ else:
 if cmd == "auth":
     assert sys.stdin.read()
 elif cmd == "copy":
-    assert args == ["ghcr.io/fixture/kubeclipper/qualification-rev/package-v2-bootstrap-kubeclipper@" + os.environ["ROOT_DIGEST"], os.environ["PROBE_REF"]]
+    assert args == ["ghcr.io/fixture/kubeclipper/package-v2-bootstrap-kubeclipper@" + os.environ["ROOT_DIGEST"], os.environ["PROBE_REF"]]
 elif cmd == "digest":
     assert args == [os.environ["PROBE_REF"]]
     print(os.environ["ACTUAL_ROOT"])
@@ -441,7 +448,7 @@ sys.exit(int(os.environ["FAIL_SYNC"]))
     go.write_text('''#!/usr/bin/env bash
 set -eu
 if [[ "$1" == build ]]; then
-  [[ "$*" == "build -o $RUNNER_TEMP/cn-cli/kcctl-linux-amd64 ./cmd/kcctl" ]]
+  [[ "$*" == "build -ldflags -X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/fixture/kubeclipper/package-v2-bootstrap-kubeclipper:candidate-rev -o $RUNNER_TEMP/cn-cli/kcctl-linux-amd64 ./cmd/kcctl" ]]
   exit
 fi
 [[ "$*" == "run ./tools/release-lock --manifest $RUNNER_TEMP/cn-manifest/release-manifest.yaml --verify-lock $RUNNER_TEMP/cn-manifest/release-lock.yaml" ]]

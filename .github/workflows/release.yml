@@ -209,9 +209,9 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
+      packages: write
     env:
-      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}/kubeclipper/qualification-${{ github.sha }}
+      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}/kubeclipper
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -241,10 +241,11 @@ jobs:
           test -f "$manifest"
           test -s "$RUNNER_TEMP/kc-release/qualification-lock.yaml"
           mv "$RUNNER_TEMP/kc-release/qualification-lock.yaml" "$RUNNER_TEMP/kc-release/release-lock.yaml"
-          scripts/open-packaging/verify-release-manifest.sh \
+          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/open-packaging/verify-release-manifest.sh \
             --manifest "$manifest" \
             --release-lock "$RUNNER_TEMP/kc-release/release-lock.yaml" \
             --registry "$REGISTRY_PREFIX"
+          scripts/open-packaging/promote-core-tag.sh "$REGISTRY_PREFIX" "$RUNNER_TEMP/kc-release/release-lock.yaml" "$GITHUB_REF_NAME" "$GITHUB_SHA"
           sha256sum "$manifest" > "$manifest.sha256"
       - uses: actions/upload-artifact@v7
         with:

@@ -105,7 +105,7 @@ cat > "$workdir/bin/crane" <<'STUB'
 set -euo pipefail
 repository=package-v2-bootstrap-etcd
 canonical="canonical/$repository:$COPY_TEST_VERSION"
-built="$COPY_TEST_BUILD_PREFIX/$repository:$COPY_TEST_VERSION"
+built="$COPY_TEST_BUILD_PREFIX/$repository:$COPY_TEST_TAG"
 case "$1" in
 digest)
   if [[ "$2" == "$built" && -f "$COPY_TEST_DIR/platforms" ]]; then
@@ -169,6 +169,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$prefix" == "$COPY_TEST_BUILD_PREFIX" && "$version" == "$COPY_TEST_VERSION" ]]
 [[ "$arch" == amd64 || "$arch" == arm64 ]]
+[[ "${KC_PACKAGE_STAGING_TAG:-$version}" == "$COPY_TEST_TAG" ]]
 echo "build $arch $prefix" >> "$COPY_TEST_DIR/events"
 printf '%s\n' "$arch" >> "$COPY_TEST_DIR/platforms"
 STUB
@@ -179,7 +180,9 @@ for target_prefix in candidate canonical; do
   export COPY_TEST_TARGET_PREFIX="$target_prefix"
   export COPY_TEST_BUILD_PREFIX="$target_prefix"
   if [[ "$target_prefix" == canonical ]]; then
-    export COPY_TEST_BUILD_PREFIX="canonical/qualification-$KC_SOURCE_REVISION"
+    export COPY_TEST_TAG="candidate-$KC_SOURCE_REVISION-$COPY_TEST_VERSION"
+  else
+    export COPY_TEST_TAG="$COPY_TEST_VERSION"
   fi
   bash "$workdir/publisher/publish-component-release.sh" \
     bootstrap-etcd canonical "$target_prefix" "$COPY_TEST_VERSION" > "$workdir/fresh-$target_prefix.log" 2>&1
