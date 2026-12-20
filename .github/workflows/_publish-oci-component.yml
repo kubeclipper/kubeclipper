@@ -59,7 +59,7 @@ jobs:
         uses: azure/setup-helm@v5
 
       - name: Set up crane
-        uses: imjasonh/setup-crane@v0.4
+        uses: imjasonh/setup-crane@v0.7
 
       - name: Set up QEMU for cross-architecture builds
         if: inputs.component == 'resource-k8s-extension'
@@ -258,7 +258,7 @@ jobs:
 
       - name: Upload release assembly input
         if: inputs.upload_release_input && !startsWith(steps.settings.outputs.component, 'bootstrap-')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: oci-release-input-${{ github.run_id }}-${{ steps.settings.outputs.component }}-${{ steps.settings.outputs.version }}
           path: ${{ runner.temp }}/kc-resource

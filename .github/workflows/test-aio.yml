@@ -101,7 +101,7 @@ jobs:
               stream.write(f'revision={revision}\n')
           PY
 
-      - uses: imjasonh/setup-crane@v0.4
+      - uses: imjasonh/setup-crane@v0.7
 
       - name: Start local OCI Registry
         run: |
@@ -299,7 +299,7 @@ jobs:
 
       - name: Set up Node for Console tests
         if: steps.lifecycle.outcome == 'success' || steps.lifecycle.outcome == 'failure'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '18.20.8'
 
@@ -322,7 +322,7 @@ jobs:
 
       - name: Upload OCI lifecycle evidence
         if: always() && env.KC_E2E_DEPENDENCY_URL != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oci-aio-evidence
           path: |

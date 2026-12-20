@@ -44,7 +44,7 @@ jobs:
           popd
 
       - name: Upload kcctl workflow artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: kcctl-${{ github.ref_name }}-${{ github.sha }}
           path: |

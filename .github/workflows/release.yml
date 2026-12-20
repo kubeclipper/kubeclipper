@@ -144,7 +144,7 @@ jobs:
             exit 1
           }
       - name: Download qualification manifest
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: oci-release-manifest-*
           run-id: ${{ steps.qualification.outputs.run_id }}
@@ -174,7 +174,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Download verified release inventory
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-manifest-${{ github.run_id }}
           path: ${{ runner.temp }}/kc-build-manifest
@@ -194,7 +194,7 @@ jobs:
           cp linux_arm64/kcctl kcctl-linux-arm64
           sha256sum kcctl-linux-amd64 kcctl-linux-arm64 > kcctl-checksums.txt
           popd
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: kcctl-release-${{ github.run_id }}
           path: |
@@ -222,12 +222,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: imjasonh/setup-crane@v0.4
+      - uses: imjasonh/setup-crane@v0.7
       - name: Install manifest dependency
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-yaml
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: oci-release-manifest-*
           run-id: ${{ needs.release-gate.outputs.qualification_run_id }}
@@ -246,7 +246,7 @@ jobs:
             --release-lock "$RUNNER_TEMP/kc-release/release-lock.yaml" \
             --registry "$REGISTRY_PREFIX"
           sha256sum "$manifest" > "$manifest.sha256"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: release-manifest-${{ github.run_id }}
           path: |
@@ -275,11 +275,11 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: kcctl-release-${{ github.run_id }}
           path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: release-manifest-${{ github.run_id }}
           path: ${{ runner.temp }}/release

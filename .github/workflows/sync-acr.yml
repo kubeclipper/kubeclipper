@@ -63,7 +63,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: imjasonh/setup-crane@v0.4
+      - uses: imjasonh/setup-crane@v0.7
       - name: Install manifest dependency
         run: |
           sudo apt-get update
@@ -71,19 +71,19 @@ jobs:
 
       - name: Download approved release CLI
         if: inputs.stable
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: kcctl-release-${{ github.run_id }}
           path: ${{ runner.temp }}/cn-cli
       - name: Download approved release inventory
         if: inputs.stable
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-manifest-${{ github.run_id }}
           path: ${{ runner.temp }}/cn-manifest
       - name: Download current qualification inventory
         if: ${{ !inputs.stable && github.event_name == 'push' }}
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: oci-release-manifest-${{ github.run_id }}
           path: ${{ runner.temp }}/cn-manifest
