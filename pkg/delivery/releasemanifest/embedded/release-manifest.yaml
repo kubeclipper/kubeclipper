@@ -12,9 +12,9 @@ artifacts:
   component:
     kind: bootstrap
     name: console
-    version: v2.0.0-oci.7b6109ef1dda
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-console:v2.0.0-oci.7b6109ef1dda
-  target: package-v2-bootstrap-console:v2.0.0-oci.7b6109ef1dda
+    version: v2.0.0-oci.2207705aab33
+  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-console:v2.0.0-oci.2207705aab33
+  target: package-v2-bootstrap-console:v2.0.0-oci.2207705aab33
   platforms:
   - linux/amd64
   - linux/arm64
