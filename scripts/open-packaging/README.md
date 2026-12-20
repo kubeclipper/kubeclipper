@@ -109,10 +109,10 @@ uses `crane` for Helm chart entries, and chart mirroring should use
 
 | Repository | Workflow | Output |
 | --- | --- | --- |
-| kubeclipper/kubeclipper | publish-bootstrap-kubeclipper.yml | package-kubeclipper on master and release branches |
-| kubeclipper/console | publish-oci.yml | package-console on master and version tags |
-| kubeclipper/kubectl | build.yml | kubectl on main and version tags |
-| kubeclipper/packages | publish.yml | versioned dependencies and runtime images |
+| kubeclipper | publish-bootstrap-kubeclipper.yml | package-kubeclipper |
+| console | publish-oci.yml | package-console |
+| kubectl | build.yml | kubectl on main and version tags |
+| packages | publish.yml | dependencies and runtime images |
 
 The KC qualification workflow builds the core candidate, reads the committed
 inventory and verifies published dependencies. Use the standalone scripts below
