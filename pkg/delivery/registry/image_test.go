@@ -40,22 +40,25 @@ func TestRuntimeImageRepositoriesMatchPackaging(t *testing.T) {
 		{"docker.io/library/busybox:1.36", "library-busybox"},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
-			mirror := "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release"
-			got, err := RuntimeImageRepository(tc.source, mirror)
-			if err != nil || got != mirror+"/"+tc.want {
-				t.Fatalf("RuntimeImageRepository() = %q, %v", got, err)
-			}
-			python, err := exec.LookPath("python3")
-			if err != nil {
-				t.Skip("python3 unavailable for packaging contract check")
-			}
-			out, err := exec.CommandContext(t.Context(), python, "../../../scripts/release/image_repository.py", tc.source, mirror).CombinedOutput()
-			if err != nil {
-				t.Fatalf("packaging mapper: %v: %s", err, out)
-			}
-			suffix := tc.source[strings.LastIndex(tc.source, ":"):]
-			if strings.TrimSpace(string(out)) != got+suffix {
-				t.Fatalf("packaging maps %q differently: %s != %s", tc.source, out, got+suffix)
+			for _, mirror := range []string{"registry.example.com:5000", "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release"} {
+				t.Run(mirror, func(t *testing.T) {
+					got, err := RuntimeImageRepository(tc.source, mirror)
+					if err != nil || got != mirror+"/"+tc.want {
+						t.Fatalf("RuntimeImageRepository() = %q, %v", got, err)
+					}
+					python, err := exec.LookPath("python3")
+					if err != nil {
+						t.Skip("python3 unavailable for packaging contract check")
+					}
+					out, err := exec.CommandContext(t.Context(), python, "../../../scripts/release/image_repository.py", tc.source, mirror).CombinedOutput()
+					if err != nil {
+						t.Fatalf("packaging mapper: %v: %s", err, out)
+					}
+					suffix := tc.source[strings.LastIndex(tc.source, ":"):]
+					if strings.TrimSpace(string(out)) != got+suffix {
+						t.Fatalf("packaging maps %q differently: %s != %s", tc.source, out, got+suffix)
+					}
+				})
 			}
 		})
 	}

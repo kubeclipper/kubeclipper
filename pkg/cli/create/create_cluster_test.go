@@ -339,6 +339,34 @@ func TestCreateClusterDryRunAndWarningConfirmation(t *testing.T) {
 	}
 }
 
+func TestPreRunDefaultsToNewestKubernetesVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		versions []string
+		explicit string
+		want     string
+	}{
+		{"release inventory", []string{"v1.36.8", "v1.38.0", "v1.37.4"}, "", "v1.38.0"},
+		{"numeric minor versions", []string{"v1.9.12", "v1.10.2"}, "", "v1.10.2"},
+		{"explicit version", []string{"v1.36.8", "v1.38.0"}, "v1.36.8", "v1.36.8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := NewCreateClusterOptions(options.IOStreams{})
+			o.K8sVersion = tc.explicit
+			o.CRIVersion = "2.3.8"
+			o.CNIVersion = "v3.33.1"
+			o.componentMetadata = &kc.ComponentMeta{}
+			for _, version := range tc.versions {
+				o.componentMetadata.Rules = append(o.componentMetadata.Rules, map[string]interface{}{
+					"type": "k8s", "version": version,
+				})
+			}
+			require.NoError(t, o.PreRun())
+			require.Equal(t, tc.want, o.K8sVersion)
+		})
+	}
+}
+
 func TestCreateMetadataReusedAcrossDefaultsAndValidation(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
