@@ -9,9 +9,9 @@ lock="$work/qualification-lock.yaml"
 cli="$work/kcctl"
 stage=127.0.0.1:5000
 test_tag="qualification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-console_source="ghcr.io/kubeclipper/package-console@sha256:23c4f9abd784d0137933ee227f5f7142d917b0958d4064e3c56d9e26a977b64d"
-console_revision=1bb264d3be52a736abd520ebbdcfd74d8b0978c8
-console_version=v2.0.0-test.1bb264d3
+console_source="ghcr.io/kubeclipper/package-console@sha256:98afe820779f7f2c9a7e00c7f6904ced0af8ac9bb89d6f454c5a8acb1dd3596a"
+console_revision=a86beac9c00c89d334f73773b27f6f8bcaa92495
+console_version=v2.0.0-test.a86beac
 start_registry() {
   docker run -d --name "$1" --publish 127.0.0.1:5000:5000 registry:2
   curl --retry 12 --retry-connrefused -fsS "http://$stage/v2/"
@@ -65,6 +65,11 @@ PY
     mkdir -p "$folder"
     crane export --platform "linux/$arch" "$console_source" - |
       tar -xf - -C "$folder" --strip-components=3 opt/kubeclipper/resource/kc-console opt/kubeclipper/resource/caddy
+    tar -xOf "$folder/kc-console" kc-console/version.json |
+      jq -e --arg rev "$console_revision" '.commit_ref == $rev and .add_workload == "true"' >/dev/null
+    tar -xOf "$folder/kc-console" kc-console/kube/index.html > "$work/console-$arch-kube.html"
+    [[ -s "$work/console-$arch-kube.html" ]]
+    printf '%s\t%s\t%s\n' "$arch" "$console_source" "$console_revision" >> "$work/console-source.tsv"
     tar -czf "$work/console-$arch.tar.gz" -C "$root" console
     "$KC_OCI_PUBLISH_BIN" --package "$work/console-$arch.tar.gz" --kind bootstrap --name console \
       --version "$console_version" --arch "$arch" --registry "$stage" --profile binary

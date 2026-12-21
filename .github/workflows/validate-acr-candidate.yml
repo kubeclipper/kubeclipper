@@ -8,7 +8,6 @@ on:
       - 'scripts/release/validate-acr-candidate.sh'
 permissions:
   contents: read
-  actions: read
 jobs:
   verify:
     if: github.repository == 'kubeclipper/kubeclipper'
@@ -17,6 +16,7 @@ jobs:
     env:
       ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
       ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+      GOPROXY: 'https://proxy.golang.org|direct'
       CANDIDATE: 2a0d8b00baa3258dece3aa531345c3d4d18400b1
     steps:
       - uses: actions/checkout@v7
@@ -33,35 +33,16 @@ jobs:
           go-version-file: candidate/go.mod
           cache-dependency-path: candidate/go.sum
       - uses: imjasonh/setup-crane@v0.7
-      - name: Download locked inventory and ACR receipts
-        uses: actions/download-artifact@v8
-        with:
-          name: acr-test-evidence-50745833131
-          path: ${{ runner.temp }}/kc-test
-          github-token: ${{ github.token }}
-          run-id: 50745833131
-      - name: Prepare CLI and offline test dependencies
+      - name: Stage and lock all candidate packages
         run: |
-          cd candidate
-          work="$RUNNER_TEMP/kc-test"
-          python3 - "$work" <<'PY'
-          import json, pathlib, sys
-          work = pathlib.Path(sys.argv[1])
-          embedded = pathlib.Path("pkg/delivery/releasemanifest/embedded/release-manifest.yaml").resolve()
-          (work / "overlay.json").write_text(json.dumps({"Replace": {str(embedded): str(work / "release-manifest.yaml")}}))
-          PY
-          export GOFLAGS="-overlay=$work/overlay.json"
-          export GOPROXY='https://proxy.golang.org|direct'
-          for try in 1 2 3; do
-            if go test -c -o "$RUNNER_TEMP/restore.test" ./pkg/cli/registry; then break; fi
-            if [[ "$try" == 3 ]]; then exit 1; fi
-            sleep 5
-          done
-          go build -o "$work/kcctl" ./cmd/kcctl
-          go run ./tools/release-lock --manifest "$work/release-manifest.yaml" --verify-lock "$work/qualification-lock.yaml"
-      - name: Restore from the ACR mirror without upstream access
+          sudo apt-get update && sudo apt-get install -y python3-yaml
+          bash scripts/release/validate-acr-candidate.sh stage
+      - name: Copy and verify ACR test tags
         env:
-          GOPROXY: 'https://proxy.golang.org|direct'
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: bash scripts/release/validate-acr-candidate.sh acr
+      - name: Restore from the ACR mirror without upstream access
         run: bash scripts/release/validate-acr-candidate.sh offline
       - uses: actions/upload-artifact@v7
         if: always()
@@ -72,4 +53,5 @@ jobs:
             ${{ runner.temp }}/kc-test/qualification-lock.yaml
             ${{ runner.temp }}/kc-test/acr-receipts.tsv
             ${{ runner.temp }}/kc-test/staged-digests.tsv
+            ${{ runner.temp }}/kc-test/console-source.tsv
             ${{ runner.temp }}/kc-test/verification.log
