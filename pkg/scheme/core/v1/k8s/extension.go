@@ -109,7 +109,7 @@ func (stepper *Extension) installResolved(ctx context.Context, opts component.Op
 	if configs == "" {
 		return fmt.Errorf("resolved k8s extension configs content is missing")
 	}
-	_, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "bash", "-c", fmt.Sprintf("tar -zxvf %s -C /", configs))
+	err = cmdutil.ExtractConfigArchive(ctx, opts.DryRun, configs, "/")
 	return err
 }
 

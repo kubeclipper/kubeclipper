@@ -45,6 +45,6 @@ func downloadAndUnpackResolvedRuntimeConfigs(ctx context.Context, base Base, nam
 	if configs == "" {
 		return fmt.Errorf("resolved %s configs content is missing", name)
 	}
-	_, err = cmdutil.RunCmdWithContext(ctx, dryRun, "bash", "-c", fmt.Sprintf("tar -zxvf %s -C /", configs))
+	err = cmdutil.ExtractConfigArchive(ctx, dryRun, configs, "/")
 	return err
 }

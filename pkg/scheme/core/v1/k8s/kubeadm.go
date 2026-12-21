@@ -265,7 +265,7 @@ func downloadAndUnpackResolvedPackage(ctx context.Context, stepper *Package, opt
 	if configs == "" {
 		return fmt.Errorf("resolved k8s configs content is missing")
 	}
-	if _, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "bash", "-c", fmt.Sprintf("tar -zxvf %s -C /", configs)); err != nil {
+	if err = cmdutil.ExtractConfigArchive(ctx, opts.DryRun, configs, "/"); err != nil {
 		return err
 	}
 	return nil

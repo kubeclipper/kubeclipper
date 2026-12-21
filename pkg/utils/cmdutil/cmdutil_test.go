@@ -20,6 +20,11 @@ package cmdutil
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,4 +40,52 @@ func TestRunCmdWithContext(t *testing.T) {
 	t.Log("cmd success")
 	t.Log("stdout:", ec.StdOut())
 	t.Log("stderr:", ec.StdErr())
+}
+
+func TestExtractConfigArchivePreservesSystemDirectories(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the agent installs component archives on Linux")
+	}
+	stage := t.TempDir()
+	destination := t.TempDir()
+	for _, root := range []string{stage, destination} {
+		if err := os.Mkdir(filepath.Join(root, "usr"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(destination, "usr"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "usr", "example"), []byte("payload"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "config archive.tar.gz")
+	build := exec.CommandContext(t.Context(), "tar", "--owner=1001", "--group=1001", "-czf", archive, "-C", stage, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v: %s", err, output)
+	}
+	before, err := os.Stat(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ExtractConfigArchive(t.Context(), false, archive, destination); err != nil {
+		t.Fatal(err)
+	}
+	extracted := []string{destination, filepath.Join(destination, "usr"), filepath.Join(destination, "usr", "example")}
+	for _, path := range extracted {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stat := info.Sys().(*syscall.Stat_t); stat.Uid != before.Sys().(*syscall.Stat_t).Uid || stat.Gid != before.Sys().(*syscall.Stat_t).Gid {
+			t.Errorf("unexpected owner of %s: %d:%d", path, stat.Uid, stat.Gid)
+		}
+		wantMode := os.FileMode(0755)
+		if path == destination {
+			wantMode = before.Mode().Perm()
+		}
+		if info.Mode().Perm() != wantMode {
+			t.Errorf("%s: got mode %04o, want %04o", path, info.Mode().Perm(), wantMode)
+		}
+	}
 }
