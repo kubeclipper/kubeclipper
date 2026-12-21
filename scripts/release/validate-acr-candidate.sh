@@ -52,9 +52,15 @@ PY
   export staged_digests="$work/staged-digests.tsv"
   xargs -P 5 -n 2 bash -euc '
     digest=$(crane digest "$1")
-    crane copy "${1%:*}@$digest" "$2"
-    [[ "$(crane digest "$2")" == "$digest" ]]
-    printf "%s\t%s\n" "$2" "$digest" >> "$staged_digests"
+    for attempt in 1 2 3 4; do
+      if timeout 480 crane copy "${1%:*}@$digest" "$2" && [[ "$(crane digest "$2")" == "$digest" ]]; then
+        printf "%s\t%s\n" "$2" "$digest" >> "$staged_digests"
+        exit 0
+      fi
+      if [[ "$attempt" != 4 ]]; then sleep "$((attempt * 5))"; fi
+    done
+    echo "Unable to stage $1@$digest" >&2
+    exit 1
   ' mirror < "$work/sources.tsv"
   export KC_SOURCE_URL=https://github.com/kubeclipper/console KC_SOURCE_REVISION="$console_revision"
   for arch in amd64 arm64; do
