@@ -265,7 +265,7 @@ func downloadAndUnpackResolvedPackage(ctx context.Context, stepper *Package, opt
 	if configs == "" {
 		return fmt.Errorf("resolved k8s configs content is missing")
 	}
-	if err = cmdutil.ExtractConfigArchive(ctx, opts.DryRun, configs, "/"); err != nil {
+	if err := cmdutil.ExtractConfigArchive(ctx, opts.DryRun, configs, "/"); err != nil {
 		return err
 	}
 	return nil
