@@ -110,6 +110,7 @@ PY
   diff -u <(cut -f2-4 "$work/acr-plan.tsv" | sort) <(sort "$receipts")
   ;;
 offline)
+  export GOFLAGS="-overlay=$work/overlay.json"
   docker rm -fv kc-stage
   start_registry kc-acr-roundtrip
   export stage

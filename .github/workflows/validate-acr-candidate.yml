@@ -50,13 +50,14 @@ jobs:
           embedded = pathlib.Path("pkg/delivery/releasemanifest/embedded/release-manifest.yaml").resolve()
           (work / "overlay.json").write_text(json.dumps({"Replace": {str(embedded): str(work / "release-manifest.yaml")}}))
           PY
+          export GOFLAGS="-overlay=$work/overlay.json"
           export GOPROXY='https://proxy.golang.org|direct'
           for try in 1 2 3; do
             if go test -c -o "$RUNNER_TEMP/restore.test" ./pkg/cli/registry; then break; fi
             if [[ "$try" == 3 ]]; then exit 1; fi
             sleep 5
           done
-          GOFLAGS="-overlay=$work/overlay.json" go build -o "$work/kcctl" ./cmd/kcctl
+          go build -o "$work/kcctl" ./cmd/kcctl
           go run ./tools/release-lock --manifest "$work/release-manifest.yaml" --verify-lock "$work/qualification-lock.yaml"
       - name: Restore from the ACR mirror without upstream access
         env:
