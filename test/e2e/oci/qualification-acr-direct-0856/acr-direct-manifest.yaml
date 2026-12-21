@@ -1,0 +1,730 @@
+apiVersion: delivery.kubeclipper.io/v1alpha1
+kind: ReleaseManifest
+metadata:
+  name: kubeclipper-resources
+  version: v2.0.0
+  lockRequired: true
+registries:
+  package: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release
+  image: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release
+artifacts:
+- type: package-image
+  component:
+    kind: bootstrap
+    name: console
+    version: v2.0.0-test.a86beac
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-console:qualification-50819008542-1-v2.0.0-test.a86beac
+  target: package-console:qualification-50819008542-1-v2.0.0-test.a86beac
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: bootstrap
+    name: etcd
+    version: 3.6.18
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-etcd:qualification-50819008542-1-3.6.18
+  target: package-etcd:qualification-50819008542-1-3.6.18
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: bootstrap
+    name: kubeclipper
+    version: v2.0.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-kubeclipper:qualification-50819008542-1-v2.0.0
+  target: package-kubeclipper:qualification-50819008542-1-v2.0.0
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: bootstrap
+    name: registry
+    version: 3.1.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-registry:qualification-50819008542-1-3.1.1
+  target: package-registry:qualification-50819008542-1-3.1.1
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-calico:qualification-50819008542-1-v3.33.1
+  target: package-calico:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: cri
+    name: containerd
+    version: 2.3.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-containerd:qualification-50819008542-1-2.3.8
+  target: package-containerd:qualification-50819008542-1-2.3.8
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-k8s:qualification-50819008542-1-v1.36.8
+  target: package-k8s:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-k8s:qualification-50819008542-1-v1.37.4
+  target: package-k8s:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-k8s:qualification-50819008542-1-v1.38.0
+  target: package-k8s:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: package-image
+  component:
+    kind: k8s-extension
+    name: k8s-extension
+    version: v2
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-k8s-extension:qualification-50819008542-1-v2
+  target: package-k8s-extension:qualification-50819008542-1-v2
+  platforms:
+  - linux/amd64
+  - linux/arm64
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-csi-attacher:qualification-50819008542-1-v3.2.1
+  target: nfs-csi-attacher:qualification-50819008542-1-v3.2.1
+  platforms:
+  - linux/amd64
+  upstream: docker.io/caas4/csi-attacher:v3.2.1
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-csi-attacher:qualification-50819008542-1-v3.2.1
+  target: nfs-csi-attacher:qualification-50819008542-1-v3.2.1
+  platforms:
+  - linux/arm64
+  upstream: docker.io/caas4/csi-attacher:v3.2.1
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-csi-node-driver-registrar:qualification-50819008542-1-v2.5.1
+  target: nfs-csi-node-driver-registrar:qualification-50819008542-1-v2.5.1
+  platforms:
+  - linux/amd64
+  upstream: docker.io/caas4/csi-node-driver-registrar:v2.5.1
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-csi-node-driver-registrar:qualification-50819008542-1-v2.5.1
+  target: nfs-csi-node-driver-registrar:qualification-50819008542-1-v2.5.1
+  platforms:
+  - linux/arm64
+  upstream: docker.io/caas4/csi-node-driver-registrar:v2.5.1
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-csi-provisioner:qualification-50819008542-1-v3.2.0
+  target: nfs-csi-provisioner:qualification-50819008542-1-v3.2.0
+  platforms:
+  - linux/amd64
+  upstream: docker.io/caas4/csi-provisioner:v3.2.0
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-csi-provisioner:qualification-50819008542-1-v3.2.0
+  target: nfs-csi-provisioner:qualification-50819008542-1-v3.2.0
+  platforms:
+  - linux/arm64
+  upstream: docker.io/caas4/csi-provisioner:v3.2.0
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-livenessprobe:qualification-50819008542-1-v2.7.0
+  target: nfs-livenessprobe:qualification-50819008542-1-v2.7.0
+  platforms:
+  - linux/amd64
+  upstream: docker.io/caas4/livenessprobe:v2.7.0
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-livenessprobe:qualification-50819008542-1-v2.7.0
+  target: nfs-livenessprobe:qualification-50819008542-1-v2.7.0
+  platforms:
+  - linux/arm64
+  upstream: docker.io/caas4/livenessprobe:v2.7.0
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-plugin:qualification-50819008542-1-v4.1.0
+  target: nfs-plugin:qualification-50819008542-1-v4.1.0
+  platforms:
+  - linux/amd64
+  upstream: docker.io/caas4/nfsplugin:v4.1.0
+- type: runtime-image
+  component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/nfs-plugin:qualification-50819008542-1-v4.1.0
+  target: nfs-plugin:qualification-50819008542-1-v4.1.0
+  platforms:
+  - linux/arm64
+  upstream: docker.io/caas4/nfsplugin:v4.1.0
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/calico-calico:qualification-50819008542-1-v3.33.1
+  target: calico-calico:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/amd64
+  upstream: quay.io/calico/calico:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/calico-calico:qualification-50819008542-1-v3.33.1
+  target: calico-calico:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/arm64
+  upstream: quay.io/calico/calico:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/calico-node:qualification-50819008542-1-v3.33.1
+  target: calico-node:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/amd64
+  upstream: quay.io/calico/node:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/calico-node:qualification-50819008542-1-v3.33.1
+  target: calico-node:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/arm64
+  upstream: quay.io/calico/node:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/calico-third-party-cni-plugins:qualification-50819008542-1-v3.33.1
+  target: calico-third-party-cni-plugins:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/amd64
+  upstream: quay.io/calico/third-party-cni-plugins:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/calico-third-party-cni-plugins:qualification-50819008542-1-v3.33.1
+  target: calico-third-party-cni-plugins:qualification-50819008542-1-v3.33.1
+  platforms:
+  - linux/arm64
+  upstream: quay.io/calico/third-party-cni-plugins:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/tigera-operator:qualification-50819008542-1-v1.44.1
+  target: tigera-operator:qualification-50819008542-1-v1.44.1
+  platforms:
+  - linux/amd64
+  upstream: quay.io/tigera/operator:v1.44.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/tigera-operator:qualification-50819008542-1-v1.44.1
+  target: tigera-operator:qualification-50819008542-1-v1.44.1
+  platforms:
+  - linux/arm64
+  upstream: quay.io/tigera/operator:v1.44.1
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/coredns:qualification-50819008542-1-v1.14.2
+  target: coredns:qualification-50819008542-1-v1.14.2
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/coredns/coredns:v1.14.2
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/coredns:qualification-50819008542-1-v1.14.2
+  target: coredns:qualification-50819008542-1-v1.14.2
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/coredns/coredns:v1.14.2
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/etcd:qualification-50819008542-1-3.6.8-0
+  target: etcd:qualification-50819008542-1-3.6.8-0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/etcd:3.6.8-0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/etcd:qualification-50819008542-1-3.6.8-0
+  target: etcd:qualification-50819008542-1-3.6.8-0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/etcd:3.6.8-0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-apiserver:qualification-50819008542-1-v1.36.8
+  target: kube-apiserver:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-apiserver:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-apiserver:qualification-50819008542-1-v1.36.8
+  target: kube-apiserver:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-apiserver:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-controller-manager:qualification-50819008542-1-v1.36.8
+  target: kube-controller-manager:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-controller-manager:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-controller-manager:qualification-50819008542-1-v1.36.8
+  target: kube-controller-manager:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-controller-manager:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-proxy:qualification-50819008542-1-v1.36.8
+  target: kube-proxy:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-proxy:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-proxy:qualification-50819008542-1-v1.36.8
+  target: kube-proxy:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-proxy:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-scheduler:qualification-50819008542-1-v1.36.8
+  target: kube-scheduler:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-scheduler:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-scheduler:qualification-50819008542-1-v1.36.8
+  target: kube-scheduler:qualification-50819008542-1-v1.36.8
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-scheduler:v1.36.8
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/pause:qualification-50819008542-1-3.10.2
+  target: pause:qualification-50819008542-1-3.10.2
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/pause:3.10.2
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/pause:qualification-50819008542-1-3.10.2
+  target: pause:qualification-50819008542-1-3.10.2
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/pause:3.10.2
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/coredns:qualification-50819008542-1-v1.14.6
+  target: coredns:qualification-50819008542-1-v1.14.6
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/coredns/coredns:v1.14.6
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/coredns:qualification-50819008542-1-v1.14.6
+  target: coredns:qualification-50819008542-1-v1.14.6
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/coredns/coredns:v1.14.6
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/etcd:qualification-50819008542-1-3.7.0-0
+  target: etcd:qualification-50819008542-1-3.7.0-0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/etcd:3.7.0-0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/etcd:qualification-50819008542-1-3.7.0-0
+  target: etcd:qualification-50819008542-1-3.7.0-0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/etcd:3.7.0-0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-apiserver:qualification-50819008542-1-v1.37.4
+  target: kube-apiserver:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-apiserver:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-apiserver:qualification-50819008542-1-v1.37.4
+  target: kube-apiserver:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-apiserver:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-controller-manager:qualification-50819008542-1-v1.37.4
+  target: kube-controller-manager:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-controller-manager:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-controller-manager:qualification-50819008542-1-v1.37.4
+  target: kube-controller-manager:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-controller-manager:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-proxy:qualification-50819008542-1-v1.37.4
+  target: kube-proxy:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-proxy:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-proxy:qualification-50819008542-1-v1.37.4
+  target: kube-proxy:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-proxy:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-scheduler:qualification-50819008542-1-v1.37.4
+  target: kube-scheduler:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-scheduler:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-scheduler:qualification-50819008542-1-v1.37.4
+  target: kube-scheduler:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-scheduler:v1.37.4
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/coredns:qualification-50819008542-1-v1.15.0
+  target: coredns:qualification-50819008542-1-v1.15.0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/coredns/coredns:v1.15.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/coredns:qualification-50819008542-1-v1.15.0
+  target: coredns:qualification-50819008542-1-v1.15.0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/coredns/coredns:v1.15.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/etcd:qualification-50819008542-1-3.7.3-0
+  target: etcd:qualification-50819008542-1-3.7.3-0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/etcd:3.7.3-0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/etcd:qualification-50819008542-1-3.7.3-0
+  target: etcd:qualification-50819008542-1-3.7.3-0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/etcd:3.7.3-0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-apiserver:qualification-50819008542-1-v1.38.0
+  target: kube-apiserver:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-apiserver:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-apiserver:qualification-50819008542-1-v1.38.0
+  target: kube-apiserver:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-apiserver:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-controller-manager:qualification-50819008542-1-v1.38.0
+  target: kube-controller-manager:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-controller-manager:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-controller-manager:qualification-50819008542-1-v1.38.0
+  target: kube-controller-manager:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-controller-manager:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-proxy:qualification-50819008542-1-v1.38.0
+  target: kube-proxy:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-proxy:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-proxy:qualification-50819008542-1-v1.38.0
+  target: kube-proxy:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-proxy:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-scheduler:qualification-50819008542-1-v1.38.0
+  target: kube-scheduler:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/amd64
+  upstream: registry.k8s.io/kube-scheduler:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kube-scheduler:qualification-50819008542-1-v1.38.0
+  target: kube-scheduler:qualification-50819008542-1-v1.38.0
+  platforms:
+  - linux/arm64
+  upstream: registry.k8s.io/kube-scheduler:v1.38.0
+- type: runtime-image
+  component:
+    kind: k8s-extension
+    name: k8s-extension
+    version: v2
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/netshoot:qualification-50819008542-1-v0.13
+  target: netshoot:qualification-50819008542-1-v0.13
+  platforms:
+  - linux/amd64
+  upstream: nicolaka/netshoot:v0.13
+- type: runtime-image
+  component:
+    kind: k8s-extension
+    name: k8s-extension
+    version: v2
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/netshoot:qualification-50819008542-1-v0.13
+  target: netshoot:qualification-50819008542-1-v0.13
+  platforms:
+  - linux/arm64
+  upstream: nicolaka/netshoot:v0.13
+- type: runtime-image
+  component:
+    kind: kc-runtime
+    name: kc-runtime
+    version: v2.0.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kubectl:qualification-50819008542-1-v1.37.4
+  target: kubectl:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/amd64
+  upstream: ghcr.io/kubeclipper/kubectl:v1.37.4
+- type: runtime-image
+  component:
+    kind: kc-runtime
+    name: kc-runtime
+    version: v2.0.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kubectl:qualification-50819008542-1-v1.37.4
+  target: kubectl:qualification-50819008542-1-v1.37.4
+  platforms:
+  - linux/arm64
+  upstream: ghcr.io/kubeclipper/kubectl:v1.37.4
+- type: runtime-image
+  component:
+    kind: kc-runtime
+    name: kc-runtime
+    version: v2.0.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/lvscare:qualification-50819008542-1-v1.1.1
+  target: lvscare:qualification-50819008542-1-v1.1.1
+  platforms:
+  - linux/amd64
+  upstream: fanux/lvscare:v1.1.1
+- type: runtime-image
+  component:
+    kind: kc-runtime
+    name: kc-runtime
+    version: v2.0.0
+  source: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/lvscare:qualification-50819008542-1-v1.1.1
+  target: lvscare:qualification-50819008542-1-v1.1.1
+  platforms:
+  - linux/arm64
+  upstream: fanux/lvscare:v1.1.1

@@ -1,0 +1,46 @@
+name: Export the ACR candidate directly
+on:
+  push:
+    branches:
+      - verify/acr-0856b9d606aa
+    paths:
+      - .github/workflows/validate-acr-direct.yml
+      - test/e2e/oci/qualification-acr-direct-0856/**
+permissions:
+  contents: read
+jobs:
+  archive:
+    if: github.repository == 'kubeclipper/kubeclipper'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0856b9d606aaa8ffea6363a8496834cd2d9a61ac
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: candidate/go.mod
+          cache-dependency-path: candidate/go.sum
+      - name: Export without a local mirror
+        working-directory: candidate
+        env:
+          KCZONE: cn
+          GOPROXY: https://proxy.golang.org|direct
+        run: |
+          set -euo pipefail
+          work="$GITHUB_WORKSPACE/test/e2e/oci/qualification-acr-direct-0856"
+          manifest="$work/acr-direct-manifest.yaml"
+          lock="$work/acr-direct-lock.yaml"
+          go run ./tools/release-lock --manifest "$manifest" --verify-lock "$lock"
+          go build -o "$RUNNER_TEMP/kcctl" ./cmd/kcctl
+          "$RUNNER_TEMP/kcctl" registry export --manifest "$manifest" --release-lock "$lock" --output "$RUNNER_TEMP/archives"
+          (cd "$RUNNER_TEMP/archives"; sha256sum *.tar.gz) | tee "$RUNNER_TEMP/SHA256SUMS"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: acr-direct-checksums
+          path: ${{ runner.temp }}/SHA256SUMS
