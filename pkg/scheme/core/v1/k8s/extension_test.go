@@ -24,7 +24,7 @@ import (
 func TestExtensionInstallStepsPropagateFailures(t *testing.T) {
 	resolved := deliveryapis.ResolvedComponent{
 		Kind: k8sExtension, Name: k8sExtension, Version: extensionVersion, Arch: "amd64",
-		Transport: deliveryapis.TransportRef{Type: deliveryapis.TransportOCI, Ref: "registry.example/package-v2-k8s-extension:v1"},
+		Transport: deliveryapis.TransportRef{Type: deliveryapis.TransportOCI, Ref: "registry.example/package-k8s-extension:v1"},
 		Contents:  []deliveryapis.ArtifactContent{{Name: deliveryapis.ContentConfigs, File: "configs.tar.gz"}},
 	}
 	ctx := component.WithResolvedArtifactPlan(context.Background(), &deliveryapis.ResolvedArtifactPlan{

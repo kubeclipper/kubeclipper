@@ -28,7 +28,7 @@
 ### CI 怎么准备 OCI 制品
 
 - **PR AIO。** 现有临时仓库只有四个 bootstrap 包。继续构建本次 `kcctl`、Server、Agent 和锁定 revision 的 Console，额外复制 amd64 K8s、containerd、Calico、`k8s-extension` 包、运行镜像和探针镜像。用 `packaging/resources.yaml` 对照依赖版本。与已验证的清单一起固定实际平台摘要，只有 tag 的条目在建立依赖基线时核验摘要。每轮把固定内容复制到预期 tag 并核对结果。打包输入变更时重建受影响制品或使用新候选 qualification，遇到缺件明确报错。旧清单的 bootstrap tag 可能与本地候选冲突，完整清单校验要求 `bootstrap/kubeclipper`。PR 准备脚本逐件复制依赖，保留本次构建的 bootstrap。[AIO 工作流](../../.github/workflows/test-aio.yml) · [制品定义](../../packaging/resources.yaml) · [清单校验](../../pkg/delivery/releasemanifest/manifest.go) · [同步实现](../../pkg/delivery/releasemanifest/sync.go)
-- **候选验收。** 使用同一候选 qualification 的完整清单和候选 bootstrap 包中的 `kcctl`，通过产品的 import/export、deploy 和 upgrade 入口接入。以候选 Git SHA、清单文件 SHA256 和实际 Registry digest 关联 qualification 结果和实机报告。冷启动查 Registry 拉取和 Agent 的执行结果，后续扩容与重试验证原计划的固定 digest。[qualification 工作流](../../.github/workflows/publish-oci-qualification.yml) · [交付说明](../oci-delivery.md) · [发布 gate](../../scripts/open-packaging/release-gate.sh)
+- **候选验收。** 使用同一候选 qualification 的完整清单和候选 bootstrap 包中的 `kcctl`，通过产品的 import/export、deploy 和 upgrade 入口接入。以候选 Git SHA、清单文件 SHA256 和实际 Registry digest 关联 qualification 结果和实机报告。冷启动查 Registry 拉取和 Agent 的执行结果，后续扩容与重试验证原计划的固定 digest。[qualification 工作流](../../.github/workflows/publish-oci-qualification.yml) · [交付说明](../oci-delivery.md) · [发布 gate](../../scripts/release/release-gate.sh)
 - **单机 Registry。** AIO 工作流从 Registry 镜像提取二进制并独立运行。建群和删群会重启、停止及清理受测节点的 containerd，独立运行使后续用例仍可获取同一批 OCI 制品。[AIO 工作流](../../.github/workflows/test-aio.yml) · [容器运行时安装与清理](../../pkg/scheme/core/v1/cri/containerd.go)
 
 ## 每类用例用什么实现
@@ -49,7 +49,10 @@
 - **Console 仓库。** 单测覆盖表单校验、组件行为和状态渲染。Cypress 覆盖登录、向导、维护确认、Operation 进度和错误、kubeconfig 下载、终端及 OIDC 页面流程。首条用当前 `imageRegistry` 表单登录并提交建群，核对实际请求和任务状态展示。已有 `online-offline-install.cy.js` 使用旧 `offline` 选择器，需要更新。
 - **KubeClipper 仓库。** Go/Ginkgo 验实际 API 鉴权、任务与节点、版本和数据正确性。UI 发起的实际操作可以用同一个 Cluster/Operation UID 给两套断言取证。用例目录和通过判据共用，浏览器子项引用 Console 的 spec 名。
 - **kcctl 命令契约。** 通过 `app.NewKubeClipperCommand` 创建一个独立的 Cobra root command，调用 `SetArgs` 和 `ExecuteContext` 检查参数校验、子命令路由、请求和输出。调用 `utils.CheckErr` 的命令会在错误分支直接退出进程，此类错误使用子进程测。真实部署、实际退出码、SIGINT 和制品身份由 Ginkgo 执行候选二进制验收，再按需查实物和 API 状态。[现有 Cobra 命令测试](../../cmd/kcctl/app/release_cli_test.go) · [CheckErr 实现](../../pkg/cli/utils/error.go)
-- **候选验收。** 从 `bootstrap.consoleSourceRevision` 检出对应 Console 的用例，对已部署的候选页面运行 Cypress。现有 AIO 和 OCI 打包已按该字段构建 Console，打包脚本校验归档内的 `version.json`。联跑时另从实际入口读取版本信息并比对，记录后端 SHA、Console SHA、候选 manifest 摘要、用例编号及结果。Console PR 用自己的提交和固定测试后端验证页面。[打包配置](../../packaging/resources.yaml) · [AIO 中的 Console 构建](../../.github/workflows/test-aio.yml) · [OCI 打包校验](../../scripts/open-packaging/bootstrap-packages/common.sh)
+- **候选验收。** 根据候选 Console 包的源码提交检出 Cypress 用例，核对部署页面的版本信息。
+  记录后端 SHA、Console SHA、候选清单摘要、用例编号及结果。
+  AIO 测试从[测试配置](../../test/e2e/oci/bootstrap-fixtures.yaml)读取独立的 Console 版本和摘要，
+  [导入脚本](../../test/e2e/oci/import-bootstrap.py)校验两个平台的来源与内容。
 - **Cypress 入口。** 用 Console 测试配置指定本轮部署地址、前后端 revision 和测试账号，执行 `npm run test:e2e:oci`。该入口运行 `cypress/e2e/oci/` 下的用例并传播失败退出码。运行产物包括 JSON 报告及失败截图。
 
 ## 首批场景与通过条件

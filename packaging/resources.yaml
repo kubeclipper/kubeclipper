@@ -1,20 +1,18 @@
 apiVersion: packaging.kubeclipper.io/v1alpha1
 kind: OfflineResourceBuild
 release: v2.0.0
+packagesRevision: 4ca23345130fbca7a013b1c5d3e5a09f4ece44c9
 lockRequired: true
 architectures:
   - amd64
   - arm64
 registries:
-  package: ghcr.io/kubeclipper/kubeclipper
-  image: ghcr.io/kubeclipper/kubeclipper
+  package: ghcr.io/kubeclipper
+  image: ghcr.io/kubeclipper
 bootstrap:
   kubeclipperVersion: v2.0.0
   etcdVersion: 3.6.18
-  consoleVersion: v2.0.0-oci.2207705aab33
-  consoleRepository: kubeclipper/console
-  consoleSourceRevision: 2207705aab33f2390b6b6443a93c6782ee1cd368
-  consoleImageDigest: sha256:aa7d974120736c60effeac83184ae0503316d19b990884fea14325ced8e04695
+  consoleVersion: v2.0.0
   registryVersion: 3.1.1
   registry:
     bootstrapImage: registry:2
@@ -36,6 +34,7 @@ resources:
     conntrack:
       version: 1.4.9
   kcRuntime:
+    kubectlVersion: v1.37.4
     versions:
       - v2.0.0
   runtimeImageSets:

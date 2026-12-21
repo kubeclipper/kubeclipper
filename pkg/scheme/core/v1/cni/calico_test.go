@@ -372,7 +372,7 @@ func TestCalico3331FreshInstall(t *testing.T) {
 			}
 			operator, cli := "/tigera/operator", "/calico/calico"
 			if strings.Contains(host, "/") {
-				operator, cli = "/tigera-operator", "/calico-calico"
+				operator, cli = "/tigera-operator", "/calico"
 				for _, want := range []string{"imagePath: team/kc", "imagePrefix: calico-"} {
 					if !strings.Contains(out.String(), want) {
 						t.Errorf("missing %q in values", want)

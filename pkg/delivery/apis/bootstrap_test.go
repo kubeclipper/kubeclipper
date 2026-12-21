@@ -31,7 +31,7 @@ func TestResolveBootstrapBinary(t *testing.T) {
 			ContentProfile: ContentProfileBinary,
 			Transport: TransportRef{
 				Type:   TransportOCI,
-				Ref:    "registry.local/package-v2-bootstrap-kubeclipper:v1.7.0",
+				Ref:    "registry.local/package-kubeclipper:v1.7.0",
 				Digest: testDigest,
 			},
 			Contents: []ArtifactContent{

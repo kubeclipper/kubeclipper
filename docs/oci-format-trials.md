@@ -81,7 +81,7 @@ zstd 层分别小 7.8% 和 7.3%，冷取耗时分别减少 49.5% 和 45.5%。解
 ```bash
 export KC_TRIAL_PACKAGES="$(mktemp -d)"
 (
-  source scripts/open-packaging/bootstrap-packages/common.sh
+  source scripts/release/build-core.sh
   export KC_SOURCE_REVISION="$(git rev-parse HEAD)"
   version=v2.0.13
   workdir="$KC_TRIAL_PACKAGES"

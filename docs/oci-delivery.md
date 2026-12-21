@@ -28,27 +28,28 @@ OCI artifacts published to a registry, so that every install/upgrade is:
 KC package repositories use flat names under the selected registry prefix:
 
 ```text
-<registry>/package-v2-bootstrap-kubeclipper:<release>   server/agent/kcctl binaries
-<registry>/package-v2-bootstrap-etcd:3.6.18
-<registry>/package-v2-bootstrap-registry:<ver>
-<registry>/package-v2-bootstrap-console:<console-version>
-<registry>/package-v2-k8s:v1.38.0                   kubeadm/kubelet/kubectl bundle
-<registry>/package-v2-containerd:<ver>
-<registry>/package-v2-calico:<ver>
-<registry>/package-v2-k8s-extension:v2              helm, etcdctl, etcdutl, calicoctl and node tools
+<registry>/package-kubeclipper:<release>   server/agent/kcctl binaries
+<registry>/package-etcd:3.6.18
+<registry>/package-registry:<ver>
+<registry>/package-console:<console-version>
+<registry>/package-k8s:v1.38.0                   kubeadm/kubelet/kubectl bundle
+<registry>/package-containerd:<ver>
+<registry>/package-calico:<ver>
+<registry>/package-k8s-extension:v2              helm, etcdctl, etcdutl, calicoctl and node tools
 ```
 
-The Console repository builds and publishes the multi-platform Caddy and web
-bundle. Pin its repository, version, source commit and index digest in
-`packaging/resources.yaml`. Qualification and AIO verify both platform images
-and copy the index by digest. Only the optional Cypress tests check out the
-Console test source.
+The Console repository builds `package-console`. Its version comes from
+`packaging/resources.yaml`. The kubectl repository publishes the terminal
+image directly. [kubeclipper/packages](https://github.com/kubeclipper/packages)
+publishes the remaining dependencies. Each repository writes its own flat
+names under `ghcr.io/<owner>`. The release lock records the package revisions,
+root digests and platform digests.
 
-Runtime images (the `nfs` v4.1.0 / k8s pause image sets,
-etc.) are *not* packaged artifacts: they are mirrored to
-`<image-registry>/<upstream repo path>:<tag>` (keeping the upstream path under
-the registry prefix) and pinned per platform in the release manifest as
-`runtime-image` entries.
+To adopt new dependencies, update `packagesRevision` and the selected versions
+in `packaging/resources.yaml`. Check out that packages revision and run
+`python3 scripts/release/catalog.py --packages ../packages`. Review the
+embedded inventory changes. Changing the KC selection leaves earlier tags in
+the registry for existing releases.
 
 Conventions that the tooling enforces:
 
@@ -62,15 +63,15 @@ Conventions that the tooling enforces:
   tags. Publishing one package platform retains the other platform in the index.
   A registry that enforces immutable tags can still reject the update.
 - Fixed-version bootstrap dependencies and resource packages are published with
-  both Linux architectures under `ghcr.io/<owner>/kubeclipper`. Subsequent KC
+  both Linux architectures under `ghcr.io/<owner>`. Subsequent KC
   candidates reuse the complete index, including its original digest and
-  packaging source revision. Resource builders still prepare runtime image lists
+  packaging source revision. The checked-in inventory supplies runtime image lists
   for release assembly. A first publication verifies both architectures before
   promoting the shared tag. Use a new component version to keep earlier
   releases reproducible. The KubeClipper bootstrap package follows the KC release.
 - A **release manifest** (`release-manifest.yaml`) lists every artifact by
   `repository:tag` and platform. Every kcctl build embeds the checked-in tag
-  inventory. `generate-release-manifest.sh` rebuilds it from resource inputs.
+  inventory. `catalog.py` generates it from the selected recipes.
   Qualification compares it with the embedded inventory and verifies tag and
   platform availability. The corresponding **release lock** binds that inventory
   to root and platform digests. Obtain the lock independently of an offline bundle.
@@ -116,7 +117,7 @@ Key properties:
   default. `KCZONE=cn` selects `registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`.
   `--package-registry` and a saved deploy configuration take precedence over this
   preset. The effective value and its source are logged.
-- A loud **precheck** verifies `<registry>/package-v2-bootstrap-kubeclipper`
+- A loud **precheck** verifies `<registry>/package-kubeclipper`
   is reachable and lists tags before any remote mutation; on failure it tells
   you to mirror the release with `kcctl registry sync` or import an offline bundle.
 - Deploy uploads bootstrap materials to targets from the registry (no static
@@ -199,7 +200,7 @@ must be investigated before retrying the operation.
 ### 4.3 Addons
 
 Charts are stored as `charts.tgz` inside standard component package images
-(for example, `<registry>/package-v2-calico:<ver>`). Agents verify
+(for example, `<registry>/package-calico:<ver>`). Agents verify
 and extract the package, then install the original archive with Helm. Runtime
 images remain separate and are pinned via runtime image sets. Native Helm OCI
 media types are not required. Registry repository naming restrictions, such as
@@ -265,11 +266,11 @@ for GitHub, OSS and custom download sites.
 
 ### GHCR tags
 
-Each component has a fixed package name under `ghcr.io/<owner>/kubeclipper`.
+Each component has a fixed package name under `ghcr.io/<owner>`.
 Set each new package to Public once for anonymous pulls. All its tags share
 visibility, including candidate tags.
 
-For `package-v2-bootstrap-kubeclipper`, pushes to master publish `latest`.
+For `package-kubeclipper`, pushes to master publish `latest`.
 Qualification publishes `candidate-<commit>` with the intended release version
 inside the package. The release inventory keeps the version tag. After acceptance,
 the stable Git tag workflow verifies the candidate and tags its locked index
@@ -362,7 +363,7 @@ not on whether the source registry is local or remote.
    `kubeclipper-offline-<version>.tar.gz`. If no registry is running, use the
    separate `registry-<version>.tar.gz` with `registry deploy` first. Pass the
    trusted lock to both commands. No upstream or container runtime is needed.
-   See the [offline flow](../scripts/open-packaging/README.md#offline-release-export-and-import).
+   See the [offline flow](../scripts/release/README.md#offline-release-export-and-import).
 
 ### 5.1 Check a mirror before handoff
 
@@ -487,23 +488,22 @@ When multiple issues affect an item, the first applicable status below wins:
 
 ## 6. Packaging tooling and CI
 
-- `scripts/open-packaging/` — per-package build/publish scripts
-  (`bootstrap-packages/`, `resource-builders/`, `resource-packages/`,
-  images lists under `resource-builders/images/`), release-manifest
-  generation/verification, offline bundle export/import, and self-tests under
-  `tests/`.
+- [Release scripts](../scripts/release/README.md) build the KC core,
+  select dependency versions and verify the release inventory.
+- [Dependency recipes](https://github.com/kubeclipper/packages) supply
+  third-party packages and runtime images.
 - `tools/oci-publish`, `tools/helm-oci-publish`, `tools/oci-verify`,
   `tools/release-policy-verify` — Go implementations of package publishing,
   chart push, artifact verification and manifest policy
   gates; shared by scripts and CI.
-- GitHub workflows: `_publish-oci-component.yml` (generic pipeline),
-  `publish-bootstrap-*.yml`, `publish-resource-*.yml`,
+- GitHub workflows: `_publish-oci-component.yml` (KC core),
+  `publish-bootstrap-kubeclipper.yml`,
   `offline-resource-validate.yml`, and `publish-oci-qualification.yml`
   (end-to-end gates including a **sync-roundtrip job** that runs
   `kcctl registry sync` into a local registry and exercises both direct and
   mirrored exports followed by disconnected import and deep verification).
   [`sync-acr.yml`](../.github/workflows/sync-acr.yml) handles [ACR sync](#sync-ghcr-to-acr)
-  for forks and the gated `release.yml` workflow.
+  for the official release workflow.
 
 ### Package format migration
 
@@ -516,7 +516,7 @@ Publishing and extraction require gzip for compatibility with ACR.
 Rebuild earlier zstd packages from the original payloads and regenerate
 the release lock and offline bundles. Sync preserves the locked bytes.
 
-Publish all packages under `package-v2-*`, regenerate the embedded inventory,
+Publish all packages under `package-*`, regenerate the embedded inventory,
 qualify a new lock and export fresh bundles. Deploy the matching kcctl, Server
 and Agent together and resolve new plans. Old single-layer packages, plans and
 offline bundles are not compatible. Keep the old tools, references and lock
@@ -530,9 +530,6 @@ Stop on failure; do not transcode or substitute another registry.
 - OCI delivery is a **breaking** change for installs: nodes must be newly
   deployed or re-joined; there is no upgrade path from a static-server
   deployment in place. The legacy static server/downloader stack was removed.
-  The one-time `scripts/migrate-legacy-packages-to-oci.sh` import tool was
-  removed as well; re-publish from the upstream manifest with
-  `scripts/open-packaging/publish-oci.sh` instead.
 - The retired `nfs-provisioner` addon was removed; use `nfs-csi` (OCI
   runtime-image-set based) instead.
 - Supported Kubernetes matrix (aligned with README): v1.36.x, v1.37.x, v1.38.x
@@ -545,9 +542,9 @@ Stop on failure; do not transcode or substitute another registry.
 | deploy precheck fails with `NAME_UNKNOWN` | release not published/synced for that registry | run `kcctl registry sync` or point `--package-registry` at the mirrored registry |
 | resolver "no artifact found for slot X" | tag missing from SupportPolicy/inventory | check ConfigMap `kubeclipper-delivery-policy` and `crane ls <repo>` |
 | agent task fails with digest mismatch | cache corruption or proxy rewriting | clear the node artifact cache; the fetcher never falls back to tag re-resolution by design |
-| re-deploy says "registry precheck: request timed out" | network to registry flapping | verify with `crane ls <registry>/package-v2-bootstrap-kubeclipper` |
+| re-deploy says "registry precheck: request timed out" | network to registry flapping | verify with `crane ls <registry>/package-kubeclipper` |
 
-Package repositories use one flat name: `package-v2-bootstrap-<name>` for platform
+Package repositories use one flat name: `package-<name>` for platform
 bootstrap assets and `package-<name>` for component packages, including charts.
 For a namespace-scoped Registry such as
 `registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`, runtime repositories are

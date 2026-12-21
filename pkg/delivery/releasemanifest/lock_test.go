@@ -171,7 +171,7 @@ func TestLockedSyncReplacesSameVersion(t *testing.T) {
 }
 
 func TestLockedPackageCompression(t *testing.T) {
-	const repo = "package-v2-bootstrap-kubeclipper"
+	const repo = "package-kubeclipper"
 	magicBytes := []byte{0x1f, 0x8b, 0x08}
 	t.Setenv(downloader.CacheDirEnv, t.TempDir())
 	src := httptest.NewServer(quietRegistry())
@@ -239,7 +239,7 @@ func TestLockedInventoryMirror(t *testing.T) {
 	source := strings.TrimPrefix(server.URL, "http://") + "/qualification"
 	cfg := &registry.Config{Registry: source, Scheme: "http"}
 	const version = "v2.0.13"
-	const repo = "package-v2-bootstrap-kubeclipper"
+	const repo = "package-kubeclipper"
 	const target = repo + ":" + version
 	m := &Manifest{APIVersion: APIVersion, Kind: Kind, Metadata: Metadata{Name: "release", Version: version, LockRequired: true}, Registries: Registries{Package: source, Image: source}, Artifacts: []Artifact{{Type: ArtifactTypePackage, Target: target, Source: source + "/" + target, Component: Component{"bootstrap", "kubeclipper", version}, Platforms: []string{PlatformAMD64, PlatformARM64}}}}
 	for _, arch := range []string{ArchAMD64, ArchARM64} {
@@ -385,7 +385,7 @@ func TestCandidateCoreTag(t *testing.T) {
 	require.NoError(t, err)
 	revision := strings.Repeat("a", 40)
 	tag := "candidate-" + revision
-	repo := src.Registry + "/package-v2-bootstrap-kubeclipper"
+	repo := src.Registry + "/package-kubeclipper"
 	m := publishCoreFixture(t, src, revision, tag)
 	stable := repo + ":" + m.Metadata.Version
 	_, err = crane.Digest(stable, opts...)
@@ -412,7 +412,7 @@ func TestCandidateCoreTag(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	promote := func(sha string) error {
 		// #nosec G204 -- fixed test script with separate arguments from a local registry fixture.
-		cmd := exec.CommandContext(t.Context(), "bash", "../../../scripts/open-packaging/promote-core-tag.sh", src.Registry, path, m.Metadata.Version, sha)
+		cmd := exec.CommandContext(t.Context(), "bash", "../../../scripts/release/promote-core-tag.sh", src.Registry, path, m.Metadata.Version, sha)
 		out, runErr := cmd.CombinedOutput()
 		t.Log(string(out))
 		return runErr

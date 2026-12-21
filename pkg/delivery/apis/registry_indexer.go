@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	PackageRepositoryPrefix = "package-v2-"
+	PackageRepositoryPrefix = "package-"
 	PackageSchemaVersion    = 2
 	ChartRepositoryPrefix   = "kubeclipper/charts"
 )
@@ -83,17 +83,15 @@ type PackageRef struct {
 }
 
 // PackageRepository returns the flat repository used by all package producers and consumers.
-func PackageRepository(kind, name string) string {
-	if kind == "bootstrap" {
-		return PackageRepositoryPrefix + "bootstrap-" + name
-	}
+func PackageRepository(_, name string) string {
 	return PackageRepositoryPrefix + name
 }
 
 func IsPackageRepository(repository string) bool {
 	suffix, ok := strings.CutPrefix(repository, PackageRepositoryPrefix)
 	return ok && suffix != "" && !strings.Contains(suffix, "/") &&
-		suffix != "bootstrap-" && !strings.HasPrefix(suffix, "-")
+		!strings.HasPrefix(suffix, "bootstrap-") && !strings.HasPrefix(suffix, "v2-") &&
+		!strings.HasPrefix(suffix, "-")
 }
 
 func ResolveHelmChartComponent(repository string) (HelmChartComponent, bool) {

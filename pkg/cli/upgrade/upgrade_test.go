@@ -55,8 +55,8 @@ artifacts:
       kind: bootstrap
       name: kubeclipper
       version: v2.0.3-rc.4
-    source: registry.internal:5000/package-v2-bootstrap-kubeclipper:v2.0.3-rc.4
-    target: package-v2-bootstrap-kubeclipper:v2.0.3-rc.4
+    source: registry.internal:5000/package-kubeclipper:v2.0.3-rc.4
+    target: package-kubeclipper:v2.0.3-rc.4
     platforms:
       - linux/amd64
       - linux/arm64
@@ -67,8 +67,8 @@ artifacts:
       kind: bootstrap
       name: console
       version: v2.0.3-rc.4
-    source: registry.internal:5000/package-v2-bootstrap-console:v2.0.3-rc.4
-    target: package-v2-bootstrap-console:v2.0.3-rc.4
+    source: registry.internal:5000/package-console:v2.0.3-rc.4
+    target: package-console:v2.0.3-rc.4
     platforms:
       - linux/amd64
       - linux/arm64
@@ -101,8 +101,8 @@ artifacts:
       kind: bootstrap
       name: kubeclipper
       version: v2.0.3-rc.4
-    source: registry.internal:5000/package-v2-bootstrap-kubeclipper:v2.0.3-rc.4
-    target: package-v2-bootstrap-kubeclipper:v2.0.3-rc.4
+    source: registry.internal:5000/package-kubeclipper:v2.0.3-rc.4
+    target: package-kubeclipper:v2.0.3-rc.4
     platforms:
       - linux/amd64
       - linux/arm64
@@ -178,7 +178,7 @@ func TestBootstrapConsoleArtifact(t *testing.T) {
 	if artifact.Component.Name != "console" || artifact.Component.Version != "v2.0.3-rc.4" {
 		t.Fatalf("unexpected console artifact component %+v", artifact.Component)
 	}
-	if artifact.Target != "package-v2-bootstrap-console:v2.0.3-rc.4" {
+	if artifact.Target != "package-console:v2.0.3-rc.4" {
 		t.Fatalf("unexpected artifact target %q", artifact.Target)
 	}
 }
@@ -262,7 +262,7 @@ func TestBootstrapKubeClipperArtifact(t *testing.T) {
 	if artifact.Component.Version != "v2.0.3-rc.4" {
 		t.Fatalf("unexpected component version %q", artifact.Component.Version)
 	}
-	if artifact.Target != "package-v2-bootstrap-kubeclipper:v2.0.3-rc.4" {
+	if artifact.Target != "package-kubeclipper:v2.0.3-rc.4" {
 		t.Fatalf("unexpected artifact target %q", artifact.Target)
 	}
 }
@@ -274,7 +274,7 @@ func TestManifestArtifactKeepsTargetPathAndTag(t *testing.T) {
 	manifest := parseTestManifest(t)
 	artifact := manifest.BootstrapKubeClipperArtifact()
 	wantRef := manifest.Registries.Package + "/" + artifact.Target
-	if wantRef != "registry.internal:5000/package-v2-bootstrap-kubeclipper:v2.0.3-rc.4" {
+	if wantRef != "registry.internal:5000/package-kubeclipper:v2.0.3-rc.4" {
 		t.Fatalf("target reference %q does not keep the manifest repository path and tag", wantRef)
 	}
 	if !strings.Contains(artifact.Target, ":") {
@@ -417,7 +417,7 @@ func TestFetchConsoleFromSingleArchitectureMirrorUsesTag(t *testing.T) {
 			Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(payload))}},
 	}
 	image := imagetest.Build(t, manifest, map[string][]byte{"caddy": payload})
-	target := "package-v2-bootstrap-console:" + version
+	target := "package-console:" + version
 	require.NoError(t, crane.Push(image, registry+"/"+target, crane.Insecure))
 	o := &UpgradeOptions{registry: registry, targetVersion: "v2.0.11",
 		registryConfig: &deliveryregistry.Config{Registry: registry, Scheme: deliveryregistry.SchemeHTTP}}

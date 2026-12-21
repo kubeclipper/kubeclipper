@@ -3,7 +3,7 @@ package v1
 import "testing"
 
 func TestParseRegistryAddress(t *testing.T) {
-	for _, address := range []string{"https://ghcr.io/kubeclipper/kubeclipper", "http://172.16.131.146:5249/offline-shipped", "https://registry.example.com"} {
+	for _, address := range []string{"https://ghcr.io/kubeclipper", "http://172.16.131.146:5249/offline-shipped", "https://registry.example.com"} {
 		spec, err := ParseRegistryAddress(address)
 		if err != nil {
 			t.Fatal(err)

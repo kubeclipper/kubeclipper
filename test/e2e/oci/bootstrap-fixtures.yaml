@@ -1,0 +1,14 @@
+# Test-only pins until the new GHCR packages are public. Never used by release jobs.
+console:
+  image: ghcr.io/kubeclipper/console/package-v2-bootstrap-console@sha256:aa7d974120736c60effeac83184ae0503316d19b990884fea14325ced8e04695
+  repository: kubeclipper/console
+  revision: 2207705aab33f2390b6b6443a93c6782ee1cd368
+  version: v2.0.0-oci.2207705aab33
+etcd:
+  image: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-v2-bootstrap-etcd@sha256:6f9b13153b7c463c08aed14456fb317ca3ea35095b51c015e2ba5f5cd71fe6d4
+  repository: lixd/kubeclipper
+  revision: af376773d27e0a961635699acd70e91243fdc784
+registry:
+  image: registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-v2-bootstrap-registry@sha256:0a0bc8bda0acf825c5b2aa9005dffa5a7bea9e627de4107e0c07c4e496adb48a
+  repository: lixd/kubeclipper
+  revision: af376773d27e0a961635699acd70e91243fdc784

@@ -22,7 +22,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 )
 
-const officialRegistryPrefix = "ghcr.io/kubeclipper/kubeclipper"
+const officialRegistryPrefix = "ghcr.io/kubeclipper"
 
 type buildManifest struct {
 	Release       string   `json:"release"`

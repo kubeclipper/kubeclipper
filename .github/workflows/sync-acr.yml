@@ -115,10 +115,10 @@ jobs:
             chmod +x "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
           else
             mv "$dir/qualification-lock.yaml" "$dir/release-lock.yaml"
-            go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeclipper/package-v2-bootstrap-kubeclipper:candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
+            go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/package-kubeclipper:candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
           fi
           go run ./tools/release-lock --manifest "$dir/release-manifest.yaml" --verify-lock "$dir/release-lock.yaml"
-          echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeclipper" >> "$GITHUB_ENV"
+          echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
 
       - name: Probe ACR with the locked core package before syncing release tags
         env:
@@ -133,14 +133,14 @@ jobs:
           import sys, yaml
           with open(sys.argv[1]) as stream:
               lock = yaml.safe_load(stream)
-          target = "package-v2-bootstrap-kubeclipper:" + lock["release"]
+          target = "package-kubeclipper:" + lock["release"]
           entry, = [a for a in lock["artifacts"] if a["target"] == target and a["type"] == "package-image"]
           if sorted(p["platform"] for p in entry["platforms"]) != ["linux/amd64", "linux/arm64"]:
               raise SystemExit("core package requires both locked platforms")
           print(entry["rootDigest"])
           PY
           )"
-          source="$GHCR_PREFIX/package-v2-bootstrap-kubeclipper"
+          source="$GHCR_PREFIX/package-kubeclipper"
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/probe.XXXXXXXX")"
           export DOCKER_CONFIG
           (
@@ -186,7 +186,7 @@ jobs:
           set -euo pipefail
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/anonymous.XXXXXXXX")"
           export DOCKER_CONFIG
-          scripts/open-packaging/verify-release-manifest.sh \
+          scripts/release/verify-release-manifest.sh \
             --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
             --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml" \
             --registry "$CN_PACKAGE_REGISTRY"

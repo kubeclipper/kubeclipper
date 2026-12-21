@@ -112,7 +112,7 @@ func bundleSourceFixture(t *testing.T) (*Manifest, []crane.Option, func()) {
 		if component == "registry" {
 			version = "3.1.1"
 		}
-		target := "package-v2-bootstrap-" + component + ":" + version
+		target := "package-" + component + ":" + version
 		manifest.Artifacts = append(manifest.Artifacts, Artifact{
 			Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: component, Version: version},
 			Source: OfficialSourcePrefix + "/" + target, Target: target,
@@ -204,7 +204,7 @@ func TestExportRejectsInvalidExistingRegistryBundle(t *testing.T) {
 				local, layoutErr := layout.Write(t.TempDir(), empty.Index)
 				require.NoError(t, layoutErr)
 				if mode == "different-reference" {
-					target = "package-v2-bootstrap-etcd:3.5.21"
+					target = "package-etcd:3.5.21"
 				}
 				require.NoError(t, appendBundleContent(local, target, bundleTestImage(t, ArchAMD64)))
 				require.NoError(t, writeBundleArchive(t.Context(), string(local), paths.RegistryBundle))
@@ -270,7 +270,7 @@ func TestOfflineSyncResumesAfterCommittedManifestResponseLost(t *testing.T) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			writes.Add(1)
 		}
-		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/package-v2-bootstrap-kubeclipper/manifests/v2.0.11") {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/package-kubeclipper/manifests/v2.0.11") {
 			firstTagWrites.Add(1)
 			if dropResponses.Load() {
 				// The transport retries 502s, so hide every acknowledgement until restart.
@@ -295,7 +295,7 @@ func TestOfflineSyncResumesAfterCommittedManifestResponseLost(t *testing.T) {
 	opts.Out = &report
 	_, err = Sync(t.Context(), bundle.Manifest, opts)
 	require.Error(t, err)
-	require.Contains(t, report.String(), "unknown: "+prefix+"/package-v2-bootstrap-kubeclipper")
+	require.Contains(t, report.String(), "unknown: "+prefix+"/package-kubeclipper")
 	require.Equal(t, 2, strings.Count(report.String(), "not-run: "))
 	attempts := firstTagWrites.Load()
 	require.Positive(t, attempts)

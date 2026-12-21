@@ -31,7 +31,7 @@ var candidateCoreRef string
 
 func (g artifactGroup) readRef() string {
 	repo, _, staged := strings.Cut(candidateCoreRef, ":candidate-")
-	if staged && strings.HasPrefix(g.Source, repo+":") && strings.HasPrefix(g.Target, "package-v2-bootstrap-kubeclipper:") {
+	if staged && strings.HasPrefix(g.Source, repo+":") && strings.HasPrefix(g.Target, "package-kubeclipper:") {
 		return candidateCoreRef
 	}
 	return g.Source

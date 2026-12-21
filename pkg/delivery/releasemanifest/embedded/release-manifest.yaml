@@ -5,16 +5,16 @@ metadata:
   version: v2.0.0
   lockRequired: true
 registries:
-  package: ghcr.io/kubeclipper/kubeclipper
-  image: ghcr.io/kubeclipper/kubeclipper
+  package: ghcr.io/kubeclipper
+  image: ghcr.io/kubeclipper
 artifacts:
 - type: package-image
   component:
     kind: bootstrap
     name: console
-    version: v2.0.0-oci.2207705aab33
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-console:v2.0.0-oci.2207705aab33
-  target: package-v2-bootstrap-console:v2.0.0-oci.2207705aab33
+    version: v2.0.0
+  source: ghcr.io/kubeclipper/package-console:v2.0.0
+  target: package-console:v2.0.0
   platforms:
   - linux/amd64
   - linux/arm64
@@ -23,8 +23,8 @@ artifacts:
     kind: bootstrap
     name: etcd
     version: 3.6.18
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-etcd:3.6.18
-  target: package-v2-bootstrap-etcd:3.6.18
+  source: ghcr.io/kubeclipper/package-etcd:3.6.18
+  target: package-etcd:3.6.18
   platforms:
   - linux/amd64
   - linux/arm64
@@ -33,8 +33,8 @@ artifacts:
     kind: bootstrap
     name: kubeclipper
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-kubeclipper:v2.0.0
-  target: package-v2-bootstrap-kubeclipper:v2.0.0
+  source: ghcr.io/kubeclipper/package-kubeclipper:v2.0.0
+  target: package-kubeclipper:v2.0.0
   platforms:
   - linux/amd64
   - linux/arm64
@@ -43,8 +43,8 @@ artifacts:
     kind: bootstrap
     name: registry
     version: 3.1.1
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-registry:3.1.1
-  target: package-v2-bootstrap-registry:3.1.1
+  source: ghcr.io/kubeclipper/package-registry:3.1.1
+  target: package-registry:3.1.1
   platforms:
   - linux/amd64
   - linux/arm64
@@ -53,8 +53,8 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-calico:v3.33.1
-  target: package-v2-calico:v3.33.1
+  source: ghcr.io/kubeclipper/package-calico:v3.33.1
+  target: package-calico:v3.33.1
   platforms:
   - linux/amd64
   - linux/arm64
@@ -63,8 +63,8 @@ artifacts:
     kind: cri
     name: containerd
     version: 2.3.8
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-containerd:2.3.8
-  target: package-v2-containerd:2.3.8
+  source: ghcr.io/kubeclipper/package-containerd:2.3.8
+  target: package-containerd:2.3.8
   platforms:
   - linux/amd64
   - linux/arm64
@@ -73,8 +73,8 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.36.8
-  target: package-v2-k8s:v1.36.8
+  source: ghcr.io/kubeclipper/package-k8s:v1.36.8
+  target: package-k8s:v1.36.8
   platforms:
   - linux/amd64
   - linux/arm64
@@ -83,8 +83,8 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.37.4
-  target: package-v2-k8s:v1.37.4
+  source: ghcr.io/kubeclipper/package-k8s:v1.37.4
+  target: package-k8s:v1.37.4
   platforms:
   - linux/amd64
   - linux/arm64
@@ -93,8 +93,8 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-k8s:v1.38.0
-  target: package-v2-k8s:v1.38.0
+  source: ghcr.io/kubeclipper/package-k8s:v1.38.0
+  target: package-k8s:v1.38.0
   platforms:
   - linux/amd64
   - linux/arm64
@@ -103,8 +103,8 @@ artifacts:
     kind: k8s-extension
     name: k8s-extension
     version: v2
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-k8s-extension:v2
-  target: package-v2-k8s-extension:v2
+  source: ghcr.io/kubeclipper/package-k8s-extension:v2
+  target: package-k8s-extension:v2
   platforms:
   - linux/amd64
   - linux/arm64
@@ -113,7 +113,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-csi-attacher:v3.2.1
+  source: ghcr.io/kubeclipper/nfs-csi-attacher:v3.2.1
   target: nfs-csi-attacher:v3.2.1
   platforms:
   - linux/amd64
@@ -123,7 +123,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-csi-attacher:v3.2.1
+  source: ghcr.io/kubeclipper/nfs-csi-attacher:v3.2.1
   target: nfs-csi-attacher:v3.2.1
   platforms:
   - linux/arm64
@@ -133,7 +133,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-csi-node-driver-registrar:v2.5.1
+  source: ghcr.io/kubeclipper/nfs-csi-node-driver-registrar:v2.5.1
   target: nfs-csi-node-driver-registrar:v2.5.1
   platforms:
   - linux/amd64
@@ -143,7 +143,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-csi-node-driver-registrar:v2.5.1
+  source: ghcr.io/kubeclipper/nfs-csi-node-driver-registrar:v2.5.1
   target: nfs-csi-node-driver-registrar:v2.5.1
   platforms:
   - linux/arm64
@@ -153,7 +153,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-csi-provisioner:v3.2.0
+  source: ghcr.io/kubeclipper/nfs-csi-provisioner:v3.2.0
   target: nfs-csi-provisioner:v3.2.0
   platforms:
   - linux/amd64
@@ -163,7 +163,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-csi-provisioner:v3.2.0
+  source: ghcr.io/kubeclipper/nfs-csi-provisioner:v3.2.0
   target: nfs-csi-provisioner:v3.2.0
   platforms:
   - linux/arm64
@@ -173,7 +173,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-livenessprobe:v2.7.0
+  source: ghcr.io/kubeclipper/nfs-livenessprobe:v2.7.0
   target: nfs-livenessprobe:v2.7.0
   platforms:
   - linux/amd64
@@ -183,7 +183,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-livenessprobe:v2.7.0
+  source: ghcr.io/kubeclipper/nfs-livenessprobe:v2.7.0
   target: nfs-livenessprobe:v2.7.0
   platforms:
   - linux/arm64
@@ -193,7 +193,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-plugin:v4.1.0
+  source: ghcr.io/kubeclipper/nfs-plugin:v4.1.0
   target: nfs-plugin:v4.1.0
   platforms:
   - linux/amd64
@@ -203,7 +203,7 @@ artifacts:
     kind: addon
     name: nfs
     version: v4.1.0
-  source: ghcr.io/kubeclipper/kubeclipper/nfs-plugin:v4.1.0
+  source: ghcr.io/kubeclipper/nfs-plugin:v4.1.0
   target: nfs-plugin:v4.1.0
   platforms:
   - linux/arm64
@@ -213,27 +213,7 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/calico-calico:v3.33.1
-  target: calico-calico:v3.33.1
-  platforms:
-  - linux/amd64
-  upstream: quay.io/calico/calico:v3.33.1
-- type: runtime-image
-  component:
-    kind: cni
-    name: calico
-    version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/calico-calico:v3.33.1
-  target: calico-calico:v3.33.1
-  platforms:
-  - linux/arm64
-  upstream: quay.io/calico/calico:v3.33.1
-- type: runtime-image
-  component:
-    kind: cni
-    name: calico
-    version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/calico-node:v3.33.1
+  source: ghcr.io/kubeclipper/calico-node:v3.33.1
   target: calico-node:v3.33.1
   platforms:
   - linux/amd64
@@ -243,7 +223,7 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/calico-node:v3.33.1
+  source: ghcr.io/kubeclipper/calico-node:v3.33.1
   target: calico-node:v3.33.1
   platforms:
   - linux/arm64
@@ -253,7 +233,7 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/calico-third-party-cni-plugins:v3.33.1
+  source: ghcr.io/kubeclipper/calico-third-party-cni-plugins:v3.33.1
   target: calico-third-party-cni-plugins:v3.33.1
   platforms:
   - linux/amd64
@@ -263,7 +243,7 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/calico-third-party-cni-plugins:v3.33.1
+  source: ghcr.io/kubeclipper/calico-third-party-cni-plugins:v3.33.1
   target: calico-third-party-cni-plugins:v3.33.1
   platforms:
   - linux/arm64
@@ -273,7 +253,27 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/tigera-operator:v1.44.1
+  source: ghcr.io/kubeclipper/calico:v3.33.1
+  target: calico:v3.33.1
+  platforms:
+  - linux/amd64
+  upstream: quay.io/calico/calico:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: ghcr.io/kubeclipper/calico:v3.33.1
+  target: calico:v3.33.1
+  platforms:
+  - linux/arm64
+  upstream: quay.io/calico/calico:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: ghcr.io/kubeclipper/tigera-operator:v1.44.1
   target: tigera-operator:v1.44.1
   platforms:
   - linux/amd64
@@ -283,7 +283,7 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
-  source: ghcr.io/kubeclipper/kubeclipper/tigera-operator:v1.44.1
+  source: ghcr.io/kubeclipper/tigera-operator:v1.44.1
   target: tigera-operator:v1.44.1
   platforms:
   - linux/arm64
@@ -293,7 +293,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/coredns:v1.14.2
+  source: ghcr.io/kubeclipper/coredns:v1.14.2
   target: coredns:v1.14.2
   platforms:
   - linux/amd64
@@ -303,7 +303,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/coredns:v1.14.2
+  source: ghcr.io/kubeclipper/coredns:v1.14.2
   target: coredns:v1.14.2
   platforms:
   - linux/arm64
@@ -313,7 +313,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/etcd:3.6.8-0
+  source: ghcr.io/kubeclipper/etcd:3.6.8-0
   target: etcd:3.6.8-0
   platforms:
   - linux/amd64
@@ -323,7 +323,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/etcd:3.6.8-0
+  source: ghcr.io/kubeclipper/etcd:3.6.8-0
   target: etcd:3.6.8-0
   platforms:
   - linux/arm64
@@ -333,7 +333,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-apiserver:v1.36.8
+  source: ghcr.io/kubeclipper/kube-apiserver:v1.36.8
   target: kube-apiserver:v1.36.8
   platforms:
   - linux/amd64
@@ -343,7 +343,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-apiserver:v1.36.8
+  source: ghcr.io/kubeclipper/kube-apiserver:v1.36.8
   target: kube-apiserver:v1.36.8
   platforms:
   - linux/arm64
@@ -353,7 +353,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-controller-manager:v1.36.8
+  source: ghcr.io/kubeclipper/kube-controller-manager:v1.36.8
   target: kube-controller-manager:v1.36.8
   platforms:
   - linux/amd64
@@ -363,7 +363,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-controller-manager:v1.36.8
+  source: ghcr.io/kubeclipper/kube-controller-manager:v1.36.8
   target: kube-controller-manager:v1.36.8
   platforms:
   - linux/arm64
@@ -373,7 +373,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-proxy:v1.36.8
+  source: ghcr.io/kubeclipper/kube-proxy:v1.36.8
   target: kube-proxy:v1.36.8
   platforms:
   - linux/amd64
@@ -383,7 +383,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-proxy:v1.36.8
+  source: ghcr.io/kubeclipper/kube-proxy:v1.36.8
   target: kube-proxy:v1.36.8
   platforms:
   - linux/arm64
@@ -393,7 +393,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-scheduler:v1.36.8
+  source: ghcr.io/kubeclipper/kube-scheduler:v1.36.8
   target: kube-scheduler:v1.36.8
   platforms:
   - linux/amd64
@@ -403,7 +403,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/kube-scheduler:v1.36.8
+  source: ghcr.io/kubeclipper/kube-scheduler:v1.36.8
   target: kube-scheduler:v1.36.8
   platforms:
   - linux/arm64
@@ -413,7 +413,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/pause:3.10.2
+  source: ghcr.io/kubeclipper/pause:3.10.2
   target: pause:3.10.2
   platforms:
   - linux/amd64
@@ -423,7 +423,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.36.8
-  source: ghcr.io/kubeclipper/kubeclipper/pause:3.10.2
+  source: ghcr.io/kubeclipper/pause:3.10.2
   target: pause:3.10.2
   platforms:
   - linux/arm64
@@ -433,7 +433,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/coredns:v1.14.6
+  source: ghcr.io/kubeclipper/coredns:v1.14.6
   target: coredns:v1.14.6
   platforms:
   - linux/amd64
@@ -443,7 +443,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/coredns:v1.14.6
+  source: ghcr.io/kubeclipper/coredns:v1.14.6
   target: coredns:v1.14.6
   platforms:
   - linux/arm64
@@ -453,7 +453,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/etcd:3.7.0-0
+  source: ghcr.io/kubeclipper/etcd:3.7.0-0
   target: etcd:3.7.0-0
   platforms:
   - linux/amd64
@@ -463,7 +463,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/etcd:3.7.0-0
+  source: ghcr.io/kubeclipper/etcd:3.7.0-0
   target: etcd:3.7.0-0
   platforms:
   - linux/arm64
@@ -473,7 +473,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-apiserver:v1.37.4
+  source: ghcr.io/kubeclipper/kube-apiserver:v1.37.4
   target: kube-apiserver:v1.37.4
   platforms:
   - linux/amd64
@@ -483,7 +483,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-apiserver:v1.37.4
+  source: ghcr.io/kubeclipper/kube-apiserver:v1.37.4
   target: kube-apiserver:v1.37.4
   platforms:
   - linux/arm64
@@ -493,7 +493,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-controller-manager:v1.37.4
+  source: ghcr.io/kubeclipper/kube-controller-manager:v1.37.4
   target: kube-controller-manager:v1.37.4
   platforms:
   - linux/amd64
@@ -503,7 +503,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-controller-manager:v1.37.4
+  source: ghcr.io/kubeclipper/kube-controller-manager:v1.37.4
   target: kube-controller-manager:v1.37.4
   platforms:
   - linux/arm64
@@ -513,7 +513,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-proxy:v1.37.4
+  source: ghcr.io/kubeclipper/kube-proxy:v1.37.4
   target: kube-proxy:v1.37.4
   platforms:
   - linux/amd64
@@ -523,7 +523,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-proxy:v1.37.4
+  source: ghcr.io/kubeclipper/kube-proxy:v1.37.4
   target: kube-proxy:v1.37.4
   platforms:
   - linux/arm64
@@ -533,7 +533,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-scheduler:v1.37.4
+  source: ghcr.io/kubeclipper/kube-scheduler:v1.37.4
   target: kube-scheduler:v1.37.4
   platforms:
   - linux/amd64
@@ -543,7 +543,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.37.4
-  source: ghcr.io/kubeclipper/kubeclipper/kube-scheduler:v1.37.4
+  source: ghcr.io/kubeclipper/kube-scheduler:v1.37.4
   target: kube-scheduler:v1.37.4
   platforms:
   - linux/arm64
@@ -553,7 +553,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/coredns:v1.15.0
+  source: ghcr.io/kubeclipper/coredns:v1.15.0
   target: coredns:v1.15.0
   platforms:
   - linux/amd64
@@ -563,7 +563,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/coredns:v1.15.0
+  source: ghcr.io/kubeclipper/coredns:v1.15.0
   target: coredns:v1.15.0
   platforms:
   - linux/arm64
@@ -573,7 +573,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/etcd:3.7.3-0
+  source: ghcr.io/kubeclipper/etcd:3.7.3-0
   target: etcd:3.7.3-0
   platforms:
   - linux/amd64
@@ -583,7 +583,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/etcd:3.7.3-0
+  source: ghcr.io/kubeclipper/etcd:3.7.3-0
   target: etcd:3.7.3-0
   platforms:
   - linux/arm64
@@ -593,7 +593,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-apiserver:v1.38.0
+  source: ghcr.io/kubeclipper/kube-apiserver:v1.38.0
   target: kube-apiserver:v1.38.0
   platforms:
   - linux/amd64
@@ -603,7 +603,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-apiserver:v1.38.0
+  source: ghcr.io/kubeclipper/kube-apiserver:v1.38.0
   target: kube-apiserver:v1.38.0
   platforms:
   - linux/arm64
@@ -613,7 +613,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-controller-manager:v1.38.0
+  source: ghcr.io/kubeclipper/kube-controller-manager:v1.38.0
   target: kube-controller-manager:v1.38.0
   platforms:
   - linux/amd64
@@ -623,7 +623,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-controller-manager:v1.38.0
+  source: ghcr.io/kubeclipper/kube-controller-manager:v1.38.0
   target: kube-controller-manager:v1.38.0
   platforms:
   - linux/arm64
@@ -633,7 +633,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-proxy:v1.38.0
+  source: ghcr.io/kubeclipper/kube-proxy:v1.38.0
   target: kube-proxy:v1.38.0
   platforms:
   - linux/amd64
@@ -643,7 +643,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-proxy:v1.38.0
+  source: ghcr.io/kubeclipper/kube-proxy:v1.38.0
   target: kube-proxy:v1.38.0
   platforms:
   - linux/arm64
@@ -653,7 +653,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-scheduler:v1.38.0
+  source: ghcr.io/kubeclipper/kube-scheduler:v1.38.0
   target: kube-scheduler:v1.38.0
   platforms:
   - linux/amd64
@@ -663,7 +663,7 @@ artifacts:
     kind: k8s
     name: k8s
     version: v1.38.0
-  source: ghcr.io/kubeclipper/kubeclipper/kube-scheduler:v1.38.0
+  source: ghcr.io/kubeclipper/kube-scheduler:v1.38.0
   target: kube-scheduler:v1.38.0
   platforms:
   - linux/arm64
@@ -673,7 +673,7 @@ artifacts:
     kind: k8s-extension
     name: k8s-extension
     version: v2
-  source: ghcr.io/kubeclipper/kubeclipper/netshoot:v0.13
+  source: ghcr.io/kubeclipper/netshoot:v0.13
   target: netshoot:v0.13
   platforms:
   - linux/amd64
@@ -683,7 +683,7 @@ artifacts:
     kind: k8s-extension
     name: k8s-extension
     version: v2
-  source: ghcr.io/kubeclipper/kubeclipper/netshoot:v0.13
+  source: ghcr.io/kubeclipper/netshoot:v0.13
   target: netshoot:v0.13
   platforms:
   - linux/arm64
@@ -693,7 +693,7 @@ artifacts:
     kind: kc-runtime
     name: kc-runtime
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/kubectl:v1.37.4
+  source: ghcr.io/kubeclipper/kubectl:v1.37.4
   target: kubectl:v1.37.4
   platforms:
   - linux/amd64
@@ -703,7 +703,7 @@ artifacts:
     kind: kc-runtime
     name: kc-runtime
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/kubectl:v1.37.4
+  source: ghcr.io/kubeclipper/kubectl:v1.37.4
   target: kubectl:v1.37.4
   platforms:
   - linux/arm64
@@ -713,7 +713,7 @@ artifacts:
     kind: kc-runtime
     name: kc-runtime
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/lvscare:v1.1.1
+  source: ghcr.io/kubeclipper/lvscare:v1.1.1
   target: lvscare:v1.1.1
   platforms:
   - linux/amd64
@@ -723,7 +723,7 @@ artifacts:
     kind: kc-runtime
     name: kc-runtime
     version: v2.0.0
-  source: ghcr.io/kubeclipper/kubeclipper/lvscare:v1.1.1
+  source: ghcr.io/kubeclipper/lvscare:v1.1.1
   target: lvscare:v1.1.1
   platforms:
   - linux/arm64

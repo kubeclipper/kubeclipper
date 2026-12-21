@@ -13,7 +13,7 @@ on:
         required: false
         type: string
       registry_prefix:
-        description: GHCR prefix. Defaults to ghcr.io/<repository-owner>/kubeclipper.
+        description: GHCR prefix. Defaults to ghcr.io/<repository-owner>.
         required: false
         type: string
 
@@ -25,8 +25,5 @@ jobs:
   publish:
     uses: ./.github/workflows/_publish-oci-component.yml
     with:
-      component: bootstrap-kubeclipper
       version: ${{ inputs.version }}
-      architecture: all
       registry_prefix: ${{ inputs.registry_prefix }}
-    secrets: inherit

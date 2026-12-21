@@ -7,7 +7,7 @@ version=$3
 
 digest=$(curl --fail --silent --show-error --head --max-time 15 \
   -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-  "http://$registry/v2/package-v2-k8s/manifests/$version" \
+  "http://$registry/v2/package-k8s/manifests/$version" \
   | awk 'tolower($1) == "docker-content-digest:" {sub(/\r$/, "", $2); print $2}')
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
 
@@ -21,7 +21,7 @@ filters=(--registry "$registry" --type k8s --name k8s --arch amd64 -o json)
 printf '[3-20] OCI package list selects only the requested version and architecture\n'
 
 "$kcctl" resource inspect "${filters[@]}" --version "$version" \
-  | jq -e --arg ref "$registry/package-v2-k8s:$version" --arg digest "$digest" '
+  | jq -e --arg ref "$registry/package-k8s:$version" --arg digest "$digest" '
     length == 1 and .[0].arch == "amd64" and .[0].transport.type == "oci"
     and .[0].transport.ref == $ref and .[0].transport.digest == $digest
     and (.[0].contents | any(.name == "configs"))

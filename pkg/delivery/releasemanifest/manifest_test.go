@@ -26,13 +26,13 @@ metadata:
   version: v2.0.0
   sourceRevision: abc123
 registries:
-  package: ghcr.io/kubeclipper/kubeclipper
-  image: ghcr.io/kubeclipper/kubeclipper
+  package: ghcr.io/kubeclipper
+  image: ghcr.io/kubeclipper
 artifacts:
 - type: package-image
   component: {kind: bootstrap, name: kubeclipper, version: v2.0.0}
-  source: ghcr.io/kubeclipper/kubeclipper/package-v2-bootstrap-kubeclipper:v2.0.0
-  target: package-v2-bootstrap-kubeclipper:v2.0.0
+  source: ghcr.io/kubeclipper/package-kubeclipper:v2.0.0
+  target: package-kubeclipper:v2.0.0
   platforms: [linux/amd64, linux/arm64]
   digest: %s
   sourceRevision: abc123
@@ -57,10 +57,10 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 	}{
 		"unknown field":       {"  sourceRevision: abc123\n", "  sourceRevision: abc123\n  unexpected: true\n", "unknown field"},
 		"development version": {"  version: v2.0.0", "  version: v2.0.0-dirty", "stable"},
-		"foreign source":      {"  source: ghcr.io/kubeclipper/kubeclipper/", "  source: docker.io/example/", "must be under"},
-		"old source":          {"package-v2-bootstrap-kubeclipper", "package-bootstrap-kubeclipper", "legacy package repository"},
-		"old target":          {"target: package-v2-bootstrap-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
-		"parent target":       {"  target: package-v2-bootstrap-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
+		"foreign source":      {"  source: ghcr.io/kubeclipper/", "  source: docker.io/example/", "must be under"},
+		"old source":          {"package-kubeclipper", "package-bootstrap-kubeclipper", "legacy package repository"},
+		"old target":          {"target: package-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
+		"parent target":       {"  target: package-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
 		"bad digest":          {testDigest, "sha256:nope", "digest is invalid"},
 		"revision mismatch":   {"  sourceRevision: abc123\nregistries:", "  sourceRevision: other\nregistries:", "does not match"},
 	}
@@ -90,12 +90,12 @@ func TestParseRejectsDuplicateArtifact(t *testing.T) {
 func TestValidateIsChannelSelfConsistent(t *testing.T) {
 	official := validManifestYAML()
 
-	qualified := strings.ReplaceAll(official, "ghcr.io/kubeclipper/kubeclipper", "ghcr.io/lixd/kubeclipper/qualification-abc1234")
+	qualified := strings.ReplaceAll(official, "ghcr.io/kubeclipper", "ghcr.io/lixd/qualification-abc1234")
 	if _, err := Parse([]byte(qualified)); err != nil {
 		t.Fatalf("qualification-channel manifest rejected: %v", err)
 	}
 
-	crossChannel := strings.Replace(official, "  package: ghcr.io/kubeclipper/kubeclipper", "  package: registry.internal/kubeclipper", 1)
+	crossChannel := strings.Replace(official, "  package: ghcr.io/kubeclipper", "  package: registry.internal/kubeclipper", 1)
 	if _, err := Parse([]byte(crossChannel)); err == nil {
 		t.Fatal("manifest accepted with artifact source outside its declared registries")
 	} else if !strings.Contains(err.Error(), "must be under the manifest registry") {

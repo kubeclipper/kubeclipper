@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "open-packaging"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "release"))
 from image_repository import target_image
 
 
