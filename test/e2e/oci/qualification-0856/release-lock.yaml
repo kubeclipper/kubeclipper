@@ -1,0 +1,547 @@
+artifacts:
+- component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:c8b397f3be89eb1fa802f92e45f6bad0b37875ff1a6e42354d0cb2feeb76d6cf
+    platform: linux/amd64
+  - digest: sha256:41935cd347e285d790beceb1b0ecdf523060419c35fee0e5fb0531507818c34c
+    platform: linux/arm64
+  rootDigest: sha256:fc7c26a079896ada2bea3b0bd7732430e0b095a9af726ed2150fe0894d748d4b
+  target: calico-calico:v3.33.1
+  type: runtime-image
+- component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:130a90a5b429eae4d9f682e6480e31a907a124d774eda7c1d0272ae897ccc56d
+    platform: linux/amd64
+  - digest: sha256:e0a5140c2861c5233bd9869cd56698aec6ff3871c065571302753ea2f73140d9
+    platform: linux/arm64
+  rootDigest: sha256:1820b229f4aa6192bd2fc73930fcebd724387e6b8ff944c45061e81529bbd337
+  target: calico-node:v3.33.1
+  type: runtime-image
+- component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:b8e6d42ed564abc78b2546f71aacf0216fb8eb49659edf88946b87d275d9f28d
+    platform: linux/amd64
+  - digest: sha256:f2e0228c3d2db49535bf24d649fe056478d070af81b330ac67937622f5c8984d
+    platform: linux/arm64
+  rootDigest: sha256:3e1f07559df83c36cc3ff6db7d288e8893893ea9517434d5d9cf1e326737b6f3
+  target: calico-third-party-cni-plugins:v3.33.1
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:fd5079792b93909db3adefa91e41c3995455013394f0197c7346786ae19079fc
+    platform: linux/amd64
+  - digest: sha256:3c5a66ca0d50fbd3ddb862857ce2a01a9d74dd409aea4b1fde83a9c68c598754
+    platform: linux/arm64
+  rootDigest: sha256:e7e6440cfd1e919280958f5b5a6ab2b184d385bba774c12ad2a9e1e4183f90d9
+  target: coredns:v1.14.2
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:1ba6f47265602e2e50a9c4669e3a955e4298a0d30dc82f39293d4bf1a851e0ff
+    platform: linux/amd64
+  - digest: sha256:d5cc132a34e034ecfd2d4c73c5bf341e5d8af9a0ba46bd7619d9448beb27e7a2
+    platform: linux/arm64
+  rootDigest: sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea
+  target: coredns:v1.14.6
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:3429e3bbffb1e839470c4a3541d4d78aca84a1394c75a539d0200c58c63196ac
+    platform: linux/amd64
+  - digest: sha256:3fcf76a17b938c794a5fa6f2677b51bb194294370c5191164ea67645c4796f72
+    platform: linux/arm64
+  rootDigest: sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+  target: coredns:v1.15.0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:aa2b41e3f99c9a337b82f687875a63c5119e6d39bc43fc76b6c40a96f55cf391
+    platform: linux/amd64
+  - digest: sha256:82bf8bc50b9a953f8b477adb63f12637229d8044e85b21501a3c6a4be59afbb8
+    platform: linux/arm64
+  rootDigest: sha256:397189418d1a00e500c0605ad18d1baf3b541a1004d768448c367e48071622e5
+  target: etcd:3.6.8-0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:1f445fa5dd06b08f3c0cf9f46e2891e9bc66cbf7e0b9c66627c40658edf4bc98
+    platform: linux/amd64
+  - digest: sha256:141de174189a9097c2c75c51cb64b4a4d3d2fcb43e5115b854243611ebd0212c
+    platform: linux/arm64
+  rootDigest: sha256:6ecefbe2510c4a30573a62a4d6dd175acf881ca67003fcd91849a16df7a724d5
+  target: etcd:3.7.0-0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:b4a41c6864baf573f5213dce18b2a95e1002ec6c5a1a26ad900c2ea166ac6d0b
+    platform: linux/amd64
+  - digest: sha256:f334129c45d2383a2fd93f04e26eaf4b47b0d891f48b6482a35c1a7debc0a1c7
+    platform: linux/arm64
+  rootDigest: sha256:0d27b9478551f431f82d1e0ddb6c87ad07ebae8b904c637f3a99213349523910
+  target: etcd:3.7.3-0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:57a4f744434c3f8e7945be24355f9310ae3de3b783ee3f0637fda7c09530afb5
+    platform: linux/amd64
+  - digest: sha256:f40b4223ebf5e4cf076df6054ef314f6fb1c24b8c68525bde578c898853457ee
+    platform: linux/arm64
+  rootDigest: sha256:53c232344d9313d867f6d85dbc3d777e81afe16d03143e6e300a394b545ef0cf
+  target: kube-apiserver:v1.36.8
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:55fa70c47fb577a0e525794aa2e86ea971c9db23e1868489cbb18f35a0680082
+    platform: linux/amd64
+  - digest: sha256:5efec0960ff732fd0b794fef1c42fc5678f687dddb586a8e1af9d9946dbde96c
+    platform: linux/arm64
+  rootDigest: sha256:f5047cb8d8f62ba5839d6bdff81857c87674f456f32137c98d7e76265b3ed62f
+  target: kube-apiserver:v1.37.4
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:7dd4229c6c460dda6997e9922e20f66f965903bd1a61a0ae07edb37c9376f48d
+    platform: linux/amd64
+  - digest: sha256:dd5f78682d457db82e9680e7d3473f83652c386cb58a90565b8c77f741b43f36
+    platform: linux/arm64
+  rootDigest: sha256:4939fc987833b4e0d2fd6b77252045271a5f119a47bd29d5d0021d6073e4fb6e
+  target: kube-apiserver:v1.38.0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:c33d85316853cd3421c2328b91eeae3dcc0be20d592636c66bb6c7307a55b7ae
+    platform: linux/amd64
+  - digest: sha256:3f2b714252ec15cef2b9b2b3911adc011af2c6923861524e9ab3432670cceea1
+    platform: linux/arm64
+  rootDigest: sha256:8f920f0c0da7bc5b31e0135a4894aa9e3c57b77a68838499ec2035c11ef8c1f6
+  target: kube-controller-manager:v1.36.8
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:a346b7ada534e3297543f84560b43f981a5d917d52265fc9ba6e4fd4f1170208
+    platform: linux/amd64
+  - digest: sha256:28fc8be6e07b917f477ac3e7d9e2e1473dfea0427c0beb135821f3524ae7d5bc
+    platform: linux/arm64
+  rootDigest: sha256:4346f683d7ae1593d4a256cf6adb18acb80bacc99a147a10c1bab03d591c7c58
+  target: kube-controller-manager:v1.37.4
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:8798e54ddffd7df73a91eac2daf5abae6612da3deb60b12191966e1ceee9837a
+    platform: linux/amd64
+  - digest: sha256:720bb4ff3452197d7cd72e03fd5ef2f8b845e51f026edebd6401f77f52c8fb48
+    platform: linux/arm64
+  rootDigest: sha256:629cc70de3627e001248ac0d6743381d34ac301877d910e1cd2a80b518bd1847
+  target: kube-controller-manager:v1.38.0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:063fde963cc318a3e4f142c05baed1b36831c6a989ccaf8d8c35029e4c8cbcac
+    platform: linux/amd64
+  - digest: sha256:7cec339c90fa2229db1f33812fe4dfa7f292f9b566d967f40859ca20ee187476
+    platform: linux/arm64
+  rootDigest: sha256:ce6b96a1f74e2af3ab6d7f304d205477f5bf38033357510c3cb12f38f02290e8
+  target: kube-proxy:v1.36.8
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:4e7509161ae8680b8ca2a6b14c9dcffb5534235ca63952003d16811a74d582d7
+    platform: linux/amd64
+  - digest: sha256:ca5db3b07082882b1e53e83059b0b3b10f88c466b247e4963f903e53995b1ec9
+    platform: linux/arm64
+  rootDigest: sha256:17f827b6639526fe989761cc7604025506189ed31cd16c9400c711cdf6bdce7f
+  target: kube-proxy:v1.37.4
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:5c9c06b49a490e0263e08a73d33ab46a1fac1d38a253915137282ae71ee0e962
+    platform: linux/amd64
+  - digest: sha256:540f4461e24e794fc97812947a7ba15a488657e0f92badb1bb2a0298731ce7d3
+    platform: linux/arm64
+  rootDigest: sha256:7698f808fec0d57c4de4ae98ba971f2601d440a9085345bea0f65cde585591ac
+  target: kube-proxy:v1.38.0
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:411c513d87a77da9bede5542a74f043dc3c28ec96709b789bf842d23744b1cb5
+    platform: linux/amd64
+  - digest: sha256:1928988b1fcf5bef51cbd8bab038d651d93160707ab85902f6941149a9953325
+    platform: linux/arm64
+  rootDigest: sha256:26efb6e760ab62325e2ae8f85098b1bab0808882e840c0771821deb816f5dc47
+  target: kube-scheduler:v1.36.8
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:2a9cc683c4076eecd48086cbee19c09d03d9edaf7f85facc83fdb7cb44a79a04
+    platform: linux/amd64
+  - digest: sha256:a2f569e780f457a1006ab1f3ba15ded00d9b8edca97ad453da8dbbba8ec2281f
+    platform: linux/arm64
+  rootDigest: sha256:30b53ba2fbd7bfc563614875be6d6f7c17816c4203f4fcee4ce6224e26d5566e
+  target: kube-scheduler:v1.37.4
+  type: runtime-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:78bbaba1015fed8078dc9014e01b048f70c839aecfda7cab4fde1cab05700036
+    platform: linux/amd64
+  - digest: sha256:2e03a9db181c251311f551aee7e9b35ef03911c5f33bde2959e9e2f5c4c160a4
+    platform: linux/arm64
+  rootDigest: sha256:67955215c91b7dd24263ad16bdf42c49df3920fd6985a0b7547ce125cc2e98d3
+  target: kube-scheduler:v1.38.0
+  type: runtime-image
+- component:
+    kind: kc-runtime
+    name: kc-runtime
+    version: v2.0.0
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:39ec0e72f02458827169e3e0afd036b4e6464afd61a56b85a966f0449b3f5dcc
+    platform: linux/amd64
+  - digest: sha256:0600f871cbb065aa958914348c434f3509217ba4fe8d3ab9a1673cf53941e16a
+    platform: linux/arm64
+  rootDigest: sha256:fbf724e95d26dec9029c75f1f61219547afbca90c2e2e1815a3ded842b59a1cd
+  target: kubectl:v1.37.4
+  type: runtime-image
+- component:
+    kind: kc-runtime
+    name: kc-runtime
+    version: v2.0.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:4c62fc42b6737fa8f14f36eca1a6f224e0de3d2a02ea4cb0528ef16520674613
+    platform: linux/amd64
+  - digest: sha256:1af08788097065e0a83f8039964674f90da3874ff81baa4b80b49989d5f297e1
+    platform: linux/arm64
+  rootDigest: sha256:968c7c8510d2a373814608ba1b2b0df8162ea60780eea7e4ab5cfbbf3df47247
+  target: lvscare:v1.1.1
+  type: runtime-image
+- component:
+    kind: k8s-extension
+    name: k8s-extension
+    version: v2
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:5a21d467fed653554bdc483ca5e7e866805c5b4c8f7ecb195a43f778c8d02fb8
+    platform: linux/amd64
+  - digest: sha256:1445e6a86241f3b1267503388b52f68a17a582c97aae8e80d9aa287939757c97
+    platform: linux/arm64
+  rootDigest: sha256:a20c2531bf35436ed3766cd6cfe89d352b050ccc4d7005ce6400adf97503da1b
+  target: netshoot:v0.13
+  type: runtime-image
+- component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:8cd2c0171cd135d20705759429feaa3ee80b6def312fef28a31d958ccb1e96e9
+    platform: linux/amd64
+  - digest: sha256:b88a8fdec28fc72a0f1b2628f91da014ba5028fd92c0ce7b9d7be4ed5b7acfda
+    platform: linux/arm64
+  rootDigest: sha256:cc22ab246f7e07613a6892acd742fa107eb68b256e797ecdbad524ba9895db08
+  target: nfs-csi-attacher:v3.2.1
+  type: runtime-image
+- component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:0e2b44916eb0a240cbe34206721e2079a5251eae5526469652c949aa5a941c1c
+    platform: linux/amd64
+  - digest: sha256:a8544fd23f870e64d5fa0c3d1f3653659f0695fab57f252ddb0af544106a4685
+    platform: linux/arm64
+  rootDigest: sha256:1eef7ad0c359f0d4dbbc5292af0d1ad1adefc1a73680e8b8646014238d1192a8
+  target: nfs-csi-node-driver-registrar:v2.5.1
+  type: runtime-image
+- component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:c1ad4f78e65cbac02f64f9731b57638eb01c51bed20d03f818669a217745abe5
+    platform: linux/amd64
+  - digest: sha256:8a3fd20e4fe0d27b81846638db17926a2de4eb51cbe2667fee63ebd0e9b6143e
+    platform: linux/arm64
+  rootDigest: sha256:7f89548dbea88111687de821790f1563b113fe6e2e8f8f1e279cf8e78bfeec0a
+  target: nfs-csi-provisioner:v3.2.0
+  type: runtime-image
+- component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:b4f471dd1498411a5d94bc1c851461e7aa9027783bb036d0a0108900b3c7eeae
+    platform: linux/amd64
+  - digest: sha256:29674179500af99c8b0d87a692d9971e8d723b1e84205ae44955c8738aaeba78
+    platform: linux/arm64
+  rootDigest: sha256:c70448a1c4d4077b98705f83aacffb1a33a2ec7103414943d64f9f6b656804dd
+  target: nfs-livenessprobe:v2.7.0
+  type: runtime-image
+- component:
+    kind: addon
+    name: nfs
+    version: v4.1.0
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:0a07ed2fe711bdb4f48b39c6cb46b6bd1d18d3242d92b48488bcacad21711d81
+    platform: linux/amd64
+  - digest: sha256:7f9959b6698c8373ac781c83fa68f4394e2019401b02a921d94f49667c4d2b6f
+    platform: linux/arm64
+  rootDigest: sha256:afe6f7fdabaab550c25f1adc534c80a69b851ff6e88dcb2872b1055ff95beff5
+  target: nfs-plugin:v4.1.0
+  type: runtime-image
+- component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:3e8c2c6257ea280d17fb97f38e5105b4008d0064676328fe9e82033b5f3f31e7
+    platform: linux/amd64
+  - digest: sha256:b59a02f87431886529fcd400f021264817adf2af3a54e278bc109c7c05dc1b83
+    platform: linux/arm64
+  rootDigest: sha256:6ac4a9876dac2e4594a77d20a19851696e98cc62d62ac0f029a3839bf99cf8bf
+  sourceRevision: 7e54a74db6a9476f78186e382f2b435b2ce789b3
+  target: package-calico:v3.33.1
+  type: package-image
+- component:
+    kind: bootstrap
+    name: console
+    version: latest
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:5b0437e18f3a48a539d5ee8e6b38dc8f458b13b4912e65cbb129fcbcbb113e20
+    platform: linux/amd64
+  - digest: sha256:bb060b6331a2a8df43c88bbdcb35f39689fcd33a37e5873e36e532383ec2c3ff
+    platform: linux/arm64
+  rootDigest: sha256:98afe820779f7f2c9a7e00c7f6904ced0af8ac9bb89d6f454c5a8acb1dd3596a
+  sourceRevision: a86beac9c00c89d334f73773b27f6f8bcaa92495
+  target: package-console:latest
+  type: package-image
+- component:
+    kind: cri
+    name: containerd
+    version: 2.3.8
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:00b7994a3b738654faa1f2bf131bdaade26dd5f9604f9c7ece2af1ce7bf5a58d
+    platform: linux/amd64
+  - digest: sha256:bfc630943ee80aa5743d855c11cd9ce8716d3aa3968a15e530529251331d0c13
+    platform: linux/arm64
+  rootDigest: sha256:7b064d534781cf64254f062345e9fc10af5ce084e7086843362a0b408233c9bf
+  sourceRevision: 861078e2ec46554a2bc9c1dcca8b03b5cd2bc8ae
+  target: package-containerd:2.3.8
+  type: package-image
+- component:
+    kind: bootstrap
+    name: etcd
+    version: 3.6.18
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:1ed8297123ecf2e5e9b4b5ff063bbe165dcd4408f9e0040b0af262857ba9035e
+    platform: linux/amd64
+  - digest: sha256:136e9aea2f52c8bdba5008e1c39c8601ee5f454c8c3009ef7a010eb782308439
+    platform: linux/arm64
+  rootDigest: sha256:ae595b9b0de88ffeff27c255f88fca9d8ba1ab46f55b427aedf4dd12843ce08c
+  sourceRevision: 7e54a74db6a9476f78186e382f2b435b2ce789b3
+  target: package-etcd:3.6.18
+  type: package-image
+- component:
+    kind: k8s-extension
+    name: k8s-extension
+    version: v2
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:49f5c8452aafe28f0d0f474779aa8381a25e406e5b40c5db934785bc11c3fb4e
+    platform: linux/amd64
+  - digest: sha256:5515326b0062cd4ec96c37bcaa6f0517a4c9b06e014d0242c39d80314a3f1e72
+    platform: linux/arm64
+  rootDigest: sha256:2b21abf04d84a604cecae0dd316188264e55d58213cebdbc142299edf1b78653
+  sourceRevision: 861078e2ec46554a2bc9c1dcca8b03b5cd2bc8ae
+  target: package-k8s-extension:v2
+  type: package-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:c7f1ae22a941fe118f5c5c00a228a2ec07c5bbe0b9ef1ab0d06a16e2423d7d59
+    platform: linux/amd64
+  - digest: sha256:f25070f53b861509e6a79fda38918780d7514950675dcfd6cf1c32e6aa6715fb
+    platform: linux/arm64
+  rootDigest: sha256:fabf8bb37b154793fc66542e8097e92f2f5c4d720c7db758dc334b5fa2c028f5
+  sourceRevision: 861078e2ec46554a2bc9c1dcca8b03b5cd2bc8ae
+  target: package-k8s:v1.36.8
+  type: package-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.37.4
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:2ef8b6e0127a9f1861bbdb9d923566383533c46e3cff53f191c4ea415f7dbf09
+    platform: linux/amd64
+  - digest: sha256:dc05ac4b6731f8d26dbb686db852a509f941daf1c09fd62690dba70af2319b97
+    platform: linux/arm64
+  rootDigest: sha256:d1abbd9e3329553343b21b5c0b02924661ac3aeb2db627ec27af29f48391d5d3
+  sourceRevision: 861078e2ec46554a2bc9c1dcca8b03b5cd2bc8ae
+  target: package-k8s:v1.37.4
+  type: package-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.38.0
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:dc645a41c04628f51d2de5389ffa028b24ce7f61c9e939423c527777c12d53ed
+    platform: linux/amd64
+  - digest: sha256:e5ae2f4d900a13a537b5b6461978e212eb1dab0a2f03afa6d709b26aad69e891
+    platform: linux/arm64
+  rootDigest: sha256:c8cc27905943591cbaf9f0ff74121027286ce080c9f7bfc28d5d83f37db032f5
+  sourceRevision: 861078e2ec46554a2bc9c1dcca8b03b5cd2bc8ae
+  target: package-k8s:v1.38.0
+  type: package-image
+- component:
+    kind: bootstrap
+    name: kubeclipper
+    version: latest
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:8af88776bdde9c48285912eac3d17c8d4fea4d33e12e0886107077aac356b2b6
+    platform: linux/amd64
+  - digest: sha256:4358e13831fe782c23670ac5e79b1f379e0d08baa5666c896c4ed8a369b257e9
+    platform: linux/arm64
+  rootDigest: sha256:a37b70cc4369f03b28ce09d5038af4a2ccba390bddf889015fc67543c81b0529
+  sourceRevision: 0856b9d606aaa8ffea6363a8496834cd2d9a61ac
+  target: package-kubeclipper:latest
+  type: package-image
+- component:
+    kind: bootstrap
+    name: registry
+    version: 3.1.1
+  mediaType: application/vnd.oci.image.index.v1+json
+  platforms:
+  - digest: sha256:76ce686a62cd801bd897fd06e3f2c6fc1e1efedcfe5a9e23a30f272c1a361467
+    platform: linux/amd64
+  - digest: sha256:014699dd32bdbf7b24987eea9a15d565d887ee4405ad3ef7ecfe4890ac0b3ca6
+    platform: linux/arm64
+  rootDigest: sha256:51dc319151dcf74713971cbe140af9f2a1a426041ec17ac6ac6bf8ece9243452
+  sourceRevision: 7e54a74db6a9476f78186e382f2b435b2ce789b3
+  target: package-registry:3.1.1
+  type: package-image
+- component:
+    kind: k8s
+    name: k8s
+    version: v1.36.8
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:412c4a7219cb8a299a37337f3d87810c5340095322e15594a1637785adad0f17
+    platform: linux/amd64
+  - digest: sha256:a433214620b407678934ebd69690a9ed6066247231eacfba181fab20dbc3dbf1
+    platform: linux/arm64
+  rootDigest: sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
+  target: pause:3.10.2
+  type: runtime-image
+- component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  mediaType: application/vnd.docker.distribution.manifest.list.v2+json
+  platforms:
+  - digest: sha256:017d8ad2482f6a96adb8210a18d4dc97bf602623cd4a228831b86a00fefd7a54
+    platform: linux/amd64
+  - digest: sha256:a5c3ba0f46698de0a352de0171caef18bfd1df73c441ca845c142006e6560a01
+    platform: linux/arm64
+  rootDigest: sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969
+  target: tigera-operator:v1.44.1
+  type: runtime-image
+inventorySHA256: 18026131b810477bfd4d938c76a23155b3a849bcf4991d900b3463414e25b2ca
+release: v2.0.0
+schemaVersion: v1

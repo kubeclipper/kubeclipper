@@ -1,0 +1,51 @@
+name: Validate GHCR candidate archives
+on:
+  push:
+    branches:
+      - verify/acr-0856b9d606aa
+    paths:
+      - .github/workflows/validate-ghcr-candidate.yml
+      - test/e2e/oci/qualification-0856/**
+permissions:
+  contents: read
+jobs:
+  archives:
+    if: github.repository == 'kubeclipper/kubeclipper'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0856b9d606aaa8ffea6363a8496834cd2d9a61ac
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: candidate/go.mod
+          cache-dependency-path: candidate/go.sum
+      - name: Export direct and mirror archives and restore offline
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          work="$GITHUB_WORKSPACE/test/e2e/oci/qualification-0856"
+          manifest="$work/release-manifest.yaml"
+          lock="$work/release-lock.yaml"
+          cli="$RUNNER_TEMP/kcctl"
+          jq -n --arg embedded "$PWD/pkg/delivery/releasemanifest/embedded/release-manifest.yaml" \
+            --arg manifest "$manifest" '{Replace:{($embedded):$manifest}}' > "$RUNNER_TEMP/overlay.json"
+          export GOFLAGS="-overlay=$RUNNER_TEMP/overlay.json"
+          go run ./tools/release-lock --manifest "$manifest" --verify-lock "$lock"
+          go build -o "$cli" ./cmd/kcctl
+          "$cli" registry export --manifest "$manifest" --release-lock "$lock" --output "$RUNNER_TEMP/direct"
+          docker run -d --name kc-mirror --publish 127.0.0.1:5000:5000 registry:2
+          trap 'docker rm -fv kc-mirror >/dev/null 2>&1 || true' EXIT
+          curl -fsS --retry 12 --retry-connrefused http://127.0.0.1:5000/v2/
+          "$cli" registry sync --manifest "$manifest" --release-lock "$lock" --target 127.0.0.1:5000 --target-scheme http --arch all
+          "$cli" registry sync --manifest "$manifest" --release-lock "$lock" --target 127.0.0.1:5000 --target-scheme http --arch all | tee "$RUNNER_TEMP/resync.log"
+          grep -q 'sync complete: 0 copied' "$RUNNER_TEMP/resync.log"
+          bash test/e2e/oci/registry-roundtrip.sh "$cli" "$manifest" "$lock" kc-mirror 127.0.0.1:5000 "$RUNNER_TEMP/direct"
