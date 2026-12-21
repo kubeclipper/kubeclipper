@@ -1,0 +1,56 @@
+name: Validate candidate and ACR test tags
+on:
+  push:
+    branches:
+      - 'verify/acr-*'
+    paths:
+      - '.github/workflows/validate-acr-candidate.yml'
+      - 'scripts/release/validate-acr-candidate.sh'
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kubeclipper/kubeclipper'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GOPROXY: 'https://proxy.golang.org|direct'
+      ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
+      ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+      CANDIDATE: 0856b9d606aaa8ffea6363a8496834cd2d9a61ac
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: candidate/go.mod
+          cache-dependency-path: candidate/go.sum
+      - uses: imjasonh/setup-crane@v0.7
+      - name: Stage and lock all candidate packages
+        run: |
+          sudo apt-get update && sudo apt-get install -y python3-yaml
+          bash scripts/release/validate-acr-candidate.sh stage
+      - name: Copy and verify ACR test tags
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: bash scripts/release/validate-acr-candidate.sh acr
+      - name: Restore from the ACR mirror without upstream access
+        run: bash scripts/release/validate-acr-candidate.sh offline
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: acr-test-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/kc-test/release-manifest.yaml
+            ${{ runner.temp }}/kc-test/qualification-lock.yaml
+            ${{ runner.temp }}/kc-test/acr-receipts.tsv
+            ${{ runner.temp }}/kc-test/staged-digests.tsv
+            ${{ runner.temp }}/kc-test/verification.log
