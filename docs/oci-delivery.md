@@ -349,8 +349,8 @@ not on whether the source registry is local or remote.
    Copies are digest-preserving and idempotent (a second run reports `0`
    copied). `--dry-run` prints the copy plan. HTTP/private-CA targets are
    supported via `--target-scheme/--target-ca-file/--target-skip-tls-verify`.
-2. **`kcctl registry export`** — read a complete release directly from GHCR
-   (`KCZONE=global`), ACR (`KCZONE=cn`) or an explicit mirror. No prior sync
+2. **`kcctl registry export`** — read a complete release directly from the default GHCR,
+   ACR (`KCZONE=cn`) or an explicit mirror. No prior sync
    is needed. For a local HTTP source:
    ```bash
    kcctl registry export --package-registry 10.0.0.10:5000/kc --source-scheme http \

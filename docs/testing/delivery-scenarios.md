@@ -100,7 +100,7 @@ chmod 0600 "$KC_TEST_DIR/deploy.yaml"
 2. 使用发行入口安装指定版本，保存安装日志和下载 URL。
 
 ```bash
-export KCZONE=global
+unset KCZONE
 curl -sfLk https://oss.kubeclipper.io/get-kubeclipper.sh -o get-kubeclipper.sh
 KC_VERSION="$KC_VERSION" bash get-kubeclipper.sh
 kcctl version

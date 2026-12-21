@@ -56,8 +56,8 @@ corresponding GitHub Release assets. Choose one export route. No prior `sync`
 is needed unless you want to stage a local mirror first.
 
 ```bash
-# On a connected machine: export every artifact and its complete image index.
-KCZONE=global kcctl registry export --release-lock release-lock.yaml
+# With KCZONE unset: export every artifact and its complete image index from GHCR.
+kcctl registry export --release-lock release-lock.yaml
 # Use the domestic mirror with the same embedded inventory.
 KCZONE=cn kcctl registry export --release-lock release-lock.yaml
 # Override the source registry explicitly.
