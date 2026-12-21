@@ -357,7 +357,7 @@ func TestPreRunDefaultsToNewestKubernetesVersion(t *testing.T) {
 			o.CNIVersion = "v3.33.1"
 			o.componentMetadata = &kc.ComponentMeta{}
 			for _, version := range tc.versions {
-				o.componentMetadata.Rules = append(o.componentMetadata.Rules, map[string]interface{}{
+				o.componentMetadata.Rules = append(o.componentMetadata.Rules, map[string]any{
 					"type": "k8s", "version": version,
 				})
 			}
