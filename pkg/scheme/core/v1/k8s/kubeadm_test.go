@@ -212,8 +212,9 @@ func TestRemoveDummyInterfaceIsSafeWhenInterfaceIsAbsent(t *testing.T) {
 
 func Test_kubectlTerminal_renderTo(t *testing.T) {
 	for registry, image := range map[string]string{
-		"":                    "docker.io/kubeclipper/kubectl:v1.37.4",
+		"":                    "ghcr.io/kubeclipper/kubectl:v1.37.4",
 		"registry.example/kc": "registry.example/kc/kubectl:v1.37.4",
+		"registry.cn-hangzhou.aliyuncs.com/kubeclipper-release": "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/kubectl:v1.37.4",
 	} {
 		c := &KubectlTerminal{ImageRegistryAddr: registry}
 		w := &bytes.Buffer{}

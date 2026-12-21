@@ -34,7 +34,7 @@ func TestRuntimeImageRepositoriesMatchPackaging(t *testing.T) {
 		{"docker.io/caas4/nfsplugin:v4.1.0", "nfs-plugin"},
 		{"docker.io/caas4/csi-attacher:v3.2.1", "nfs-csi-attacher"},
 		{"fanux/lvscare:v1.1.1", "lvscare"},
-		{"kubeclipper/kubectl:latest", "kubectl"},
+		{"ghcr.io/kubeclipper/kubectl:latest", "kubectl"},
 		{"nicolaka/netshoot:v0.13", "netshoot"},
 		{"docker.io/library/busybox:1.36", "library-busybox"},
 	} {
