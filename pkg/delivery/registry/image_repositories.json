@@ -1,5 +1,5 @@
 {
-  "calico/calico": "calico",
+  "calico/calico": "calico-calico",
   "coredns/coredns": "coredns",
   "caas4/nfsplugin": "nfs-plugin",
   "caas4/csi-attacher": "nfs-csi-attacher",

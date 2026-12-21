@@ -31,6 +31,7 @@ func TestRuntimeImageRepositoriesMatchPackaging(t *testing.T) {
 		{"registry.k8s.io/pause:3.10.2", "pause"},
 		{"docker.io/calico/node:v3.31.5", "calico-node"},
 		{"quay.io/tigera/operator:v1.40.8", "tigera-operator"},
+		{"quay.io/calico/calico:v3.33.1", "calico-calico"},
 		{"docker.io/caas4/nfsplugin:v4.1.0", "nfs-plugin"},
 		{"docker.io/caas4/csi-attacher:v3.2.1", "nfs-csi-attacher"},
 		{"fanux/lvscare:v1.1.1", "lvscare"},
