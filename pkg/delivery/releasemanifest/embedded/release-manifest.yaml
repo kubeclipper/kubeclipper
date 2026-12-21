@@ -697,7 +697,7 @@ artifacts:
   target: kubectl:v1.37.4
   platforms:
   - linux/amd64
-  upstream: kubeclipper/kubectl:v1.37.4
+  upstream: ghcr.io/kubeclipper/kubectl:v1.37.4
 - type: runtime-image
   component:
     kind: kc-runtime
@@ -707,7 +707,7 @@ artifacts:
   target: kubectl:v1.37.4
   platforms:
   - linux/arm64
-  upstream: kubeclipper/kubectl:v1.37.4
+  upstream: ghcr.io/kubeclipper/kubectl:v1.37.4
 - type: runtime-image
   component:
     kind: kc-runtime

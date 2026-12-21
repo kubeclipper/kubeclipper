@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: kcctl-docs
-          image: kubeclipper/kcctl-docs:latest
+          image: ghcr.io/kubeclipper/kcctl-docs:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 80

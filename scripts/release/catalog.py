@@ -58,7 +58,7 @@ def select(config, catalog):
             for image in recipes[version]["images"]:
                 add(kind, name, version, image)
             if name == "kc-runtime":
-                add(kind, name, version, "kubeclipper/kubectl:" + resources["kcRuntime"]["kubectlVersion"])
+                add(kind, name, version, "ghcr.io/kubeclipper/kubectl:" + resources["kcRuntime"]["kubectlVersion"])
     artifacts.sort(key=lambda a: (a["type"], *a["component"].values(), a["target"]))
     return {"apiVersion": "delivery.kubeclipper.io/v1alpha1", "kind": "ReleaseManifest",
             "metadata": {"name": "kubeclipper-resources", "version": config["release"], "lockRequired": True},
