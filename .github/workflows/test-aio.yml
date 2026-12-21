@@ -271,6 +271,19 @@ jobs:
             | tee dist/oci-evidence/ginkgo.log
           grep -Eq '1 Passed.*0 Failed' dist/oci-evidence/ginkgo.log
 
+      - name: Enable DNS management for OCI DNS tests
+        if: ${{ steps.lifecycle.outcome == 'success' && inputs.extended_ginkgo }}
+        run: |
+          config=/etc/kubeclipper-server/kubeclipper-server.yaml
+          sudo sed -i '/^dnsManagement:/d' "$config"
+          printf '\ndnsManagement: true\n' | sudo tee -a "$config" >/dev/null
+          sudo systemctl restart kc-server
+          for _ in $(seq 1 30); do
+            if kcctl get node >/dev/null 2>&1; then exit 0; fi
+            sleep 2
+          done
+          kcctl get node
+
       - name: Run extended OCI AIO Ginkgo cases
         if: ${{ steps.lifecycle.outcome == 'success' && inputs.extended_ginkgo }}
         env:
