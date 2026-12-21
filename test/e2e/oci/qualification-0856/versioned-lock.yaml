@@ -393,16 +393,16 @@ artifacts:
 - component:
     kind: bootstrap
     name: console
-    version: latest
+    version: v2.0.0-test.a86beac
   mediaType: application/vnd.oci.image.index.v1+json
   platforms:
-  - digest: sha256:5b0437e18f3a48a539d5ee8e6b38dc8f458b13b4912e65cbb129fcbcbb113e20
+  - digest: sha256:b60e0ceb251f7784975904bdcda1646fe1af1f21f19085823dc76fcd6632a648
     platform: linux/amd64
-  - digest: sha256:bb060b6331a2a8df43c88bbdcb35f39689fcd33a37e5873e36e532383ec2c3ff
+  - digest: sha256:7319dba85b62d224830af0c5ddbb301e815913fe68b60adb769622ed79473e6f
     platform: linux/arm64
-  rootDigest: sha256:98afe820779f7f2c9a7e00c7f6904ced0af8ac9bb89d6f454c5a8acb1dd3596a
+  rootDigest: sha256:20bacb96dd9be43c1e10378666556af825659942a5cb8db6cfc3c406ada54e75
   sourceRevision: a86beac9c00c89d334f73773b27f6f8bcaa92495
-  target: package-console:latest
+  target: package-console:v2.0.0-test.a86beac
   type: package-image
 - component:
     kind: cri
@@ -491,16 +491,16 @@ artifacts:
 - component:
     kind: bootstrap
     name: kubeclipper
-    version: latest
+    version: v2.0.0
   mediaType: application/vnd.oci.image.index.v1+json
   platforms:
-  - digest: sha256:8af88776bdde9c48285912eac3d17c8d4fea4d33e12e0886107077aac356b2b6
+  - digest: sha256:8afb2f7f73f02f6ae4c62359b6132674ea0f2bd2d177e5e61b1f5e14250dbb59
     platform: linux/amd64
-  - digest: sha256:4358e13831fe782c23670ac5e79b1f379e0d08baa5666c896c4ed8a369b257e9
+  - digest: sha256:7a47370c8ff5f9412f2e8d8506373236c043e7713062947e78b88eb4cd822896
     platform: linux/arm64
-  rootDigest: sha256:a37b70cc4369f03b28ce09d5038af4a2ccba390bddf889015fc67543c81b0529
+  rootDigest: sha256:87857ae6b745e4ca8b4e999aeb5232686848aa50ae4198d1849c6083fe507ac0
   sourceRevision: 0856b9d606aaa8ffea6363a8496834cd2d9a61ac
-  target: package-kubeclipper:latest
+  target: package-kubeclipper:v2.0.0
   type: package-image
 - component:
     kind: bootstrap
@@ -542,6 +542,6 @@ artifacts:
   rootDigest: sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969
   target: tigera-operator:v1.44.1
   type: runtime-image
-inventorySHA256: 18026131b810477bfd4d938c76a23155b3a849bcf4991d900b3463414e25b2ca
+inventorySHA256: 0dce3f67d9afe93730f33340f585adee445cd386f19b605ba9348e2a1749664c
 release: v2.0.0
 schemaVersion: v1

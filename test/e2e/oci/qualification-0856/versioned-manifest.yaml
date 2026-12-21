@@ -12,13 +12,12 @@ artifacts:
   component:
     kind: bootstrap
     name: console
-    version: latest
-  source: ghcr.io/kubeclipper/package-console:latest
-  target: package-console:latest
+    version: v2.0.0-test.a86beac
+  source: ghcr.io/kubeclipper/package-console:v2.0.0-test.a86beac
+  target: package-console:v2.0.0-test.a86beac
   platforms:
   - linux/amd64
   - linux/arm64
-  sourceRevision: a86beac9c00c89d334f73773b27f6f8bcaa92495
 - type: package-image
   component:
     kind: bootstrap
@@ -33,13 +32,12 @@ artifacts:
   component:
     kind: bootstrap
     name: kubeclipper
-    version: latest
-  source: ghcr.io/kubeclipper/package-kubeclipper:latest
-  target: package-kubeclipper:latest
+    version: v2.0.0
+  source: ghcr.io/kubeclipper/package-kubeclipper:v2.0.0
+  target: package-kubeclipper:v2.0.0
   platforms:
   - linux/amd64
   - linux/arm64
-  sourceRevision: 0856b9d606aaa8ffea6363a8496834cd2d9a61ac
 - type: package-image
   component:
     kind: bootstrap

@@ -8,6 +8,7 @@ on:
       - test/e2e/oci/qualification-0856/**
 permissions:
   contents: read
+  packages: write
 jobs:
   archives:
     if: github.repository == 'kubeclipper/kubeclipper'
@@ -28,19 +29,40 @@ jobs:
         with:
           go-version-file: candidate/go.mod
           cache-dependency-path: candidate/go.sum
+      - uses: imjasonh/setup-crane@v0.7
+      - name: Copy the locked bootstrap packages into GHCR test tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          while IFS=$'\t' read -r source digest target; do
+            case "$target" in
+              package-console:v2.0.0-test.a86beac) ;;
+              package-kubeclipper:v2.0.0) target=package-kubeclipper:candidate-0856b9d606aaa8ffea6363a8496834cd2d9a61ac ;;
+              *) exit 1 ;;
+            esac
+            dest="ghcr.io/kubeclipper/$target"
+            if [[ "$(crane digest "$dest" 2>/dev/null)" != "$digest" ]]; then
+              crane copy "${source%:*}@$digest" "$dest"
+            fi
+            [[ "$(crane digest "$dest")" == "$digest" ]]
+          done < test/e2e/oci/qualification-0856/versioned-bootstrap.tsv
       - name: Export direct and mirror archives and restore offline
         working-directory: candidate
         run: |
           set -euo pipefail
           work="$GITHUB_WORKSPACE/test/e2e/oci/qualification-0856"
-          manifest="$work/release-manifest.yaml"
-          lock="$work/release-lock.yaml"
+          manifest="$work/versioned-manifest.yaml"
+          lock="$work/versioned-lock.yaml"
           cli="$RUNNER_TEMP/kcctl"
           jq -n --arg embedded "$PWD/pkg/delivery/releasemanifest/embedded/release-manifest.yaml" \
             --arg manifest "$manifest" '{Replace:{($embedded):$manifest}}' > "$RUNNER_TEMP/overlay.json"
           export GOFLAGS="-overlay=$RUNNER_TEMP/overlay.json"
           go run ./tools/release-lock --manifest "$manifest" --verify-lock "$lock"
-          go build -o "$cli" ./cmd/kcctl
+          go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/kubeclipper/package-kubeclipper:candidate-0856b9d606aaa8ffea6363a8496834cd2d9a61ac" -o "$cli" ./cmd/kcctl
           "$cli" registry export --manifest "$manifest" --release-lock "$lock" --output "$RUNNER_TEMP/direct"
           docker run -d --name kc-mirror --publish 127.0.0.1:5000:5000 registry:2
           trap 'docker rm -fv kc-mirror >/dev/null 2>&1 || true' EXIT

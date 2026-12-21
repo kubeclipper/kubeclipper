@@ -1,0 +1,2 @@
+registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-console:qualification-50819008542-1-v2.0.0-test.a86beac	sha256:20bacb96dd9be43c1e10378666556af825659942a5cb8db6cfc3c406ada54e75	package-console:v2.0.0-test.a86beac
+registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/package-kubeclipper:qualification-50819008542-1-v2.0.0	sha256:87857ae6b745e4ca8b4e999aeb5232686848aa50ae4198d1849c6083fe507ac0	package-kubeclipper:v2.0.0
