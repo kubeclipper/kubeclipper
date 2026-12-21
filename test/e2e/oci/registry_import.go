@@ -25,7 +25,7 @@ import (
 )
 
 var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
-	ginkgo.It("[1.1-07] imports a release twice online and from the exported bundle while the source is offline", func() {
+	ginkgo.It("[1.1-07] syncs a release twice online and imports it twice from a bundle with the source offline", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		startRegistry := func() *httptest.Server {
@@ -40,6 +40,13 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		Expect(err).NotTo(HaveOccurred())
 		defer os.RemoveAll(dir)
 		defer useOCIPublisherLocks(dir)()
+		config, hadConfig := os.LookupEnv("KC_PACKAGE_REGISTRY_CONFIG")
+		Expect(os.Unsetenv("KC_PACKAGE_REGISTRY_CONFIG")).To(Succeed())
+		defer func() {
+			if hadConfig {
+				Expect(os.Setenv("KC_PACKAGE_REGISTRY_CONFIG", config)).To(Succeed())
+			}
+		}()
 
 		const version = "v2.0.0"
 		const revision = "72589807386d3a8919e26e68782a02d717d17f4c"
@@ -82,8 +89,8 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		run := func(args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, "kcctl", append([]string{"registry"}, args...)...).CombinedOutput()
 		}
-		checkImport := func(target string, args ...string) {
-			args = append([]string{"import", "--arch", "all", "--target", target, "--target-scheme", "http"}, args...)
+		checkTransfer := func(command, target string, args ...string) {
+			args = append([]string{command, "--arch", "all", "--target", target, "--target-scheme", "http"}, args...)
 			for _, summary := range []string{"2 copied, 0 skipped", "0 copied, 2 skipped"} {
 				output, err := run(args...)
 				Expect(err).NotTo(HaveOccurred(), "%s", output)
@@ -116,7 +123,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		}
 
 		ginkgo.By("Copying actual OCI indexes and blobs to a separate online destination")
-		checkImport(strings.TrimPrefix(online.URL, "http://"), "--manifest", plan)
+		checkTransfer("sync", strings.TrimPrefix(online.URL, "http://"), "--manifest", plan, "--source-scheme", "http")
 
 		ginkgo.By("Checking invalid flags and rejecting a manifest whose OCI digest disagrees with the source")
 		broken := manifest
@@ -126,29 +133,29 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		offlineAddress := strings.TrimPrefix(offline.URL, "http://")
 		output, err := run("import", "--target", offlineAddress, "--target-scheme", "http", "--manifest", plan, "--bundle", plan)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
-		Expect(string(output)).To(ContainSubstring("mutually exclusive"))
-		output, err = run("import", "--target", offlineAddress, "--target-scheme", "http", "--manifest", brokenPath)
+		Expect(string(output)).To(ContainSubstring("use kcctl registry sync for online sources"))
+		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 		Expect(string(output)).To(ContainSubstring("digest"))
 		Expect(string(output)).To(ContainSubstring(broken.Artifacts[0].Source))
 
-		ginkgo.By("[1.1-09] Refusing to import a missing artifact from the selected Registry")
+		ginkgo.By("[1.1-09] Refusing to sync a missing artifact from the selected Registry")
 		missing := manifest
 		missing.Artifacts = append([]release.Artifact(nil), manifest.Artifacts...)
 		missing.Artifacts[0].Source += "-missing"
 		missingPath := writeManifest("missing-artifact.json", missing)
 		assertSourceFailure := func(plan, sourceRef string, reason types.GomegaMatcher) {
-			output, err := run("import", "--target", offlineAddress, "--target-scheme", "http", "--manifest", plan)
-			Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
-			Expect(string(output)).To(ContainSubstring(sourceRef))
-			Expect(string(output)).To(reason)
-			_, err = crane.Digest(offlineAddress+"/"+manifest.Artifacts[0].Target, crane.Insecure, crane.WithContext(ctx))
-			Expect(err).To(HaveOccurred(), "the failure must not publish an artifact from another source")
+			result, runErr := run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", plan)
+			Expect(runErr).To(BeAssignableToTypeOf(&exec.ExitError{}))
+			Expect(string(result)).To(ContainSubstring(sourceRef))
+			Expect(string(result)).To(reason)
+			_, lookupErr := crane.Digest(offlineAddress+"/"+manifest.Artifacts[0].Target, crane.Insecure, crane.WithContext(ctx))
+			Expect(lookupErr).To(HaveOccurred(), "the failure must not publish an artifact from another source")
 		}
 		assertSourceFailure(missingPath, missing.Artifacts[0].Source, ContainSubstring("MANIFEST_UNKNOWN"))
 
 		ginkgo.By("Exporting both real archives and importing the release with its source Registry stopped")
-		output, err = run("export", "--manifest", plan, "--output", dir)
+		output, err = run("export", "--manifest", plan, "--source-scheme", "http", "--output", dir)
 		Expect(err).NotTo(HaveOccurred(), "%s", output)
 		for _, filename := range []string{fmt.Sprintf("kubeclipper-offline-%s.tar.gz", version), "registry-3.1.1.tar.gz"} {
 			info, err := os.Stat(filepath.Join(dir, filename))
@@ -156,8 +163,8 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 			Expect(info.Size()).To(BeNumerically(">", 0))
 		}
 		source.Close()
-		ginkgo.By("[1.1-09] Refusing to import from the same source after the Registry is stopped")
+		ginkgo.By("[1.1-09] Refusing to sync from the same source after the Registry is stopped")
 		assertSourceFailure(plan, manifest.Artifacts[0].Source, ContainSubstring("connection refused"))
-		checkImport(offlineAddress, "--bundle", filepath.Join(dir, "kubeclipper-offline-"+version+".tar.gz"))
+		checkTransfer("import", offlineAddress, "--bundle", filepath.Join(dir, "kubeclipper-offline-"+version+".tar.gz"))
 	})
 })

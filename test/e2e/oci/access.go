@@ -324,12 +324,22 @@ var _ = ginkgo.Describe("[OCI-Accounts] [Serial]", func() {
 		payload, err := json.Marshal(iamapi.PasswordReset{CurrentPassword: password, NewPassword: newPassword})
 		Expect(err).NotTo(HaveOccurred())
 		mutate("password", payload)
-		_, err = login(password)
-		Expect(apierror.CodeForError(err)).To(Equal(int32(http.StatusUnauthorized)))
+		checkRejectedLogin := func(credential string, want int) {
+			// #nosec G117 -- The fixture generates this temporary test credential.
+			payload, requestErr := json.Marshal(kc.LoginRequest{Username: user, Password: credential})
+			Expect(requestErr).NotTo(HaveOccurred())
+			req, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/oauth/login", bytes.NewReader(payload))
+			Expect(requestErr).NotTo(HaveOccurred())
+			req.Header.Set("Content-Type", "application/json")
+			res, requestErr := f.Client.HTTPClient().Do(req)
+			Expect(requestErr).NotTo(HaveOccurred())
+			defer res.Body.Close()
+			Expect(res.StatusCode).To(Equal(want))
+		}
+		checkRejectedLogin(password, http.StatusUnauthorized)
 		checkAccess(newPassword)
 		mutate("disable", nil)
-		_, err = login(newPassword)
-		Expect(apierror.CodeForError(err)).To(Equal(int32(http.StatusForbidden)))
+		checkRejectedLogin(newPassword, http.StatusForbidden)
 		mutate("enable", nil)
 		checkAccess(newPassword)
 
