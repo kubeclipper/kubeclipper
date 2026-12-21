@@ -18121,15 +18121,7 @@ calicoctl:
 kubernetesServiceEndpoint:
   host: ""
   port: "6443"`
-const calicoOperatorBase = `installation:
-  enabled: true
-  kubernetesProvider: ""
-  registry: {{with .CNI.ImageRegistry}}{{registryHost .}}/{{end}}
-  {{if registryPath .CNI.ImageRegistry}}
-  imagePath: {{registryPath .CNI.ImageRegistry}}
-  imagePrefix: calico-
-  {{end}}
-  kubeletVolumePluginPath: "None"
+const calicoOperatorBase = `  kubeletVolumePluginPath: "None"
   imagePullSecrets: []
   cni:
     type: Calico
@@ -18247,10 +18239,18 @@ podLabels: {}
 # Custom DNS configuration for the tigera/operator pod
 dnsConfig: {}
 
-tigeraOperator:
-  image: {{if registryPath .CNI.ImageRegistry}}tigera-operator{{else}}tigera/operator{{end}}
 `
-const calicoV3315 = calicoOperatorBase + `  version: v1.40.8
+const calicoV3315 = `installation:
+  enabled: true
+  kubernetesProvider: ""
+  registry: {{with .CNI.ImageRegistry}}{{registryHost .}}/{{end}}
+  {{if registryPath .CNI.ImageRegistry}}
+  imagePath: {{registryPath .CNI.ImageRegistry}}
+  imagePrefix: calico-
+  {{end}}
+` + calicoOperatorBase + `tigeraOperator:
+  image: {{if registryPath .CNI.ImageRegistry}}tigera-operator{{else}}tigera/operator{{end}}
+  version: v1.40.8
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
 calicoctl:
   image: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}/calico/ctl
@@ -18261,7 +18261,19 @@ kubernetesServiceEndpoint:
   host: ""
   port: "6443"`
 
-const calicoV3331 = calicoOperatorBase + `  version: v1.44.1
+// Tigera Operator v1.44.1 interprets an empty imagePath as the upstream
+// namespace. Its path.Join resolver treats "/" as the mirror root.
+const calicoV3331 = `installation:
+  enabled: true
+  kubernetesProvider: ""
+  registry: {{with .CNI.ImageRegistry}}{{registryHost .}}/{{end}}
+  {{if .CNI.ImageRegistry}}
+  imagePath: {{default "/" (registryPath .CNI.ImageRegistry)}}
+  imagePrefix: calico-
+  {{end}}
+` + calicoOperatorBase + `tigeraOperator:
+  image: {{if .CNI.ImageRegistry}}tigera-operator{{else}}tigera/operator{{end}}
+  version: v1.44.1
   registry: {{with .CNI.ImageRegistry}}{{.}}{{else}}quay.io{{end}}
 calicoctl:
   image: {{runtimeImage "quay.io/calico/calico" .CNI.ImageRegistry}}

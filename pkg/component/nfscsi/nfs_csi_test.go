@@ -125,7 +125,7 @@ spec:
         - operator: "Exists"
       containers:
         - name: liveness-probe
-          image: 192.168.1.1:5000/caas4/livenessprobe:v2.7.0
+          image: 192.168.1.1:5000/nfs-livenessprobe:v2.7.0
           args:
             - --csi-address=/csi/csi.sock
             - --probe-timeout=3s
@@ -141,7 +141,7 @@ spec:
               cpu: 10m
               memory: 20Mi
         - name: node-driver-registrar
-          image: 192.168.1.1:5000/caas4/csi-node-driver-registrar:v2.5.1
+          image: 192.168.1.1:5000/nfs-csi-node-driver-registrar:v2.5.1
           args:
             - --v=2
             - --csi-address=/csi/csi.sock
@@ -178,7 +178,7 @@ spec:
             capabilities:
               add: ["SYS_ADMIN"]
             allowPrivilegeEscalation: true
-          image: 192.168.1.1:5000/caas4/nfsplugin:v4.1.0
+          image: 192.168.1.1:5000/nfs-plugin:v4.1.0
           args:
             - "-v=5"
             - "--nodeid=$(NODE_ID)"
@@ -273,7 +273,7 @@ spec:
           effect: "NoSchedule"
       containers:
         - name: csi-provisioner
-          image: 192.168.1.1:5000/caas4/csi-provisioner:v3.2.0
+          image: 192.168.1.1:5000/nfs-csi-provisioner:v3.2.0
           args:
             - "-v=2"
             - "--csi-address=$(ADDRESS)"
@@ -293,7 +293,7 @@ spec:
               cpu: 10m
               memory: 20Mi
         - name: liveness-probe
-          image: 192.168.1.1:5000/caas4/livenessprobe:v2.7.0
+          image: 192.168.1.1:5000/nfs-livenessprobe:v2.7.0
           args:
             - --csi-address=/csi/csi.sock
             - --probe-timeout=3s
@@ -310,7 +310,7 @@ spec:
               memory: 20Mi
         #add attacher to support rwo
         - name: csi-attacher
-          image: 192.168.1.1:5000/caas4/csi-attacher:v3.2.1
+          image: 192.168.1.1:5000/nfs-csi-attacher:v3.2.1
           args:
             - "--v=5"
             - "--csi-address=$(ADDRESS)"
@@ -324,7 +324,7 @@ spec:
             - name: socket-dir
               mountPath: /csi
         - name: nfs
-          image: 192.168.1.1:5000/caas4/nfsplugin:v4.1.0
+          image: 192.168.1.1:5000/nfs-plugin:v4.1.0
           securityContext:
             privileged: true
             capabilities:
