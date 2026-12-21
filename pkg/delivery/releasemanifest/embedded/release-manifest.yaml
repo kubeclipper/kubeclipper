@@ -213,6 +213,26 @@ artifacts:
     kind: cni
     name: calico
     version: v3.33.1
+  source: ghcr.io/kubeclipper/calico-calico:v3.33.1
+  target: calico-calico:v3.33.1
+  platforms:
+  - linux/amd64
+  upstream: quay.io/calico/calico:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
+  source: ghcr.io/kubeclipper/calico-calico:v3.33.1
+  target: calico-calico:v3.33.1
+  platforms:
+  - linux/arm64
+  upstream: quay.io/calico/calico:v3.33.1
+- type: runtime-image
+  component:
+    kind: cni
+    name: calico
+    version: v3.33.1
   source: ghcr.io/kubeclipper/calico-node:v3.33.1
   target: calico-node:v3.33.1
   platforms:
@@ -248,26 +268,6 @@ artifacts:
   platforms:
   - linux/arm64
   upstream: quay.io/calico/third-party-cni-plugins:v3.33.1
-- type: runtime-image
-  component:
-    kind: cni
-    name: calico
-    version: v3.33.1
-  source: ghcr.io/kubeclipper/calico:v3.33.1
-  target: calico:v3.33.1
-  platforms:
-  - linux/amd64
-  upstream: quay.io/calico/calico:v3.33.1
-- type: runtime-image
-  component:
-    kind: cni
-    name: calico
-    version: v3.33.1
-  source: ghcr.io/kubeclipper/calico:v3.33.1
-  target: calico:v3.33.1
-  platforms:
-  - linux/arm64
-  upstream: quay.io/calico/calico:v3.33.1
 - type: runtime-image
   component:
     kind: cni
