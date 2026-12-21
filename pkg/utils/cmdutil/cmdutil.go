@@ -31,6 +31,14 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 )
 
+// ExtractConfigArchive installs package files while leaving existing directory
+// permissions and ownership untouched. Files are owned by the installer.
+func ExtractConfigArchive(ctx context.Context, dryRun bool, archive, destination string) error {
+	_, err := RunCmdWithContext(ctx, dryRun, "tar", "--extract", "--gzip", "--verbose",
+		"--no-overwrite-dir", "--no-same-owner", "--file", archive, "--directory", destination)
+	return err
+}
+
 func RunCmdWithContext(ctx context.Context, dryRun bool, command string, args ...string) (*ExecCmd, error) {
 	ec := NewExecCmd(ctx, command, args...)
 	logger.Debug("running command", zap.String("cmd", ec.String()))
