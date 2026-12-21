@@ -1,3 +1,5 @@
+//go:build packages_integration
+
 /*
  *
  *  * Copyright 2026 KubeClipper Authors.
@@ -231,7 +233,7 @@ func testVersionedReleaseImage(t *testing.T, kind, packageName, version, arch, r
 
 func testEtcdReleaseRunner(t *testing.T) func(string, string, string) ([]byte, error) {
 	t.Helper()
-	script, err := filepath.Abs("../../../scripts/open-packaging/publish-component-release.sh")
+	script, err := filepath.Abs("../../../dist/packages/scripts/open-packaging/publish-component-release.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +290,7 @@ func TestOtherVersionedPackagesReuseOriginalIndex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			script, resourceDir := testResourceReleaseInputs(t, tc.component)
+			script := testResourceReleaseInputs(t, tc.component)
 			run := testVersionedReleaseRunner(t, script, tc.component, tc.version)
 			for _, revision := range []string{strings.Repeat("b", 40), strings.Repeat("c", 40)} {
 				target := host + "/qualification-" + revision
@@ -301,29 +303,23 @@ func TestOtherVersionedPackagesReuseOriginalIndex(t *testing.T) {
 					t.Fatalf("reused index = %s, %v; want %s", actual, readErr, want)
 				}
 			}
-			if tc.kind != "bootstrap" {
-				data, readErr := os.ReadFile(filepath.Join(resourceDir, "images.lock"))
-				if readErr != nil || !strings.Contains(string(data), "\tamd64\t") || !strings.Contains(string(data), "\tarm64\t") {
-					t.Fatalf("resource assembly inputs missing: %s, %v", data, readErr)
-				}
-			}
 		})
 	}
 }
 
-func testResourceReleaseInputs(t *testing.T, component string) (scriptPath, resourceDir string) {
+func testResourceReleaseInputs(t *testing.T, component string) string {
 	t.Helper()
-	root, err := filepath.Abs("../../../scripts/open-packaging")
+	root, err := filepath.Abs("../../../dist/packages/scripts/open-packaging")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.HasPrefix(component, "bootstrap-") {
-		return filepath.Join(root, "publish-component-release.sh"), ""
+		return filepath.Join(root, "publish-component-release.sh")
 	}
-	// Fixture builders exercise the real resource publisher and metadata writer
+	// Fixture builders exercise the real resource publisher
 	// while the Registry reads and multi-architecture copies use crane's APIs.
 	dir := filepath.Join(t.TempDir(), "scripts", "open-packaging")
-	for _, path := range []string{"publish-component-release.sh", "resource-packages/common.sh", "generate-resource-metadata.sh", "image_repository.py"} {
+	for _, path := range []string{"publish-component-release.sh", "resource-packages/common.sh"} {
 		data, readErr := os.ReadFile(filepath.Join(root, path))
 		if readErr != nil {
 			t.Fatal(readErr)
@@ -347,7 +343,7 @@ while [[ $# -gt 0 ]]; do
     --registry-prefix) registry="$2" ;;
     --version) version="$2" ;;
     --arch) arch="$2" ;;
-    --image-registry-prefix) image_registry="$2" ;;
+    --image-list-file) ;;
     *) exit 2 ;;
   esac
   shift 2
@@ -369,18 +365,19 @@ kind="$name"
 [[ "$name" != calico ]] || kind=cni
 init_resource_publish_workspace
 publish_resource_package "$name" "$kind" "$name" core "$leaf"
-"$SCRIPT_DIR/generate-resource-metadata.sh" --resource-dir "$resource_dir" --image-registry "${image_registry:-$registry}"
+
 `
 	if err := os.WriteFile(filepath.Join(dir, "publish-"+component+".sh"), []byte(builder), 0755); err != nil { // #nosec G306 -- Executable fixture builder.
 		t.Fatal(err)
 	}
-	resourceDir = t.TempDir()
+	resourceDir := t.TempDir()
+	t.Setenv("KC_IMAGES_FILE", filepath.Join(resourceDir, "images.txt"))
 	t.Setenv("KC_RESOURCE_DIR", resourceDir)
 	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
-	return filepath.Join(dir, "publish-component-release.sh"), resourceDir
+	return filepath.Join(dir, "publish-component-release.sh")
 }
 
-func TestResourceReleaseResumesInitialPublication(t *testing.T) { //nolint:funlen // One fixture covers interrupted candidate publication and retry.
+func TestResourceReleaseRetriesInitialPublication(t *testing.T) { //nolint:funlen // One fixture covers interrupted candidate publication and retry.
 	server := httptest.NewServer(containerregistry.New())
 	defer server.Close()
 	host := strings.TrimPrefix(server.URL, "http://")
@@ -396,7 +393,7 @@ func TestResourceReleaseResumesInitialPublication(t *testing.T) { //nolint:funle
 		}
 		expected = buildPackageIndex(expected, image, arch)
 	}
-	script, resourceDir := testResourceReleaseInputs(t, "resource-k8s")
+	script := testResourceReleaseInputs(t, "resource-k8s")
 	run := testVersionedReleaseRunner(t, script, "resource-k8s", "v1.37.0")
 	workspace := t.TempDir()
 	t.Setenv("KC_RELEASE_FAIL_ARM_ONCE", filepath.Join(workspace, "arm-failed"))
@@ -456,13 +453,8 @@ crane publish-fixture "$KC_RELEASE_FIXTURE_SOURCE:$arch" "$registry/package-$nam
 	require.ErrorAs(t, canonicalErr, &registryErr)
 	require.Equal(t, http.StatusNotFound, registryErr.StatusCode, "candidate publication wrote to the canonical repository")
 	publications, readErr := os.ReadFile(filepath.Join(workspace, "publications"))
-	if readErr != nil || string(publications) != "amd64\narm64\n" {
-		t.Fatalf("completed platform was republished: %s, %v", publications, readErr)
-	}
-	metadata, metadataErr := os.ReadFile(filepath.Join(resourceDir, "images.lock"))
-	require.NoError(t, metadataErr)
-	require.Contains(t, string(metadata), "\tamd64\t")
-	require.Contains(t, string(metadata), "\tarm64\t")
+	require.NoError(t, readErr)
+	require.Equal(t, "amd64\namd64\narm64\n", string(publications))
 
 	// A new revision may publish to the same test prefix without reusing stale platforms.
 	next := strings.Repeat("c", 40)

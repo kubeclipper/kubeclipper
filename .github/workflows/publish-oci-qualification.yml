@@ -24,7 +24,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y python3-yaml
           export DOCKER_CONFIG="$RUNNER_TEMP/anonymous"
           mkdir -p "$DOCKER_CONFIG"
-          python3 scripts/open-packaging/qualification-inventory.py "ghcr.io/${OWNER,,}" "$RUNNER_TEMP/preflight.yaml" --preflight
+          python3 scripts/release/qualification-inventory.py "ghcr.io/${OWNER,,}" "$RUNNER_TEMP/preflight.yaml" --preflight
       - id: core
         run: |
           version=$(awk '$1 == "kubeclipperVersion:" {print $2}' packaging/resources.yaml)
@@ -68,10 +68,10 @@ jobs:
           RESOURCE_DIR="$RUNNER_TEMP/kc-release"
           mkdir -p "$RESOURCE_DIR"
           echo "RESOURCE_DIR=$RESOURCE_DIR" >> "$GITHUB_ENV"
-          python3 scripts/open-packaging/qualification-inventory.py "$REGISTRY_PREFIX" "$RESOURCE_DIR/release-manifest.yaml"
+          python3 scripts/release/qualification-inventory.py "$REGISTRY_PREFIX" "$RESOURCE_DIR/release-manifest.yaml"
           go run ./tools/release-policy-verify --manifest packaging/resources.yaml --release-manifest "$RESOURCE_DIR/release-manifest.yaml"
           go run -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-kubeclipper:candidate-$GITHUB_SHA" ./tools/release-lock --manifest "$RESOURCE_DIR/release-manifest.yaml" > "$RESOURCE_DIR/qualification-lock.yaml"
-          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/open-packaging/verify-release-manifest.sh \
+          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/release/verify-release-manifest.sh \
             --manifest "$RESOURCE_DIR/release-manifest.yaml" \
             --release-lock "$RESOURCE_DIR/qualification-lock.yaml" \
             --registry "$REGISTRY_PREFIX"

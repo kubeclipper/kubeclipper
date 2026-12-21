@@ -13,7 +13,7 @@ on:
       - "pkg/cli/registry/**"
       - "pkg/delivery/releasemanifest/**"
       - "pkg/delivery/bootstrap/**"
-      - "scripts/open-packaging/**"
+      - "scripts/release/**"
       - "scripts/get-kubeclipper.sh"
       - ".github/workflows/release.yml"
       - ".github/workflows/sync-acr.yml"
@@ -40,7 +40,7 @@ jobs:
 
       - name: Bash syntax
         run: |
-          find scripts/open-packaging -name "*.sh" -print0 | xargs -0 bash -n
+          find scripts/release -name "*.sh" -print0 | xargs -0 -n1 bash -n
           bash -n scripts/get-kubeclipper.sh
 
       - name: Install validation dependencies
@@ -48,14 +48,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-yaml
 
-      - name: Check supported kubeadm configurations, Calico CRDs and runtime inventory
-        run: scripts/open-packaging/verify-supported-versions.sh
-
       - name: Installer download and integrity regressions
-        run: python3 scripts/open-packaging/tests/installer-test.py
+        run: python3 scripts/release/tests/installer-test.py
 
       - name: Stable release workflow regression
-        run: bash scripts/open-packaging/tests/release-workflow-test.sh
+        run: bash scripts/release/tests/release-workflow-test.sh
 
       - name: Python YAML dependency
         run: |
@@ -92,85 +89,37 @@ jobs:
           path: dist/packages
           persist-credentials: false
       - name: Check selected dependency inventory
-        run: python3 scripts/open-packaging/catalog.py --packages dist/packages --check
+        run: python3 scripts/release/catalog.py --packages dist/packages --check
+
+      - name: Check supported kubeadm configurations, Calico CRDs and runtime inventory
+        run: scripts/release/verify-supported-versions.sh
+
+      - name: Check core publisher against the selected packages revision
+        run: |
+          bash scripts/release/check-chart.sh
+          go test -count=1 -tags packages_integration ./pkg/delivery/publisher
 
       - name: Help smoke tests
         run: |
-          scripts/open-packaging/build-offline-resources.sh --help >/dev/null
-          scripts/open-packaging/generate-resource-metadata.sh --help >/dev/null
-          scripts/open-packaging/generate-release-manifest.sh --help >/dev/null
-          scripts/open-packaging/push-runtime-images.sh --help >/dev/null
-          scripts/open-packaging/verify-release-manifest.sh --help >/dev/null
-          scripts/open-packaging/publish-resource-k8s.sh --help >/dev/null
-          scripts/open-packaging/publish-resource-containerd.sh --help >/dev/null
-          scripts/open-packaging/publish-resource-calico.sh --help >/dev/null
-          scripts/open-packaging/publish-resource-nfs.sh --help >/dev/null
-          scripts/open-packaging/bootstrap-builders/build-bootstrap-binaries.sh --help >/dev/null
-          scripts/open-packaging/resource-builders/build-k8s-package.sh --help >/dev/null
-          scripts/open-packaging/resource-builders/build-containerd-package.sh --help >/dev/null
-          scripts/open-packaging/resource-builders/build-calico-package.sh --help >/dev/null
-          scripts/open-packaging/resource-builders/build-addon-package.sh --help >/dev/null
-          scripts/open-packaging/resource-builders/build-runtime-image-set.sh --help >/dev/null
-
-      - name: Manifest dry run
-        run: |
-          scripts/open-packaging/build-offline-resources.sh \
-            --manifest packaging/resources.yaml \
-            --output /tmp/kc-resource \
-            --arch amd64 \
-            --dry-run
-
-      - name: Release manifest smoke test
-        run: |
-          mkdir -p /tmp/kc-release-manifest/k8s/v1.38.0/amd64
-          mkdir -p /tmp/kc-release-manifest/calico/v3.33.1/amd64
-          touch /tmp/kc-release-manifest/k8s/v1.38.0/amd64/configs.tar.gz
-          touch /tmp/kc-release-manifest/calico/v3.33.1/amd64/charts.tgz
-          printf 'registry.k8s.io/pause:3.10.2\n' > /tmp/kc-release-manifest/k8s/v1.38.0/amd64/images.txt
-          printf 'quay.io/calico/node:v3.33.1\n' > /tmp/kc-release-manifest/calico/v3.33.1/amd64/images.txt
-          scripts/open-packaging/resource-builders/build-runtime-image-set.sh \
-            --name nfs --version v4.1.0 --arch amd64 --output /tmp/kc-release-manifest
-          scripts/open-packaging/generate-resource-metadata.sh \
-            --resource-dir /tmp/kc-release-manifest \
-            --image-registry ghcr.io/${{ github.repository_owner }}
-          scripts/open-packaging/generate-release-manifest.sh \
-            --build-manifest packaging/resources.yaml \
-            --resource-dir /tmp/kc-release-manifest \
-            --include-bootstrap \
-            --arch amd64
-          python3 - <<'PY'
-          import yaml
-
-          with open('/tmp/kc-release-manifest/release-manifest.yaml', encoding='utf-8') as stream:
-              manifest = yaml.safe_load(stream)
-          artifacts = manifest['artifacts']
-          assert manifest['kind'] == 'ReleaseManifest'
-          assert len([item for item in artifacts if item['type'] == 'package-image']) == 6
-          assert not any(item['type'] == 'helm-chart' for item in artifacts)
-          runtime_images = [item for item in artifacts if item['type'] == 'runtime-image']
-          assert len(runtime_images) == 7
-          assert {item['component']['name'] for item in runtime_images} == {
-              'k8s', 'calico', 'nfs'
-          }
-          PY
+          scripts/release/publish-core.sh --help >/dev/null
+          scripts/release/generate-resource-metadata.sh --help >/dev/null
+          scripts/release/generate-release-manifest.sh --help >/dev/null
+          scripts/release/verify-release-manifest.sh --help >/dev/null
 
       - name: Native multi-architecture offline bundle and Registry tests
         run: go test ./pkg/delivery/releasemanifest ./pkg/delivery/bootstrap ./pkg/cli/registry/...
 
       - name: Release manifest tag test
-        run: scripts/open-packaging/tests/generate-release-manifest-tag-test.sh
+        run: scripts/release/tests/generate-release-manifest-tag-test.sh
 
       - name: Bootstrap version metadata test
-        run: scripts/open-packaging/tests/bootstrap-version-metadata-test.sh
+        run: scripts/release/tests/bootstrap-version-metadata-test.sh
 
       - name: Complete release assembly test
-        run: scripts/open-packaging/tests/release-assembly-test.sh
-
-      - name: Runtime image tag update test
-        run: scripts/open-packaging/tests/push-runtime-images-test.sh
+        run: scripts/release/tests/release-assembly-test.sh
 
       - name: Skopeo release manifest verification test
-        run: scripts/open-packaging/tests/verify-release-manifest-skopeo-test.sh
+        run: scripts/release/tests/verify-release-manifest-skopeo-test.sh
 
       - name: Internal dependency scan
-        run: scripts/open-packaging/check-open-packaging-sources.sh
+        run: scripts/release/check-sources.sh

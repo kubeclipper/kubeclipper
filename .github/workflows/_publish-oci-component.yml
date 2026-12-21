@@ -63,7 +63,7 @@ jobs:
             export KC_PACKAGE_STAGING_TAG="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           fi
           for arch in amd64 arm64; do
-            scripts/open-packaging/publish-bootstrap-kubeclipper.sh \
+            scripts/release/publish-core.sh \
               --registry-prefix "$prefix" --version "$version" --arch "$arch"
           done
           digest=$(crane digest "$repo:$KC_PACKAGE_STAGING_TAG")

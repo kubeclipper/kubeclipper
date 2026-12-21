@@ -58,8 +58,8 @@ jobs:
               if artifact["type"] != "package-image" or (c["kind"] != "bootstrap" and (c["name"], c["version"]) not in dependencies):
                   continue
               if c["name"] == "console":
-                  fixture = yaml.safe_load(pathlib.Path("test/e2e/oci/console-fixture.yaml").read_text())
-                  c["version"] = fixture["bootstrap"]["consoleVersion"]
+                  fixture = yaml.safe_load(pathlib.Path("test/e2e/oci/bootstrap-fixtures.yaml").read_text())
+                  c["version"] = fixture["console"]["version"]
                   artifact["target"] = "package-console:" + c["version"]
               artifact["platforms"] = ["linux/amd64"]
               artifact["source"] = registry + "/" + artifact["target"]
@@ -92,14 +92,14 @@ jobs:
           import re
           import yaml
 
-          with open('test/e2e/oci/console-fixture.yaml', encoding='utf-8') as stream:
-              bootstrap = yaml.safe_load(stream)['bootstrap']
-          revision = bootstrap['consoleSourceRevision']
-          repo = bootstrap['consoleRepository']
+          with open('test/e2e/oci/bootstrap-fixtures.yaml', encoding='utf-8') as stream:
+              bootstrap = yaml.safe_load(stream)['console']
+          revision = bootstrap['revision']
+          repo = bootstrap['repository']
           if not re.fullmatch(r'[a-z0-9-]+/console', repo):
               raise SystemExit('invalid Console repository')
           if not re.fullmatch(r'[0-9a-f]{40}', revision):
-              raise SystemExit('consoleSourceRevision must be a full Git commit')
+              raise SystemExit('revision must be a full Git commit')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
               stream.write(f'repository={repo}\n')
               stream.write(f'revision={revision}\n')
@@ -137,7 +137,7 @@ jobs:
           printf '%s\n' '{"registry":"127.0.0.1:5000","scheme":"http"}' > "$RUNNER_TEMP/package-registry.json"
           echo "KC_PACKAGE_REGISTRY_CONFIG=$RUNNER_TEMP/package-registry.json" >> "$GITHUB_ENV"
 
-      - name: Publish bootstrap package images
+      - name: Publish KC core and import pinned bootstrap packages
         env:
           KC_SOURCE_REVISION: ${{ github.sha }}
           KC_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
@@ -146,18 +146,9 @@ jobs:
           mkdir -p "$tools_dir"
           go build -o "$tools_dir/oci-publish" ./tools/oci-publish
           export KC_OCI_PUBLISH_BIN="$tools_dir/oci-publish"
-          scripts/open-packaging/publish-bootstrap-kubeclipper.sh \
+          scripts/release/publish-core.sh \
             --registry-prefix 127.0.0.1:5000 --version "$KUBE_GIT_VERSION" --arch amd64
-          bootstrap_version() {
-            python3 -c 'import sys, yaml; print(yaml.safe_load(open("test/e2e/oci/console-fixture.yaml" if sys.argv[1] == "consoleVersion" else "packaging/resources.yaml"))["bootstrap"][sys.argv[1]])' "$1"
-          }
-          scripts/open-packaging/publish-bootstrap-etcd.sh \
-            --registry-prefix 127.0.0.1:5000 --version "$(bootstrap_version etcdVersion)" --arch amd64
-          export KC_BUILD_MANIFEST=test/e2e/oci/console-fixture.yaml
-          scripts/open-packaging/publish-bootstrap-console.sh \
-            --registry-prefix 127.0.0.1:5000 --version "$(bootstrap_version consoleVersion)" --arch amd64
-          scripts/open-packaging/publish-bootstrap-registry.sh \
-            --registry-prefix 127.0.0.1:5000 --version "$(bootstrap_version registryVersion)" --arch amd64
+          python3 test/e2e/oci/import-bootstrap.py "$RUNNER_TEMP/aio-manifest.yaml"
 
       - name: Import AIO runtime dependencies
         if: env.KC_E2E_DEPENDENCY_URL != '' || env.KC_E2E_DEPENDENCY_SHA256 != ''

@@ -102,7 +102,7 @@ func TestReleaseVerifierPlatforms(t *testing.T) {
 					require.NoError(t, err)
 					file := filepath.Join(t.TempDir(), "release.yaml")
 					require.NoError(t, os.WriteFile(file, data, 0600))
-					args := []string{"../../../scripts/open-packaging/verify-release-manifest.sh",
+					args := []string{"../../../scripts/release/verify-release-manifest.sh",
 						"--manifest", file, "--registry", prefix, "--tool", tool, "--insecure"}
 					if test.arch != "" {
 						args = append(args, "--arch", test.arch)

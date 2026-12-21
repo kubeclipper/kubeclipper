@@ -53,8 +53,8 @@ jobs:
           crane version
           skopeo --version
           go test ./pkg/delivery/releasemanifest -count=1 -run '^TestReleaseVerifierPlatforms$' -v
-          for test in scripts/open-packaging/tests/*.sh; do
+          for test in scripts/release/tests/*.sh; do
             echo "RUN $test"
             bash "$test"
           done
-          python3 scripts/open-packaging/tests/installer-test.py
+          python3 scripts/release/tests/installer-test.py

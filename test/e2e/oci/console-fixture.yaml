@@ -1,7 +1,0 @@
-# Pre-release test input only. The release workflow reads the versioned GHCR package.
-bootstrap:
-  consoleImageDigest: sha256:aa7d974120736c60effeac83184ae0503316d19b990884fea14325ced8e04695
-  consoleImageRepository: ghcr.io/kubeclipper/console/package-v2-bootstrap-console
-  consoleRepository: kubeclipper/console
-  consoleSourceRevision: 2207705aab33f2390b6b6443a93c6782ee1cd368
-  consoleVersion: v2.0.0-oci.2207705aab33

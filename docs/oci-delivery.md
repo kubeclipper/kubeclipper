@@ -47,7 +47,7 @@ root digests and platform digests.
 
 To adopt new dependencies, update `packagesRevision` and the selected versions
 in `packaging/resources.yaml`. Check out that packages revision and run
-`python3 scripts/open-packaging/catalog.py --packages ../packages`. Review the
+`python3 scripts/release/catalog.py --packages ../packages`. Review the
 embedded inventory changes. Changing the KC selection leaves earlier tags in
 the registry for existing releases.
 
@@ -71,7 +71,7 @@ Conventions that the tooling enforces:
   releases reproducible. The KubeClipper bootstrap package follows the KC release.
 - A **release manifest** (`release-manifest.yaml`) lists every artifact by
   `repository:tag` and platform. Every kcctl build embeds the checked-in tag
-  inventory. `generate-release-manifest.sh` rebuilds it from resource inputs.
+  inventory. `catalog.py` generates it from the selected recipes.
   Qualification compares it with the embedded inventory and verifies tag and
   platform availability. The corresponding **release lock** binds that inventory
   to root and platform digests. Obtain the lock independently of an offline bundle.
@@ -363,7 +363,7 @@ not on whether the source registry is local or remote.
    `kubeclipper-offline-<version>.tar.gz`. If no registry is running, use the
    separate `registry-<version>.tar.gz` with `registry deploy` first. Pass the
    trusted lock to both commands. No upstream or container runtime is needed.
-   See the [offline flow](../scripts/open-packaging/README.md#offline-release-export-and-import).
+   See the [offline flow](../scripts/release/README.md#offline-release-export-and-import).
 
 ### 5.1 Check a mirror before handoff
 
@@ -488,23 +488,22 @@ When multiple issues affect an item, the first applicable status below wins:
 
 ## 6. Packaging tooling and CI
 
-- `scripts/open-packaging/` — per-package build/publish scripts
-  (`bootstrap-packages/`, `resource-builders/`, `resource-packages/`,
-  images lists under `resource-builders/images/`), release-manifest
-  generation/verification, offline bundle export/import, and self-tests under
-  `tests/`.
+- [Release scripts](../scripts/release/README.md) build the KC core,
+  select dependency versions and verify the release inventory.
+- [Dependency recipes](https://github.com/kubeclipper/packages) supply
+  third-party packages and runtime images.
 - `tools/oci-publish`, `tools/helm-oci-publish`, `tools/oci-verify`,
   `tools/release-policy-verify` — Go implementations of package publishing,
   chart push, artifact verification and manifest policy
   gates; shared by scripts and CI.
-- GitHub workflows: `_publish-oci-component.yml` (generic pipeline),
+- GitHub workflows: `_publish-oci-component.yml` (KC core),
   `publish-bootstrap-kubeclipper.yml`,
   `offline-resource-validate.yml`, and `publish-oci-qualification.yml`
   (end-to-end gates including a **sync-roundtrip job** that runs
   `kcctl registry sync` into a local registry and exercises both direct and
   mirrored exports followed by disconnected import and deep verification).
   [`sync-acr.yml`](../.github/workflows/sync-acr.yml) handles [ACR sync](#sync-ghcr-to-acr)
-  for forks and the gated `release.yml` workflow.
+  for the official release workflow.
 
 ### Package format migration
 
@@ -531,9 +530,6 @@ Stop on failure; do not transcode or substitute another registry.
 - OCI delivery is a **breaking** change for installs: nodes must be newly
   deployed or re-joined; there is no upgrade path from a static-server
   deployment in place. The legacy static server/downloader stack was removed.
-  The one-time `scripts/migrate-legacy-packages-to-oci.sh` import tool was
-  removed as well; re-publish from the upstream manifest with
-  `scripts/open-packaging/publish-oci.sh` instead.
 - The retired `nfs-provisioner` addon was removed; use `nfs-csi` (OCI
   runtime-image-set based) instead.
 - Supported Kubernetes matrix (aligned with README): v1.36.x, v1.37.x, v1.38.x

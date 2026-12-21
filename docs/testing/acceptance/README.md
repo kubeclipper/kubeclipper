@@ -3,7 +3,7 @@
 Each stable release must publish exactly the artifact set that was qualified
 by CI **and** accepted by a recorded testing round. The release workflow's
 `release-gate` job enforces this mechanically via
-`scripts/open-packaging/release-gate.sh`.
+`scripts/release/release-gate.sh`.
 
 ## Record file
 

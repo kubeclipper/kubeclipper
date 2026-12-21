@@ -21,7 +21,7 @@ bundle、arm64、公共 CA、join 入口、GITHUB_TOKEN 映射）与 B6 待实�
 **更新（R13，rc.8 `e9d9afeb`，2026-09-22）**：qualification `secrets.GITHUB_TOKEN` 映射已实施
 （`d2ca8df8`，C1）；§6.3 纯离线 bundle 行、公共 CA 与 join 入口认证行真机闭环（见 §6.4 R13
 实施更新与 gaps P0 行 2/9）。**更新（R14，2026-09-22）**：B6 门禁机制已实施——
-`scripts/open-packaging/release-gate.sh`（fixture 自测 1 正向+10 阻断全绿）+ release workflow
+`scripts/release/release-gate.sh`（fixture 自测 1 正向+10 阻断全绿）+ release workflow
 `release-gate` job（tag 绑定、同 SHA 成功 qualification 解析、manifest 契约与验收记录校验，
 publish/build-cli 均依赖门禁，见 §7.6）+ 验收记录目录 `docs/testing/acceptance/`（格式见其
 README）；发布侧 bootstrap 类包 `SourceRevision` 必填（fail closed，单测覆盖）+ 升级侧空
@@ -111,7 +111,7 @@ kcctl、manifest 和校验和，没有生产对应升级 tar 的入口。升级�
   [OCI fetcher](../../pkg/delivery/fetcher/oci.go)、
   [Registry 配置](../../pkg/delivery/registry/config.go)。
 - [bootstrap 选择与安装](../../pkg/cli/deploy/bootstrap.go)、
-  [bootstrap/kubeclipper 发布](../../scripts/open-packaging/publish-bootstrap-kubeclipper.sh)、
+  [bootstrap/kubeclipper 发布](../../scripts/release/publish-core.sh)、
   [正式发布流水线](../../.github/workflows/release.yml)。
 
 ### 2.2 根因
@@ -527,7 +527,7 @@ CronBackup，旧程序的运行结果不能覆盖这些修复。
 入口：[release](../../.github/workflows/release.yml)、
 [qualification](../../.github/workflows/publish-oci-qualification.yml)、
 [AIO](../../.github/workflows/test-aio.yml)、 [资源清单](../../packaging/resources.yaml)、
-[manifest verifier](../../scripts/open-packaging/verify-release-manifest.sh)。
+[manifest verifier](../../scripts/release/verify-release-manifest.sh)。
 
 ### 7.2 根因
 
@@ -572,7 +572,7 @@ CronBackup，旧程序的运行结果不能覆盖这些修复。
    不受影响；`oci-migrate`（不传 revision 的 legacy 迁移工具）迁移 bootstrap 会被正确拒绝。
    单测 `TestPublishBootstrapRequiresSourceRevision`：缺 revision 拒绝、带 revision 落
    `org.opencontainers.image.revision` 标签、非 bootstrap 类包保持兼容。
-2. **门禁脚本** `scripts/open-packaging/release-gate.sh`，任一不满足即阻断：①稳定 `vX.Y.Z`
+2. **门禁脚本** `scripts/release/release-gate.sh`，任一不满足即阻断：①稳定 `vX.Y.Z`
    tag；②qualification manifest 契约——kind=ReleaseManifest、metadata.version=tag、
    metadata.sourceRevision=候选 SHA、bootstrap/kubeclipper artifact revision=候选 SHA；
    ③验收记录 `docs/testing/acceptance/<候选SHA>.yaml` 存在且 candidate_sha 匹配、

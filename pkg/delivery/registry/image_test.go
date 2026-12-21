@@ -48,7 +48,7 @@ func TestRuntimeImageRepositoriesMatchPackaging(t *testing.T) {
 			if err != nil {
 				t.Skip("python3 unavailable for packaging contract check")
 			}
-			out, err := exec.Command(python, "../../../scripts/open-packaging/image_repository.py", tc.source, mirror).CombinedOutput()
+			out, err := exec.Command(python, "../../../scripts/release/image_repository.py", tc.source, mirror).CombinedOutput()
 			if err != nil {
 				t.Fatalf("packaging mapper: %v: %s", err, out)
 			}

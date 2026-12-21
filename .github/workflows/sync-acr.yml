@@ -186,7 +186,7 @@ jobs:
           set -euo pipefail
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/anonymous.XXXXXXXX")"
           export DOCKER_CONFIG
-          scripts/open-packaging/verify-release-manifest.sh \
+          scripts/release/verify-release-manifest.sh \
             --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
             --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml" \
             --registry "$CN_PACKAGE_REGISTRY"

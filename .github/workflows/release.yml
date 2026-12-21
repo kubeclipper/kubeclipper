@@ -156,7 +156,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          scripts/open-packaging/release-gate.sh \
+          scripts/release/release-gate.sh \
             --release-tag "$RELEASE_TAG" \
             --candidate-sha "$GITHUB_SHA" \
             --qualification-manifest "$RUNNER_TEMP/kc-qualification/release-manifest.yaml" \
@@ -241,11 +241,11 @@ jobs:
           test -f "$manifest"
           test -s "$RUNNER_TEMP/kc-release/qualification-lock.yaml"
           mv "$RUNNER_TEMP/kc-release/qualification-lock.yaml" "$RUNNER_TEMP/kc-release/release-lock.yaml"
-          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/open-packaging/verify-release-manifest.sh \
+          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/release/verify-release-manifest.sh \
             --manifest "$manifest" \
             --release-lock "$RUNNER_TEMP/kc-release/release-lock.yaml" \
             --registry "$REGISTRY_PREFIX"
-          scripts/open-packaging/promote-core-tag.sh "$REGISTRY_PREFIX" "$RUNNER_TEMP/kc-release/release-lock.yaml" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          scripts/release/promote-core-tag.sh "$REGISTRY_PREFIX" "$RUNNER_TEMP/kc-release/release-lock.yaml" "$GITHUB_REF_NAME" "$GITHUB_SHA"
           sha256sum "$manifest" > "$manifest.sha256"
       - uses: actions/upload-artifact@v7
         with:

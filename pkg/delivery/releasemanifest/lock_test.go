@@ -412,7 +412,7 @@ func TestCandidateCoreTag(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	promote := func(sha string) error {
 		// #nosec G204 -- fixed test script with separate arguments from a local registry fixture.
-		cmd := exec.CommandContext(t.Context(), "bash", "../../../scripts/open-packaging/promote-core-tag.sh", src.Registry, path, m.Metadata.Version, sha)
+		cmd := exec.CommandContext(t.Context(), "bash", "../../../scripts/release/promote-core-tag.sh", src.Registry, path, m.Metadata.Version, sha)
 		out, runErr := cmd.CombinedOutput()
 		t.Log(string(out))
 		return runErr
