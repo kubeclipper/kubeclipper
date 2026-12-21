@@ -53,4 +53,5 @@ jobs:
             ${{ runner.temp }}/kc-test/qualification-lock.yaml
             ${{ runner.temp }}/kc-test/acr-receipts.tsv
             ${{ runner.temp }}/kc-test/staged-digests.tsv
+            ${{ runner.temp }}/kc-test/console-source.tsv
             ${{ runner.temp }}/kc-test/verification.log
