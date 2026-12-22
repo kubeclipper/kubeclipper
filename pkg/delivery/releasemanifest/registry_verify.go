@@ -81,13 +81,7 @@ func (item *VerifyItem) readError(kind, digest string, err error) {
 // Content problems are returned in the report, not as incomplete command output.
 func Verify(ctx context.Context, manifest *Manifest, opts VerifyOptions) (VerifyReport, error) {
 	var report VerifyReport
-	if manifest == nil {
-		return report, fmt.Errorf("release manifest is required")
-	}
 	if err := manifest.Validate(); err != nil {
-		return report, err
-	}
-	if err := manifest.checkLock(); err != nil {
 		return report, err
 	}
 	if opts.Arch != ArchAll && opts.Arch != ArchAMD64 && opts.Arch != ArchARM64 {
@@ -120,30 +114,28 @@ func Verify(ctx context.Context, manifest *Manifest, opts VerifyOptions) (Verify
 }
 
 type verifyTarget struct {
-	ref          name.Reference
-	target, kind string
-	platforms    []string
-	puller       *remote.Puller
-	evidence     expectedContent
+	ref       name.Reference
+	target    string
+	artifact  Artifact
+	platforms []string
+	puller    *remote.Puller
+	evidence  expectedContent
 }
 
 func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) ([]verifyTarget, error) {
 	var plan []verifyTarget
-	for _, group := range groupArtifacts(manifest.Artifacts) {
-		selected := selectedArtifacts(group.Artifacts, opts.Arch)
-		if len(selected) == 0 {
-			if manifest.Locked() {
-				return nil, fmt.Errorf("%s missing requested platform linux/%s", group.Target, opts.Arch)
-			}
-			continue
-		}
-		target, options := targets.destination(selected[0])
+	selected, err := manifest.SelectedArtifacts(opts.Arch)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range selected {
+		target, options := targets.destination(a)
 		parsed := crane.GetOptions(options...)
 		ref, err := name.ParseReference(target, parsed.Name...)
 		if err != nil {
 			return nil, err
 		}
-		evidence, err := manifest.localEvidence(group, opts.Bundle)
+		evidence, err := localEvidence(&a, opts.Bundle)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target, err)
 		}
@@ -151,21 +143,8 @@ func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) 
 		if err != nil {
 			return nil, err
 		}
-		entry := verifyTarget{ref: ref, target: target, kind: selected[0].Type, puller: puller, evidence: evidence}
-		switch {
-		case len(selected[0].Platforms) == 0:
-			entry.platforms = []string{""}
-		case opts.Arch != ArchAll:
-			entry.platforms = []string{"linux/" + opts.Arch}
-		default:
-			for _, a := range selected {
-				entry.platforms = append(entry.platforms, a.Platforms...)
-			}
-		}
-		plan = append(plan, entry)
-	}
-	if len(plan) == 0 {
-		return nil, fmt.Errorf("no release artifacts selected for %s", opts.Arch)
+		plan = append(plan, verifyTarget{ref: ref, target: target, artifact: a, puller: puller,
+			evidence: evidence, platforms: a.selectedPlatforms(opts.Arch)})
 	}
 	return plan, nil
 }
@@ -175,22 +154,27 @@ func (t verifyTarget) check(ctx context.Context, opts VerifyOptions, cache map[n
 	var readErr error
 	var items []VerifyItem
 	for _, platform := range t.platforms {
-		item := VerifyItem{Target: t.target, Repository: t.ref.Context().Name(), Kind: t.kind,
+		item := VerifyItem{Target: t.target, Repository: t.ref.Context().Name(), Kind: t.artifact.Type,
 			Platform: platform, Status: "matched", Issues: []VerifyIssue{}}
 		item.ExpectedDigest = t.evidence.children[platform]
 		if item.ExpectedDigest == "" {
 			item.ExpectedDigest = t.evidence.root
 		}
-		if item.ExpectedDigest == "" {
-			item.issue("manifest", "", "unresolved", "no local digest; provide a release bundle or lock")
-		} else {
-			if root == nil && readErr == nil {
-				root, readErr = t.puller.Get(ctx, t.ref)
-			}
-			if readErr != nil {
-				item.readError("manifest", item.ExpectedDigest, readErr)
-			} else if desc := t.selectManifest(ctx, root, opts.Arch, &item); desc != nil {
-				item.checkBlobs(ctx, t.ref.Context(), desc, opts.Deep, t.puller, cache)
+		if root == nil && readErr == nil {
+			root, readErr = t.puller.Get(ctx, t.ref)
+		}
+		if readErr != nil {
+			item.readError("manifest", item.ExpectedDigest, readErr)
+		} else if desc := t.selectManifest(ctx, root, opts.Arch, &item); desc != nil {
+			item.checkBlobs(ctx, t.ref.Context(), desc, opts.Deep, t.puller, cache)
+			// Without bundle evidence, verify the actual image even when an index declares its platform.
+			if item.Status == "matched" && item.ExpectedDigest == "" && platform != "" {
+				img, err := desc.Image()
+				if err != nil {
+					item.readError("manifest", item.ActualDigest, err)
+				} else if err := validateSelectedImage(img, &t.artifact, platform); err != nil {
+					item.issue("config", item.ActualDigest, "conflict", err.Error())
+				}
 			}
 		}
 		items = append(items, item)
@@ -204,38 +188,28 @@ type expectedContent struct {
 	multiPlatform bool
 }
 
-func (m *Manifest) localEvidence(g artifactGroup, bundle *Bundle) (expectedContent, error) {
-	e := expectedContent{children: map[string]string{}, multiPlatform: len(g.Artifacts) > 1 || len(g.Artifacts[0].Platforms) > 1}
+func localEvidence(a *Artifact, bundle *Bundle) (expectedContent, error) {
+	e := expectedContent{children: map[string]string{}, multiPlatform: len(a.Platforms) > 1}
 	if bundle != nil {
-		local, err := m.readSource(g, ArchAll, nil, bundle)
+		local, err := bundle.source(a.Target)
 		if err != nil {
 			return e, err
 		}
-		if _, _, err = validateSource(local, g.Artifacts, ArchAll); err != nil {
+		if _, _, err = validateSource(local, a, ArchAll); err != nil {
 			return e, err
 		}
 		e.root = local.Digest.String()
-		for _, a := range g.Artifacts {
-			for _, platform := range a.Platforms {
-				digest, _, err := local.platformImage(platform)
+
+		for _, platform := range a.Platforms {
+			digest := e.root
+			if local.index != nil {
+				child, err := platformDescriptor(local.index, platform)
 				if err != nil {
 					return e, err
 				}
-				e.children[platform] = digest
+				digest = child.Digest.String()
 			}
-		}
-	} else if lock := m.locked(g.Target); lock != nil {
-		e.root = lock.RootDigest
-		for _, p := range lock.Platforms {
-			e.children[p.Platform] = p.Digest
-		}
-	} else {
-		for _, a := range g.Artifacts {
-			if a.Type == ArtifactTypeRuntime {
-				e.children[a.Platforms[0]] = a.Digest
-			} else {
-				e.root = a.Digest
-			}
+			e.children[platform] = digest
 		}
 	}
 	return e, nil
@@ -273,9 +247,6 @@ func (t verifyTarget) selectManifest(ctx context.Context, root *remote.Descripto
 			return nil
 		}
 		item.ActualDigest = d.Digest.String()
-		if child == "" && actual == e.root {
-			item.ExpectedDigest = item.ActualDigest
-		}
 		desc, err = t.puller.Get(ctx, t.ref.Context().Digest(item.ActualDigest))
 		if err != nil {
 			item.readError("manifest", item.ActualDigest, err)
@@ -284,8 +255,6 @@ func (t verifyTarget) selectManifest(ctx context.Context, root *remote.Descripto
 		if desc.Size != d.Size {
 			item.issue("manifest", item.ActualDigest, "conflict", "manifest size mismatch")
 		}
-	} else if child == "" && actual != e.root && arch != ArchAll && item.Platform != "" {
-		item.issue("manifest", actual, "unresolved", "cannot prove platform membership without the expected index or locked child")
 	} else if e.multiPlatform && (arch == ArchAll || actual == e.root) {
 		item.issue("index", actual, "missing", "multi-platform index required")
 	}
@@ -311,7 +280,7 @@ func (item *VerifyItem) checkBlobs(ctx context.Context, repo name.Repository, de
 			kind = "config"
 		}
 		digest := d.Digest.String()
-		if !validHash(digest) || d.Size < 0 {
+		if d.Digest.Algorithm != "sha256" || d.Size < 0 {
 			item.issue(kind, digest, "conflict", "invalid blob descriptor")
 			continue
 		}

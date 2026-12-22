@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
@@ -31,13 +30,10 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
-	deliveryindexer "github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
-
-const bootstrapKind = "bootstrap"
 
 const (
 	bootstrapPackageKubeClipper = "kubeclipper"
@@ -67,10 +63,9 @@ var joinBootstrapAssets = []bootstrapAsset{
 }
 
 type BootstrapInstallOptions struct {
-	Release        *releasemanifest.Manifest
 	Registry       string
 	Arch           string
-	Version        string
+	ServerVersion  string
 	SSH            *sshutils.SSH
 	Hosts          []string
 	NeedAgent      bool
@@ -93,32 +88,16 @@ func InstallBootstrapAssetsFromRegistry(ctx context.Context, opts BootstrapInsta
 	if opts.Arch == "" {
 		opts.Arch = RuntimeArch()
 	}
-	if strings.TrimSpace(opts.Version) == "" {
-		return fmt.Errorf("bootstrap package version is required")
+	if !opts.NeedAgent && strings.TrimSpace(opts.ServerVersion) == "" {
+		return fmt.Errorf("server version is required to join an agent")
 	}
 	if len(opts.Hosts) == 0 {
 		return fmt.Errorf("bootstrap install hosts are required")
 	}
 	logger.Infof("refresh bootstrap assets from OCI registry %s", opts.Registry)
-	indexer := deliveryindexer.NewRegistryPackageInventoryIndexerWithConfig(opts.RegistryConfig)
-	var inventory *deliveryapis.PackageInventory
-	var err error
-	if opts.Release.Locked() {
-		var repos []string
-		for _, asset := range assets {
-			repos = append(repos, deliveryapis.PackageRepository(bootstrapKind, asset.PackageName))
-		}
-		inventory, err = opts.Release.LockedInventory(ctx, opts.RegistryConfig, opts.Arch, repos)
-	} else {
-		inventory, err = refreshBootstrapInventory(ctx, indexer, opts.Registry, assets)
-	}
+	components, err := resolveBootstrapAssetComponents(ctx, opts.Registry, opts.RegistryConfig, assets, opts.Arch, opts.ServerVersion)
 	if err != nil {
-		return fmt.Errorf("refresh bootstrap assets from registry %s: %w", opts.Registry, err)
-	}
-	components, missing := resolveBootstrapAssetComponents(inventory, assets, opts.Arch, opts.Version)
-	if len(missing) > 0 {
-		return fmt.Errorf("package registry %s is missing bootstrap assets for arch %s (KubeClipper version %s): %s",
-			opts.Registry, opts.Arch, opts.Version, strings.Join(missing, ", "))
+		return err
 	}
 	result, err := deliveryfetcher.NewOCIArtifactFetcherWithConfig(false, opts.RegistryConfig).Fetch(ctx, &deliveryapis.ResolvedArtifactPlan{
 		OS:         deliveryapis.DefaultPackageOS,
@@ -149,43 +128,23 @@ func InstallBootstrapAssetsFromRegistry(ctx context.Context, opts BootstrapInsta
 	return nil
 }
 
-// refreshBootstrapInventory builds the package inventory for the bootstrap
-// assets. The default pass enumerates the registry-wide catalog; registries
-// like GHCR deny that scope to anonymous and most tokens, which used to break
-// every deploy. When the catalog pass fails, retry by indexing the fixed
-// repositories the bootstrap packages live in — the packages themselves are
-// pullable by path (R30).
-func refreshBootstrapInventory(ctx context.Context, indexer bootstrapInventoryIndexer, registry string, assets []bootstrapAsset) (*deliveryapis.PackageInventory, error) {
-	inventory, err := indexer.Refresh(ctx, registry)
-	if err == nil {
-		return inventory, nil
-	}
-	logger.Warnf("registry catalog refresh failed (%v); retrying with the fixed bootstrap repositories", err)
-	repositories := make([]string, 0, len(assets))
-	seen := make(map[string]struct{}, len(assets))
-	for _, asset := range assets {
-		repository := deliveryapis.PackageRepository("bootstrap", asset.PackageName)
-		if _, dup := seen[repository]; dup {
-			continue
-		}
-		seen[repository] = struct{}{}
-		repositories = append(repositories, repository)
-	}
-	return indexer.IndexRepositories(ctx, registry, repositories)
-}
-
-// bootstrapInventoryIndexer is the slice of the package inventory indexer the
-// bootstrap install needs; kept narrow so tests can fake it.
-type bootstrapInventoryIndexer interface {
-	Refresh(ctx context.Context, registry string) (*deliveryapis.PackageInventory, error)
-	IndexRepositories(ctx context.Context, registry string, repositories []string) (*deliveryapis.PackageInventory, error)
-}
-
 func resolveBootstrapAssetComponents(
-	inventory *deliveryapis.PackageInventory,
-	assets []bootstrapAsset,
-	arch, version string,
-) (components []deliveryapis.ResolvedComponent, missing []string) {
+	ctx context.Context, registry string, cfg *deliveryregistry.Config,
+	assets []bootstrapAsset, arch, serverVersion string,
+) ([]deliveryapis.ResolvedComponent, error) {
+	manifest, err := releasemanifest.Load("")
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		cfg, err = deliveryregistry.Resolve(registry)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := cfg.ValidateRegistry(registry); err != nil {
+		return nil, err
+	}
 	assetsByPackage := make(map[string][]bootstrapAsset)
 	packageNames := make([]string, 0, len(assets))
 	for _, asset := range assets {
@@ -196,16 +155,24 @@ func resolveBootstrapAssetComponents(
 		assetsByPackage[packageName] = append(assetsByPackage[packageName], asset)
 	}
 
-	components = make([]deliveryapis.ResolvedComponent, 0, len(assetsByPackage))
-	missing = make([]string, 0)
+	components := make([]deliveryapis.ResolvedComponent, 0, len(assetsByPackage))
+
 	for _, packageName := range packageNames {
 		packageAssets := assetsByPackage[packageName]
-		pkg, ok := selectBootstrapPackage(inventory, packageName, packageAssets, arch, version)
-		if !ok {
-			for _, asset := range packageAssets {
-				missing = append(missing, fmt.Sprintf("%s/%s:%s", bootstrapKind, packageName, asset.Name))
-			}
-			continue
+		artifact := manifest.BootstrapArtifact(packageName)
+		if artifact == nil {
+			return nil, fmt.Errorf("release manifest is missing bootstrap/%s", packageName)
+		}
+		if packageName == bootstrapPackageKubeClipper && serverVersion != "" && artifact.Component.Version != strings.TrimSpace(serverVersion) {
+			return nil, fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s",
+				artifact.Component.Version, serverVersion)
+		}
+		pkg, err := artifact.ResolvePackage(ctx, cfg, arch)
+		if err != nil {
+			return nil, err
+		}
+		if !hasBootstrapAssetContents(pkg.Contents, packageAssets) {
+			return nil, fmt.Errorf("%s does not provide the required bootstrap assets for linux/%s", artifact.Target, arch)
 		}
 		components = append(components, deliveryapis.ResolvedComponent{
 			Slot:      "bootstrap-" + packageName,
@@ -219,43 +186,7 @@ func resolveBootstrapAssetComponents(
 			Contents:  selectedBootstrapContents(pkg.Contents, packageAssets),
 		})
 	}
-	return components, missing
-}
-
-func selectBootstrapPackage(
-	inventory *deliveryapis.PackageInventory,
-	packageName string,
-	assets []bootstrapAsset,
-	arch string,
-	version string,
-) (deliveryapis.PackageEntry, bool) {
-	version = strings.TrimSpace(version)
-	if inventory == nil || (packageName == bootstrapPackageKubeClipper && version == "") {
-		return deliveryapis.PackageEntry{}, false
-	}
-	var candidates []deliveryapis.PackageEntry
-	for _, pkg := range inventory.Spec.Packages {
-		if pkg.Kind != bootstrapKind || pkg.Name != packageName || pkg.Arch != arch {
-			continue
-		}
-		if packageName == bootstrapPackageKubeClipper && strings.TrimSpace(pkg.Version) != version {
-			continue
-		}
-		if !hasBootstrapAssetContents(pkg.Contents, assets) {
-			continue
-		}
-		candidates = append(candidates, pkg)
-	}
-	if len(candidates) == 0 {
-		return deliveryapis.PackageEntry{}, false
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if cmp, ok := deliveryapis.CompareVersions(candidates[i].Version, candidates[j].Version); ok && cmp != 0 {
-			return cmp > 0
-		}
-		return candidates[i].Version > candidates[j].Version
-	})
-	return candidates[0], true
+	return components, nil
 }
 
 func hasBootstrapAssetContents(contents []deliveryapis.ArtifactContent, assets []bootstrapAsset) bool {
@@ -321,22 +252,12 @@ func selectedBootstrapContents(contents []deliveryapis.ArtifactContent, assets [
 // FetchRegistryBinary reuses bootstrap discovery, package selection and verified
 // acquisition without requiring KubeClipper to have been installed first.
 func FetchRegistryBinary(
-	ctx context.Context, registry, arch string, cfg *deliveryregistry.Config, manifest *releasemanifest.Manifest,
+	ctx context.Context, registry, arch string, cfg *deliveryregistry.Config,
 ) (binaryPath string, release func(), err error) {
-	indexer := deliveryindexer.NewRegistryPackageInventoryIndexerWithConfig(cfg)
-	repos := []string{deliveryapis.PackageRepository("bootstrap", "registry")}
-	var inventory *deliveryapis.PackageInventory
-	if manifest.Locked() {
-		inventory, err = manifest.LockedInventory(ctx, cfg, arch, repos)
-	} else {
-		inventory, err = indexer.IndexRepositories(ctx, registry, repos)
-	}
+	assets := []bootstrapAsset{{PackageName: "registry", Name: "registry"}}
+	components, err := resolveBootstrapAssetComponents(ctx, registry, cfg, assets, arch, "")
 	if err != nil {
 		return "", nil, err
-	}
-	components, missing := resolveBootstrapAssetComponents(inventory, []bootstrapAsset{{PackageName: "registry", Name: "registry"}}, arch, "")
-	if len(missing) != 0 {
-		return "", nil, fmt.Errorf("package registry %s is missing bootstrap/registry for linux/%s", registry, arch)
 	}
 	result, err := deliveryfetcher.NewOCIArtifactFetcherWithConfig(false, cfg).Fetch(ctx, &deliveryapis.ResolvedArtifactPlan{
 		OS: "linux", Arch: arch, Components: components,

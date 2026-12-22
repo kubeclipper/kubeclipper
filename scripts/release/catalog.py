@@ -14,7 +14,7 @@ PLATFORMS = ["linux/amd64", "linux/arm64"]
 def select(config, catalog):
     bootstrap = config["bootstrap"]
     resources = config["resources"]
-    registries = config["registries"]
+    prefix = config["registry"]
     selected = {
         "etcd": ("bootstrap", [bootstrap["etcdVersion"]]),
         "registry": ("bootstrap", [bootstrap["registryVersion"]]),
@@ -30,7 +30,6 @@ def select(config, catalog):
 
     def add(kind, name, version, upstream=None):
         runtime = upstream is not None
-        prefix = registries["image" if runtime else "package"]
         target = (target_image(upstream, prefix)[len(prefix)+1:] if runtime
                   else f"package-{name}:{version}")
         if target in seen:
@@ -38,13 +37,9 @@ def select(config, catalog):
                 raise ValueError(f"conflicting target: {target}")
             return
         seen[target] = upstream
-        for platforms in ([[p] for p in PLATFORMS] if runtime else [PLATFORMS]):
-            item = {"type": "runtime-image" if runtime else "package-image",
-                    "component": {"kind": kind, "name": name, "version": version},
-                    "source": prefix + "/" + target, "target": target, "platforms": list(platforms)}
-            if upstream:
-                item["upstream"] = upstream
-            artifacts.append(item)
+        artifacts.append({"type": "runtime-image" if runtime else "package-image",
+                          "component": {"kind": kind, "name": name, "version": version},
+                          "target": target, "platforms": list(PLATFORMS)})
 
     for name in ("console", "kubeclipper"):
         add("bootstrap", name, bootstrap[name+"Version"])
@@ -61,8 +56,8 @@ def select(config, catalog):
                 add(kind, name, version, "ghcr.io/kubeclipper/kubectl:" + resources["kcRuntime"]["kubectlVersion"])
     artifacts.sort(key=lambda a: (a["type"], *a["component"].values(), a["target"]))
     return {"apiVersion": "delivery.kubeclipper.io/v1alpha1", "kind": "ReleaseManifest",
-            "metadata": {"name": "kubeclipper-resources", "version": config["release"], "lockRequired": True},
-            "registries": registries, "artifacts": artifacts}
+            "metadata": {"name": "kubeclipper-resources", "version": config["release"]},
+            "registry": prefix, "artifacts": artifacts}
 
 
 def main():

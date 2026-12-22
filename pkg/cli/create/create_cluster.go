@@ -306,11 +306,16 @@ func (l *CreateClusterOptions) Complete(opts *options.CliOptions) error {
 
 func (l *CreateClusterOptions) PreRun() error {
 	if l.K8sVersion == "" {
-		k8s := l.listK8s("")
+		k8s := l.componentVersions("k8s", "")
 		if len(k8s) == 0 {
 			return errors.New("no valid k8s-version")
 		}
 		l.K8sVersion = k8s[0]
+		for _, version := range k8s[1:] {
+			if order, ok := deliveryapis.CompareVersions(version, l.K8sVersion); ok && order > 0 {
+				l.K8sVersion = version
+			}
+		}
 		logger.Infof("use default k8s version %s", l.K8sVersion)
 	}
 	// The delivery policy pairs every Kubernetes version with the component

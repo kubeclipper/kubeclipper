@@ -40,7 +40,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
-	deliveryindexer "github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
@@ -118,7 +117,6 @@ const (
 )
 
 type UpgradeOptions struct {
-	lockPath     string
 	deployConfig *cmdoptions.DeployConfig
 	CliOpts      *cmdoptions.CliOptions
 	client       *kc.Client
@@ -170,7 +168,6 @@ func NewCmdUpgrade(stream cmdoptions.IOStreams) *cobra.Command {
 	cmd.Flags().StringVar(&o.releaseBaseURL, "release-base-url", o.releaseBaseURL,
 		"Release download base URL overriding KC_DOWNLOAD_URL and KCZONE")
 	cmd.Flags().StringVar(&o.packageRegistry, "package-registry", "", "package registry prefix overriding saved configuration and KCZONE")
-	cmd.Flags().StringVar(&o.lockPath, "release-lock", "", "Trusted local release-lock.yaml (required for locked offline releases)")
 	cmd.Flags().StringVar(&o.manifestPath, "manifest", o.manifestPath, "Path to a local release manifest file; the supported path for offline Package Registries")
 	cmd.Flags().StringVar(&o.registryOpts.Scheme, "package-registry-scheme", o.registryOpts.Scheme,
 		"Package Registry transport scheme: https or http (default https)")
@@ -233,7 +230,7 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	o.requiredArtifacts = required
-	o.registry = strings.TrimRight(o.manifest.Registries.Package, "/")
+	o.registry = strings.TrimRight(o.manifest.Registry, "/")
 	// The primary artifact decides the reported target version: the console
 	// version for a console-only upgrade, the platform version otherwise.
 	o.targetVersion = required[0].Component.Version
@@ -287,9 +284,6 @@ func (o *UpgradeOptions) loadManifest() error {
 	if o.version != "" && manifest.Metadata.Version != o.version {
 		return fmt.Errorf("release version expected=%s actual=%s", o.version, manifest.Metadata.Version)
 	}
-	if err = manifest.LoadLock(context.Background(), o.lockPath, releasemanifest.Downloader{BaseURL: o.releaseBaseURL}, o.manifestPath == ""); err != nil {
-		return err
-	}
 	registry := o.packageRegistry
 	if registry == "" && o.deployConfig != nil {
 		registry = o.deployConfig.PackageRegistry
@@ -302,28 +296,22 @@ func (o *UpgradeOptions) loadManifest() error {
 // upgrade needs; "all" needs both packages. Missing artifacts fail here, in
 // Validate, before anything is fetched or stopped.
 func requiredArtifactsFor(component string, manifest *releasemanifest.Manifest) ([]*releasemanifest.Artifact, error) {
-	kcArtifact := manifest.BootstrapKubeClipperArtifact()
-	consoleArtifact := manifest.BootstrapConsoleArtifact()
+	names := []string{bootstrapPackageName}
 	switch component {
 	case cmdoptions.UpgradeConsole:
-		if consoleArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/console package artifact (console upgrade requires it)")
-		}
-		return []*releasemanifest.Artifact{consoleArtifact}, nil
+		names = []string{consolePackageName}
 	case cmdoptions.UpgradeAll:
-		if kcArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/kubeclipper package artifact")
-		}
-		if consoleArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/console package artifact (upgrade all requires it)")
-		}
-		return []*releasemanifest.Artifact{kcArtifact, consoleArtifact}, nil
-	default:
-		if kcArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/kubeclipper package artifact")
-		}
-		return []*releasemanifest.Artifact{kcArtifact}, nil
+		names = append(names, consolePackageName)
 	}
+	required := make([]*releasemanifest.Artifact, 0, len(names))
+	for _, name := range names {
+		artifact := manifest.BootstrapArtifact(name)
+		if artifact == nil {
+			return nil, fmt.Errorf("release manifest contains no bootstrap/%s package artifact", name)
+		}
+		required = append(required, artifact)
+	}
+	return required, nil
 }
 
 func (o *UpgradeOptions) checkVersionPolicy() error {
@@ -694,27 +682,9 @@ func (o *UpgradeOptions) fetchPlatformPackage(ctx context.Context, arch string) 
 // fetchPackageFiles downloads one bootstrap package for the given architecture
 // and returns its contents as a file-name -> local-path map.
 func (o *UpgradeOptions) fetchPackageFiles(ctx context.Context, artifact *releasemanifest.Artifact, arch string) (*deliveryfetcher.FetchResult, error) {
-	repository, tag, ok := strings.Cut(artifact.Target, ":")
-	if !ok || tag == "" {
-		return nil, fmt.Errorf("release manifest artifact target %q carries no tag", artifact.Target)
-	}
-	if tag != artifact.Component.Version {
-		return nil, fmt.Errorf("release manifest artifact tag %q does not match component version %q", tag, artifact.Component.Version)
-	}
-	indexer := deliveryindexer.NewRegistryPackageInventoryIndexerWithConfig(o.registryConfig)
-	var inventory *deliveryapis.PackageInventory
-	var err error
-	if o.manifest.Locked() {
-		inventory, err = o.manifest.LockedInventory(ctx, o.registryConfig, arch, []string{repository})
-	} else {
-		inventory, err = indexer.IndexPackageRepositories(ctx, o.registry, []string{repository})
-	}
+	entry, err := artifact.ResolvePackage(ctx, o.registryConfig, arch)
 	if err != nil {
-		return nil, fmt.Errorf("index package repository %s/%s: %w", o.registry, repository, err)
-	}
-	entry := selectPackageEntry(inventory, artifact.Component.Kind, artifact.Component.Name, artifact.Component.Version, arch)
-	if entry == nil {
-		return nil, fmt.Errorf("registry %s has no %s/%s package version %s for arch %s; sync the release bundle first", o.registry, artifact.Component.Kind, artifact.Component.Name, artifact.Component.Version, arch)
+		return nil, err
 	}
 	component := deliveryapis.ResolvedComponent{
 		Slot:      "upgrade-" + artifact.Component.Name,
@@ -740,19 +710,6 @@ func (o *UpgradeOptions) fetchPackageFiles(ctx context.Context, artifact *releas
 		return nil, fmt.Errorf("fetch %s/%s:%s for %s: unexpected fetch result", artifact.Component.Kind, artifact.Component.Name, artifact.Component.Version, arch)
 	}
 	return result, nil
-}
-
-func selectPackageEntry(inventory *deliveryapis.PackageInventory, kind, name, version, arch string) *deliveryapis.PackageEntry {
-	if inventory == nil {
-		return nil
-	}
-	for i := range inventory.Spec.Packages {
-		pkg := &inventory.Spec.Packages[i]
-		if pkg.Kind == kind && pkg.Name == name && pkg.Version == version && pkg.Arch == arch {
-			return pkg
-		}
-	}
-	return nil
 }
 
 func (o *UpgradeOptions) checkNodeReadiness(node *nodePlan) error {
@@ -845,13 +802,6 @@ func (o *UpgradeOptions) verifiesPlatform() bool {
 }
 
 func (o *UpgradeOptions) upgradeNodeBinary(host, role, localPath string) error {
-	if role == roleServer && o.manifest.Locked() {
-		if err := o.manifest.StageLock(func(local, remote string) error {
-			return o.SSHConfig.CopySudoWithTempDir(host, local, remote, upgradeStagingDir)
-		}); err != nil {
-			return err
-		}
-	}
 	binaryName := binaryForRole(role)
 	remoteBin := path.Join("/usr/local/bin", binaryName)
 	backupPath := path.Join(upgradeStagingDir, "backup", binaryName)

@@ -48,13 +48,6 @@ func RuntimeImageRepository(source, mirror string) (string, error) {
 		return "", err
 	}
 	repository := ref.Context().RepositoryStr()
-	_, namespace := SplitPrefix(mirror)
-	if namespace == "" {
-		if repository == "coredns/coredns" {
-			repository = "coredns"
-		}
-		return strings.TrimRight(mirror, "/") + "/" + repository, nil
-	}
 	flat, ok := imageRepositories[repository]
 	if !ok {
 		flat = strings.ReplaceAll(repository, "/", "-")

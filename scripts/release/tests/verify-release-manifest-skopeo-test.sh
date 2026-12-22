@@ -15,8 +15,6 @@ runtime_manifest="$(printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.
 printf '%s' "$runtime_manifest" > "$workdir/package.json"
 printf '%s' "$chart_manifest" > "$workdir/chart.json"
 printf '%s' "$runtime_manifest" > "$workdir/runtime.json"
-package_digest="sha256:$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$workdir/package.json")"
-chart_digest="sha256:$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$workdir/chart.json")"
 
 cat > "$workdir/bin/skopeo" <<'EOF'
 #!/usr/bin/env python3
@@ -28,6 +26,8 @@ import sys
 args = sys.argv[1:]
 assert "inspect" in args and args[args.index("--retry-times") + 1] == "3"
 name = args[-1].rsplit("/", 1)[-1].split(":", 1)[0]
+if name == "package-kubeclipper":
+    name = "package"
 if "--raw" in args:
     sys.stdout.write(Path(os.environ[f"FAKE_{name.upper()}_MANIFEST"]).read_text())
 else:
@@ -40,23 +40,22 @@ EOF
 chmod +x "$workdir/bin/skopeo"
 
 cat > "$workdir/release.yaml" <<EOF
+apiVersion: delivery.kubeclipper.io/v1alpha1
 kind: ReleaseManifest
+metadata: {name: test, version: v1.0.0}
+registry: registry.example.com/project
 artifacts:
 - type: package-image
-  target: package:v1
+  component: {kind: bootstrap, name: kubeclipper, version: v1.0.0}
+  target: package-kubeclipper:v1.0.0
   platforms: [linux/amd64, linux/arm64]
-  digest: $package_digest
 - type: helm-chart
+  component: {kind: cni, name: calico, version: v1}
   target: chart:v1
-  digest: $chart_digest
 - type: runtime-image
+  component: {kind: k8s, name: k8s, version: v1}
   target: runtime:v1
-  platforms: [linux/amd64]
-  digest: $amd64_digest
-- type: runtime-image
-  target: runtime:v1
-  platforms: [linux/arm64]
-  digest: $arm64_digest
+  platforms: [linux/amd64, linux/arm64]
 EOF
 
 export FAKE_PACKAGE_MANIFEST="$workdir/package.json"
@@ -66,31 +65,54 @@ output="$(PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manife
   --manifest "$workdir/release.yaml" \
   --registry registry.example.com/project \
   --tool skopeo)"
-grep -Fq 'verified 4 artifact(s); failures: 0' <<< "$output"
+grep -Fq 'verified 3 artifact(s); failures: 0' <<< "$output"
 
-python3 - "$workdir/release.yaml" "$workdir/tags.yaml" <<'PY'
-from pathlib import Path
-import sys
-import yaml
-document = yaml.safe_load(Path(sys.argv[1]).read_text())
-for artifact in document["artifacts"]:
-    artifact.pop("digest", None)
-Path(sys.argv[2]).write_text(yaml.safe_dump(document))
-PY
+if PATH="$workdir/bin:$PATH" FAKE_CHART_MANIFEST="$workdir/runtime.json" "$ROOT/scripts/release/verify-release-manifest.sh" \
+  --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
+  echo 'verification accepted an image index as a Helm chart' >&2
+  exit 1
+fi
+grep -Fq 'helm-chart requires a platform-independent manifest' "$workdir/failure.log"
+
 printf '{"schemaVersion":2,"manifests":[{"digest":"%s","platform":{"os":"linux","architecture":"amd64"}}]}' "$amd64_digest" > "$workdir/package.json"
 if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
-  --manifest "$workdir/tags.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
+  --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
   echo 'verification accepted a package missing arm64' >&2
   exit 1
 fi
 grep -Fq 'source index does not contain platform linux/arm64' "$workdir/failure.log"
 printf '%s' "$runtime_manifest" > "$workdir/package.json"
-printf '%s' "$chart_manifest" > "$workdir/runtime.json"
 if PATH="$workdir/bin:$PATH" FAKE_RUNTIME_ARCH=amd64 "$ROOT/scripts/release/verify-release-manifest.sh" \
-  --manifest "$workdir/tags.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
+  --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
   echo 'verification accepted an amd64 runtime as arm64' >&2
   exit 1
 fi
 grep -Fq 'source platform mismatch: expected=linux/arm64 actual=linux/amd64' "$workdir/failure.log"
+
+cat > "$workdir/amd64-only.yaml" <<EOF
+apiVersion: delivery.kubeclipper.io/v1alpha1
+kind: ReleaseManifest
+metadata: {name: test, version: v1.0.0}
+registry: registry.example.com/project
+artifacts:
+- type: package-image
+  component: {kind: bootstrap, name: kubeclipper, version: v1.0.0}
+  target: package-kubeclipper:v1.0.0
+  platforms: [linux/amd64]
+EOF
+if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
+  --manifest "$workdir/amd64-only.yaml" --arch arm64 --registry registry.example.com/project --tool skopeo > "$workdir/empty.log" 2>&1; then
+  echo 'verification accepted an empty platform selection' >&2
+  exit 1
+fi
+grep -Fq 'no release artifacts selected for arm64' "$workdir/empty.log"
+
+sed '/^  target: runtime:/a\  source: registry.example.com/project/runtime:v1' "$workdir/release.yaml" > "$workdir/legacy.yaml"
+if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
+  --manifest "$workdir/legacy.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/legacy.log" 2>&1; then
+  echo 'verification accepted a legacy source field' >&2
+  exit 1
+fi
+grep -Fq 'field source not found' "$workdir/legacy.log"
 
 echo "release manifest skopeo verification test passed"

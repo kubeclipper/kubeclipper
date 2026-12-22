@@ -23,16 +23,13 @@ func TestVerifyCommandChartAndInputBoundaries(t *testing.T) {
 	server := httptest.NewServer(registryserver.New())
 	defer server.Close()
 	host := strings.TrimPrefix(server.URL, "http://") + "/kc"
-	d, err := empty.Image.Digest()
-	require.NoError(t, err)
 	require.NoError(t, crane.Push(empty.Image, host+"/charts/example:1.0.0", crane.Insecure))
 	path := filepath.Join(t.TempDir(), "manifest.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
 - type: helm-chart
   component: {kind: addon, name: example, version: 1.0.0}
-  source: ghcr.io/kubeclipper/charts/example:1.0.0
   target: charts/example:1.0.0
-  digest: `+d.String()+"\n"), 0600))
+`), 0600))
 	var out bytes.Buffer
 	run := func(args ...string) error {
 		out.Reset()
@@ -55,7 +52,6 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
 - type: runtime-image
   component: {kind: k8s, name: k8s, version: v1.37.0}
-  source: ghcr.io/kubeclipper/pause:3.10
   target: pause:3.10
   platforms: ["linux/amd64"]
 `), 0600))
@@ -67,9 +63,9 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	flags := []string{"--manifest", path, "--target", host + "/pkg", "--image-target", host + "/img",
 		"--target-scheme", "http", "--image-target-scheme", "http"}
 	cmd := NewCmdRegistry(streams)
-	cmd.SetArgs(append([]string{"sync", "--dry-run"}, flags...))
+	cmd.SetArgs(append([]string{"sync", "--dry-run", "--image-registry", host + "/runtime"}, flags...))
 	require.NoError(t, cmd.Execute())
-	require.Contains(t, out.String(), "-> "+host+"/img/pause:3.10")
+	require.Contains(t, out.String(), host+"/runtime/pause:3.10 -> "+host+"/img/pause:3.10")
 	require.Contains(t, out.String(), "-> "+host+"/pkg/package-k8s:")
 	out.Reset()
 	cmd = NewCmdRegistry(streams)
@@ -78,7 +74,7 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	require.Error(t, cmd.Execute())
 	var report releasemanifest.VerifyReport
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report), out.String())
-	require.Equal(t, 5, report.Counts["missing"])
-	require.Equal(t, 1, report.Counts["unresolved"])
+	require.Equal(t, 6, report.Counts["missing"])
+	require.Equal(t, 0, report.Counts["unresolved"])
 	require.False(t, report.OK())
 }

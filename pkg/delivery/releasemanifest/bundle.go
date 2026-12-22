@@ -11,7 +11,6 @@ package releasemanifest
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -22,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -45,13 +45,13 @@ const (
 	bundleIndexFile                  = "index.json"
 	bundleManifestFile               = "release-manifest.yaml"
 	bundleChecksumsFile              = "SHA256SUMS"
-	bootstrapKind                    = "bootstrap"
 	bundlePrivateMode    os.FileMode = 0600
 )
 
 type ExportOptions struct {
 	Output        string
 	SourceOptions []crane.Option
+	ImageRegistry string
 	Out           io.Writer
 }
 
@@ -63,11 +63,11 @@ type ExportResult struct {
 // Export preserves every source index, manifest and compressed blob. Registry
 // bootstrap is a separate small archive using the same OCI layout reader.
 func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (ExportResult, error) {
+	if err := manifest.ValidateSources(opts.ImageRegistry); err != nil {
+		return ExportResult{}, err
+	}
 	result, registryTarget, err := exportPaths(manifest, opts.Output)
 	if err != nil {
-		return result, err
-	}
-	if err = manifest.checkLock(); err != nil {
 		return result, err
 	}
 	workspace, err := os.MkdirTemp("", "kc-export-")
@@ -84,7 +84,7 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 		return result, err
 	}
 	sourceOptions := append([]crane.Option{crane.WithContext(ctx), crane.WithAuth(authn.Anonymous)}, opts.SourceOptions...)
-	if checkErr := exportContents(ctx, manifest, full, sourceOptions, opts.Out); checkErr != nil {
+	if checkErr := exportContents(ctx, manifest, full, sourceOptions, opts.ImageRegistry, opts.Out); checkErr != nil {
 		return result, checkErr
 	}
 	fullBundle := &Bundle{path: full}
@@ -102,18 +102,8 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 	if checkErr := full.WriteFile(bundleManifestFile, data, bundlePrivateMode); checkErr != nil {
 		return result, checkErr
 	}
-	if manifest.lock != nil {
-		for _, dir := range []layout.Path{small, full} {
-			if err = dir.WriteFile(LockFile, manifest.lockData, bundlePrivateMode); err != nil {
-				return result, err
-			}
-		}
-		if err = small.WriteFile(bundleManifestFile, data, bundlePrivateMode); err != nil {
-			return result, err
-		}
-	}
 	// Write the small bootstrap archive first so it is available independently.
-	if checkErr := writeRegistryBundle(ctx, string(small), result.RegistryBundle, registryTarget, registry.Digest, manifest.lockData); checkErr != nil {
+	if checkErr := writeRegistryBundle(ctx, string(small), result.RegistryBundle, registryTarget, registry.Digest); checkErr != nil {
 		return result, checkErr
 	}
 	if checkErr := writeBundleArchive(ctx, string(full), result.Bundle); checkErr != nil {
@@ -122,24 +112,27 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 	return result, nil
 }
 
-func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, sourceOptions []crane.Option, out io.Writer) error {
-	for _, group := range groupArtifacts(manifest.Artifacts) {
+func exportContents(
+	ctx context.Context, manifest *Manifest, full layout.Path, sourceOptions []crane.Option, images string, out io.Writer,
+) error {
+	for _, a := range manifest.Artifacts {
 		if checkErr := ctx.Err(); checkErr != nil {
 			return checkErr
 		}
-		root, err := manifest.readSource(group, ArchAll, sourceOptions, nil)
+		ref := a.SourceRef(manifest.Registry, images, nil)
+		root, err := remoteSource(ref, sourceOptions)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", group.Target, err)
+			return fmt.Errorf("read %s: %w", a.Target, err)
 		}
-		_, content, err := validateSource(root, group.Artifacts, ArchAll)
+		_, content, err := validateSource(root, &a, ArchAll)
 		if err != nil {
-			return fmt.Errorf("validate source %s: %w", group.Source, err)
+			return fmt.Errorf("validate source %s: %w", ref, err)
 		}
-		if checkErr := appendBundleContent(full, group.Target, content); checkErr != nil {
-			return fmt.Errorf("export %s: %w", group.Target, checkErr)
+		if checkErr := appendBundleContent(full, a.Target, content); checkErr != nil {
+			return fmt.Errorf("export %s: %w", a.Target, checkErr)
 		}
 		if out != nil {
-			_, _ = fmt.Fprintf(out, "export: %s\n", group.Target)
+			_, _ = fmt.Fprintf(out, "export: %s\n", a.Target)
 		}
 	}
 	return nil
@@ -147,25 +140,11 @@ func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, s
 
 func exportPaths(manifest *Manifest, output string) (ExportResult, string, error) {
 	var result ExportResult
-	if manifest == nil {
-		return result, "", fmt.Errorf("release manifest is required")
-	}
-	if checkErr := manifest.Validate(); checkErr != nil {
-		return result, "", checkErr
-	}
-	registryTarget := ""
-	for i := range manifest.Artifacts {
-		artifact := &manifest.Artifacts[i]
-		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == bootstrapKind && artifact.Component.Name == "registry" {
-			if registryTarget != "" {
-				return result, "", fmt.Errorf("export requires exactly one bootstrap/registry artifact")
-			}
-			registryTarget = artifact.Target
-		}
-	}
-	if registryTarget == "" {
+	registry := manifest.BootstrapArtifact("registry")
+	if registry == nil {
 		return result, "", fmt.Errorf("bootstrap/registry artifact is required")
 	}
+	registryTarget := registry.Target
 	if output == "" {
 		output = "./offline"
 	}
@@ -195,7 +174,7 @@ func checkExportPaths(result ExportResult) error {
 	return nil
 }
 
-func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected v1.Hash, lock []byte) error {
+func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected v1.Hash) error {
 	if _, err := os.Lstat(output); os.IsNotExist(err) {
 		if writeErr := writeBundleArchive(ctx, dir, output); !errors.Is(writeErr, os.ErrExist) {
 			return writeErr
@@ -210,19 +189,12 @@ func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected 
 		return fmt.Errorf("reuse Registry bundle %s: %w", output, err)
 	}
 	defer bundle.Close()
-	if !bytes.Equal(lock, bundle.lockData) {
-		return fmt.Errorf("registry bundle %s release lock mismatch", output)
-	}
-	index, err := bundle.path.ImageIndex()
+	actual, err := bundle.registryRef()
 	if err != nil {
 		return err
 	}
-	roots, err := index.IndexManifest()
-	if err != nil {
-		return err
-	}
-	if len(roots.Manifests) != 1 {
-		return fmt.Errorf("registry bundle %s must contain exactly one package", output)
+	if actual != ref {
+		return fmt.Errorf("registry bundle %s: expected %s, got %s", output, ref, actual)
 	}
 	source, err := bundle.source(ref)
 	if err != nil {
@@ -249,28 +221,11 @@ func appendBundleContent(path layout.Path, ref string, content any) error {
 // Bundle owns an extracted, verified archive. No operation on it contacts a
 // source Registry; all referenced content must exist locally.
 type Bundle struct {
-	lockData []byte
 	Manifest *Manifest
 	path     layout.Path
 }
 
-func OpenBundle(ctx context.Context, archive string) (*Bundle, error) {
-	return openBundle(ctx, archive, "")
-}
-
-func OpenBundleWithLock(ctx context.Context, archive, lockPath string) (*Bundle, error) {
-	b, err := openBundle(ctx, archive, lockPath)
-	if err != nil {
-		return nil, err
-	}
-	if len(b.lockData) != 0 && lockPath == "" {
-		_ = b.Close()
-		return nil, fmt.Errorf("locked offline bundle requires an independent --release-lock")
-	}
-	return b, nil
-}
-
-func openBundle(ctx context.Context, archive, lockPath string) (_ *Bundle, err error) {
+func OpenBundle(ctx context.Context, archive string) (_ *Bundle, err error) {
 	dir, err := os.MkdirTemp("", "kc-bundle-")
 	if err != nil {
 		return nil, err
@@ -299,63 +254,14 @@ func openBundle(ctx context.Context, archive, lockPath string) (_ *Bundle, err e
 	} else if !os.IsNotExist(readErr) {
 		return nil, readErr
 	}
-	if checkErr := verifyBundleRoots(path); checkErr != nil {
+	if checkErr := verifyBundleRoots(path, bundle.Manifest); checkErr != nil {
 		return nil, checkErr
 	}
 
-	lock, readErr := os.ReadFile(filepath.Join(dir, LockFile))
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return nil, readErr
-	}
-	if readErr == nil || lockPath != "" {
-		if bundle.Manifest == nil {
-			return nil, fmt.Errorf("locked bundle missing release manifest")
-		}
-		if readErr != nil {
-			return nil, fmt.Errorf("locked bundle missing %s", LockFile)
-		}
-		if err = bundle.Manifest.BindLock(lock); err != nil {
-			return nil, err
-		}
-		if err = bundle.Manifest.LoadLock(ctx, lockPath, Downloader{}, false); err != nil {
-			return nil, err
-		}
-		bundle.lockData = bundle.Manifest.lockData
-		index, indexErr := path.ImageIndex()
-		if indexErr != nil {
-			return nil, indexErr
-		}
-		roots, indexErr := index.IndexManifest()
-		if indexErr != nil {
-			return nil, indexErr
-		}
-		small := len(roots.Manifests) == 1 && isRegistryTarget(roots.Manifests[0].Annotations[bundleRefName])
-		if !small && len(roots.Manifests) != len(bundle.Manifest.lock.Artifacts) {
-			return nil, fmt.Errorf("release lock and bundle target count differ")
-		}
-		if small && bundle.Manifest.locked(roots.Manifests[0].Annotations[bundleRefName]) == nil {
-			return nil, fmt.Errorf("registry bundle target absent from lock")
-		}
-		for _, g := range groupArtifacts(bundle.Manifest.Artifacts) {
-			if small && g.Target != roots.Manifests[0].Annotations[bundleRefName] {
-				continue
-			}
-			if _, err = bundle.Manifest.readSource(g, ArchAll, nil, bundle); err != nil {
-				return nil, err
-			}
-		}
-		if small {
-			bundle.Manifest = nil
-		}
-	} else if bundle.Manifest != nil {
-		if err = bundle.Manifest.checkLock(); err != nil {
-			return nil, err
-		}
-	}
 	return bundle, nil
 }
 
-func verifyBundleRoots(path layout.Path) error {
+func verifyBundleRoots(path layout.Path, manifest *Manifest) error {
 	index, err := path.ImageIndex()
 	if err != nil {
 		return err
@@ -379,6 +285,16 @@ func verifyBundleRoots(path layout.Path) error {
 	}
 	if len(roots.Manifests) == 0 {
 		return fmt.Errorf("bundle contains no images")
+	}
+	if manifest != nil {
+		for _, g := range manifest.Artifacts {
+			if !seenRefs[g.Target] {
+				return fmt.Errorf("incomplete bundle: missing target %s", g.Target)
+			}
+		}
+		if len(manifest.Artifacts) != len(seenRefs) {
+			return fmt.Errorf("bundle contains targets outside the release manifest")
+		}
 	}
 	return nil
 }
@@ -410,45 +326,48 @@ func (b *Bundle) source(ref string) (*artifactSource, error) {
 	return nil, fmt.Errorf("bundle is missing %s", ref)
 }
 
-func isRegistryTarget(target string) bool {
-	repository, tag, ok := strings.Cut(target, ":")
-	return ok && tag != "" && repository == apis.PackageRepository(bootstrapKind, "registry")
-}
-
-func (b *Bundle) RegistryImage(arch string) (v1.Image, error) {
+// A standalone Registry archive carries its package tag in the OCI layout.
+func (b *Bundle) registryRef() (string, error) {
 	index, err := b.path.ImageIndex()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	roots, err := index.IndexManifest()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	ref := ""
-	for i := range roots.Manifests {
-		root := &roots.Manifests[i]
-		if isRegistryTarget(root.Annotations[bundleRefName]) {
-			if ref != "" {
-				return nil, fmt.Errorf("registry bundle contains multiple Registry packages")
-			}
-			ref = root.Annotations[bundleRefName]
+	if len(roots.Manifests) != 1 {
+		return "", fmt.Errorf("registry bundle must contain exactly one package")
+	}
+	return roots.Manifests[0].Annotations[bundleRefName], nil
+}
+
+func (b *Bundle) RegistryImage(arch string) (v1.Image, error) {
+	platform := "linux/" + arch
+	var artifact *Artifact
+	if b.Manifest != nil {
+		artifact = b.Manifest.BootstrapArtifact("registry")
+		if artifact == nil || !slices.Contains(artifact.Platforms, platform) {
+			return nil, fmt.Errorf("bundle is missing bootstrap/registry for %s", platform)
 		}
+	} else {
+		ref, err := b.registryRef()
+		if err != nil {
+			return nil, err
+		}
+		repo, version, _ := strings.Cut(ref, ":")
+		if repo != apis.PackageRepository(bootstrapKind, "registry") || !taggedReference(ref) {
+			return nil, fmt.Errorf("invalid Registry bundle reference %q", ref)
+		}
+		artifact = &Artifact{Target: ref, Type: ArtifactTypePackage,
+			Component: Component{Kind: bootstrapKind, Name: "registry", Version: version}}
 	}
-	if ref == "" {
-		return nil, fmt.Errorf("bundle is missing bootstrap/registry package")
-	}
-	source, err := b.source(ref)
+	source, err := b.source(artifact.Target)
 	if err != nil {
 		return nil, err
 	}
-	if source.index == nil {
-		return source.Image()
-	}
-	platform, err := platformDescriptor(source.index, "linux/"+arch)
-	if err != nil {
-		return nil, err
-	}
-	return source.index.Image(platform.Digest)
+	_, image, err := source.validatedImage(artifact, platform)
+	return image, err
 }
 
 func verifyBundleGraph(path layout.Path, descriptor *v1.Descriptor, visited map[v1.Hash]bool) error {
@@ -511,7 +430,7 @@ func verifyBundleBlob(path layout.Path, descriptor *v1.Descriptor) error {
 }
 
 func bundleEntry(name string) bool {
-	if name == bundleLayoutFile || name == bundleIndexFile || name == bundleManifestFile || name == bundleChecksumsFile || name == LockFile {
+	if name == bundleLayoutFile || name == bundleIndexFile || name == bundleManifestFile || name == bundleChecksumsFile {
 		return true
 	}
 	parts := strings.Split(name, "/")
@@ -603,9 +522,9 @@ func verifyBundleMetadata(dir string) error {
 		}
 		checksums[fields[1]] = fields[0]
 	}
-	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile, LockFile} {
+	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile} {
 		data, err = os.ReadFile(filepath.Join(dir, name))
-		if os.IsNotExist(err) && (name == bundleManifestFile || name == LockFile) && checksums[name] == "" {
+		if os.IsNotExist(err) && name == bundleManifestFile && checksums[name] == "" {
 			continue
 		}
 		if err != nil {
@@ -620,9 +539,9 @@ func verifyBundleMetadata(dir string) error {
 
 func writeBundleChecksums(dir string) error {
 	var sums strings.Builder
-	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile, LockFile} {
+	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
-		if os.IsNotExist(err) && (name == bundleManifestFile || name == LockFile) {
+		if os.IsNotExist(err) && name == bundleManifestFile {
 			continue
 		}
 		if err != nil {

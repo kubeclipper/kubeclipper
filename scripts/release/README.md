@@ -30,12 +30,20 @@ Review and commit the selection and generated inventory together.
 The pinned checkout supplies the recipes for catalog validation, Calico chart
 tests and publisher integration tests. KC publication uses the embedded inventory.
 
+Use one `registry` in `packaging/resources.yaml`. The generated manifest
+combines it with each relative `target` to form the pull reference. Keep
+upstream image references in the packages recipes. List each target once
+with its supported platforms.
+
 ## Publish and qualify
 
 The master workflow builds the KC core for both architectures and updates
 `latest`. Qualification checks dependency availability, builds a KC candidate,
-verifies package metadata and locks the selected root and platform digests.
-The stable workflow promotes that candidate and syncs the locked inventory.
+and checks package metadata and platform availability.
+Run `scripts/release/verify-release-manifest.sh` with Go, Python 3 and either
+Crane or Skopeo. The script uses kcctl's Go parser and architecture selection
+before inspecting the remote images.
+The stable workflow promotes that candidate and syncs the release inventory.
 See [OCI delivery](../../docs/oci-delivery.md) for the release gates.
 
 AIO builds KC locally. Its isolated registry imports external bootstrap
@@ -44,28 +52,31 @@ are separate from the release selection.
 
 ## Offline release export and import
 
+Regenerate manifests that use `registries.package`, `registries.image` or
+per-artifact `source` and `upstream` fields. Re-export full offline archives
+that embed those manifests before importing them with the new kcctl.
+
 Use a kcctl binary from the release being exported. No Docker, containerd,
 Skopeo or Python installation is required for this flow.
 
 Release kcctl binaries embed the tag-based inventory with package and image
 references and platforms. Both standalone and bootstrap kcctl builds consume
-this inventory. Obtain the matching `release-lock-<version>.yaml` independently,
-verify it and save it as `release-lock.yaml`. `--manifest <file>` selects an
+this inventory. `--manifest <file>` selects an
 external inventory, available as `release-manifest-<version>.yaml` in the
 corresponding GitHub Release assets. Choose one export route. No prior `sync`
 is needed unless you want to stage a local mirror first.
 
 ```bash
-# With KCZONE unset: export every artifact and its complete image index from GHCR.
-kcctl registry export --release-lock release-lock.yaml
+# With KCZONE unset, export every artifact and its complete image index from GHCR.
+kcctl registry export
 # Use the domestic mirror with the same embedded inventory.
-KCZONE=cn kcctl registry export --release-lock release-lock.yaml
+KCZONE=cn kcctl registry export
 # Override the source registry explicitly.
-kcctl registry export --package-registry harbor.example.com/kubeclipper --release-lock release-lock.yaml
+kcctl registry export --package-registry harbor.example.com/kubeclipper
 # Or sync a complete mirror, then disconnect from upstream before exporting.
 LOCAL=10.0.0.10:5000/kubeclipper-release
-KCZONE=cn kcctl registry sync --release-lock release-lock.yaml --target "$LOCAL" --target-scheme http --arch all
-kcctl registry export --package-registry "$LOCAL" --source-scheme http --release-lock release-lock.yaml
+KCZONE=cn kcctl registry sync --target "$LOCAL" --target-scheme http --arch all
+kcctl registry export --package-registry "$LOCAL" --source-scheme http
 ```
 
 This writes two independent OCI Image Layout archives:
@@ -74,7 +85,7 @@ This writes two independent OCI Image Layout archives:
 - `registry-<version>.tar.gz`: only the bootstrap/registry package, including
   its published architectures, for starting the first offline Registry.
 
-The locked release archive contains `release-manifest.yaml`, `release-lock.yaml`, `oci-layout`, `index.json`,
+The full release archive contains `release-manifest.yaml`, `oci-layout`, `index.json`,
 `blobs/` and `SHA256SUMS`. Repository/tag mappings use OCI reference annotations;
 there is no custom TSV inventory. All original index and manifest bytes, media
 types and compressed layers are preserved. Complete source indexes may include
@@ -89,15 +100,17 @@ with `--image-registry`; both sources share the scheme and CA settings, and
 explicit credentials require a shared host.
 
 Online `kcctl registry sync --target <registry-prefix>` also defaults to the embedded inventory.
-`KCZONE=cn` selects the Aliyun source, while `--package-registry <registry-prefix>` explicitly
-selects another source. Local bundle import reads the archive's manifest and content directly.
+For sync and export, `KCZONE=cn` or `KCZONE=global` overrides the registry even
+with an explicit `--manifest`. Use `--package-registry` to override the zone
+and `--image-registry` to override that choice for runtime images only.
+Local bundle import reads the archive's manifest and content directly.
 
 Export and import can be chained when the target Registry is already available.
 
 ```bash
-kcctl registry export --output ./offline --release-lock release-lock.yaml && \
+kcctl registry export --output ./offline && \
   kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.0.tar.gz \
-    --release-lock release-lock.yaml --target registry.example.com/kubeclipper
+    --target registry.example.com/kubeclipper
 ```
 
 ```bash
@@ -105,25 +118,25 @@ kcctl registry export \
   --source-username your-user --source-password 'your-password'
 ```
 
-Copy kcctl, both archives, the trusted lock and deployment configuration into
-the offline environment. A lock inside an archive is not independent evidence.
+Copy kcctl, both archives and deployment configuration into
+the offline environment.
 
 ```bash
 # Bootstrap from the small Registry-only archive.
 kcctl registry deploy --node 10.0.0.10 --pk-file ~/.ssh/id_ed25519 \
-  --bundle ./offline/registry-3.1.1.tar.gz --release-lock release-lock.yaml
+  --bundle ./offline/registry-3.1.1.tar.gz
 
 # Seed the Registry from the complete release archive.
 BUNDLE=./offline/kubeclipper-offline-v2.0.0.tar.gz
-kcctl registry import --bundle "$BUNDLE" --release-lock release-lock.yaml \
+kcctl registry import --bundle "$BUNDLE" \
   --target 10.0.0.10:5000/kubeclipper-release --target-scheme http
-kcctl registry verify --bundle "$BUNDLE" --release-lock release-lock.yaml --deep \
+kcctl registry verify --bundle "$BUNDLE" --deep \
   --target 10.0.0.10:5000/kubeclipper-release --target-scheme http
 
 # Install through the normal package Registry flow.
 kcctl deploy --deploy-config deploy.yaml \
   --package-registry 10.0.0.10:5000/kubeclipper-release \
-  --package-registry-scheme http --release-lock release-lock.yaml
+  --package-registry-scheme http
 ```
 
 Registry deploy detects the target architecture over SSH; `--arch` can specify

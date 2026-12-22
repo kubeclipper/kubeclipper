@@ -121,8 +121,8 @@ func TestRegistryBinaryColdStartFromBundle(t *testing.T) {
 	prefix := strings.TrimPrefix(source.URL, "http://") + "/kc"
 	manifest := &releasemanifest.Manifest{
 		APIVersion: releasemanifest.APIVersion, Kind: releasemanifest.Kind,
-		Metadata:   releasemanifest.Metadata{Name: "offline", Version: "v2.0.11"},
-		Registries: releasemanifest.Registries{Package: prefix, Image: prefix},
+		Metadata: releasemanifest.Metadata{Name: "offline", Version: "v2.0.11"},
+		Registry: prefix,
 	}
 	for _, component := range []releasemanifest.Component{
 		{Kind: "bootstrap", Name: "kubeclipper", Version: manifest.Metadata.Version},
@@ -132,7 +132,7 @@ func TestRegistryBinaryColdStartFromBundle(t *testing.T) {
 		image := imagetest.Bootstrap(t, component.Name, component.Version, "amd64", "", []byte("binary"))
 		require.NoError(t, crane.Push(image, prefix+"/"+target, crane.Insecure))
 		manifest.Artifacts = append(manifest.Artifacts, releasemanifest.Artifact{
-			Type: releasemanifest.ArtifactTypePackage, Component: component, Source: prefix + "/" + target,
+			Type: releasemanifest.ArtifactTypePackage, Component: component,
 			Target: target, Platforms: []string{releasemanifest.PlatformAMD64},
 		})
 	}

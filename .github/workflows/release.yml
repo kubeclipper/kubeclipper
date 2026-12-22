@@ -181,7 +181,7 @@ jobs:
       - name: Build kcctl
         run: |
           set -euo pipefail
-          package_registry="$(awk '$1 == "package:" {print $2; exit}' "$RUNNER_TEMP/kc-build-manifest/release-manifest.yaml")"
+          package_registry="$(go run ./tools/release-manifest --registry "$RUNNER_TEMP/kc-build-manifest/release-manifest.yaml")"
           test -n "$package_registry"
           source_package=github.com/kubeclipper/kubeclipper/pkg/delivery/source
           export GOLDFLAGS="-s -w -buildid= -X $source_package.GlobalPackageRegistry=$package_registry -X $source_package.GlobalReleaseBaseURL=https://github.com/${GITHUB_REPOSITORY}/releases/download -X $source_package.CNReleaseBaseURL=${OSS_DOWNLOAD_URL%/}"
@@ -239,13 +239,10 @@ jobs:
           set -euo pipefail
           manifest="$RUNNER_TEMP/kc-release/release-manifest.yaml"
           test -f "$manifest"
-          test -s "$RUNNER_TEMP/kc-release/qualification-lock.yaml"
-          mv "$RUNNER_TEMP/kc-release/qualification-lock.yaml" "$RUNNER_TEMP/kc-release/release-lock.yaml"
           KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/release/verify-release-manifest.sh \
             --manifest "$manifest" \
-            --release-lock "$RUNNER_TEMP/kc-release/release-lock.yaml" \
             --registry "$REGISTRY_PREFIX"
-          scripts/release/promote-core-tag.sh "$REGISTRY_PREFIX" "$RUNNER_TEMP/kc-release/release-lock.yaml" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          scripts/release/promote-core-tag.sh "$REGISTRY_PREFIX" "$GITHUB_REF_NAME" "$GITHUB_SHA"
           sha256sum "$manifest" > "$manifest.sha256"
       - uses: actions/upload-artifact@v7
         with:
@@ -253,7 +250,6 @@ jobs:
           path: |
             ${{ runner.temp }}/kc-release/release-manifest.yaml
             ${{ runner.temp }}/kc-release/release-manifest.yaml.sha256
-            ${{ runner.temp }}/kc-release/release-lock.yaml
           retention-days: 2
 
   cn-registry:
@@ -314,8 +310,6 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/release"
           mv release-manifest.yaml "release-manifest-${GITHUB_REF_NAME}.yaml"
-          mv release-lock.yaml "release-lock-${GITHUB_REF_NAME}.yaml"
-          sha256sum "release-lock-${GITHUB_REF_NAME}.yaml" > "release-lock-${GITHUB_REF_NAME}.yaml.sha256"
           rm release-manifest.yaml.sha256
           sha256sum "release-manifest-${GITHUB_REF_NAME}.yaml" > "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
       - name: Create GitHub Release
@@ -337,13 +331,11 @@ jobs:
             --pattern 'kcctl-linux-amd64' --pattern 'kcctl-linux-arm64' \
             --pattern 'kcctl-checksums.txt' --pattern 'get-kubeclipper.sh' \
             --pattern "release-manifest-${GITHUB_REF_NAME}.yaml" \
-            --pattern "release-lock-${GITHUB_REF_NAME}.yaml" --pattern "release-lock-${GITHUB_REF_NAME}.yaml.sha256" \
             --pattern "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
       - name: Verify release checksums
         run: |
           cd "$RUNNER_TEMP/oss-release"
           sha256sum --check kcctl-checksums.txt
-          sha256sum --check "release-lock-${GITHUB_REF_NAME}.yaml.sha256"
           sha256sum --check "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
       - name: Setup ossutil
         uses: manyuanrong/setup-ossutil@v3.0
@@ -358,7 +350,6 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/oss-release"
           for asset in kcctl-linux-amd64 kcctl-linux-arm64 kcctl-checksums.txt "release-manifest-${GITHUB_REF_NAME}.yaml" \
-            "release-lock-${GITHUB_REF_NAME}.yaml" "release-lock-${GITHUB_REF_NAME}.yaml.sha256" \
             "release-manifest-${GITHUB_REF_NAME}.yaml.sha256" get-kubeclipper.sh; do
             ossutil cp -f "$asset" "oss://${OSS_BUCKET}/kc/${GITHUB_REF_NAME}/$asset"
           done
@@ -369,7 +360,6 @@ jobs:
           trap 'rm -rf "$check_dir"' EXIT
           base_url="${OSS_DOWNLOAD_URL%/}/${GITHUB_REF_NAME}"
           for asset in kcctl-linux-amd64 kcctl-linux-arm64 kcctl-checksums.txt "release-manifest-${GITHUB_REF_NAME}.yaml" \
-            "release-lock-${GITHUB_REF_NAME}.yaml" "release-lock-${GITHUB_REF_NAME}.yaml.sha256" \
             "release-manifest-${GITHUB_REF_NAME}.yaml.sha256" get-kubeclipper.sh; do
             curl --fail --location --show-error --connect-timeout 15 --max-time 300 --retry 3 \
               --output "$check_dir/$asset" "$base_url/$asset"
@@ -377,7 +367,6 @@ jobs:
           done
           cd "$check_dir"
           sha256sum --check kcctl-checksums.txt
-          sha256sum --check "release-lock-${GITHUB_REF_NAME}.yaml.sha256"
           sha256sum --check "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
           for zone in global cn; do
             mkdir "bin-$zone"
@@ -396,7 +385,7 @@ jobs:
           if actual != expected:
               raise SystemExit(f"kcctl version mismatch: expected={expected} actual={actual}")
           PY
-            KCZONE="$zone" "bin-$zone/kcctl" registry sync --target verification.invalid/kubeclipper --release-lock "release-lock-${GITHUB_REF_NAME}.yaml" --dry-run
+            KCZONE="$zone" "bin-$zone/kcctl" registry sync --target verification.invalid/kubeclipper --dry-run
           done
       - name: Publish root installer
         env:

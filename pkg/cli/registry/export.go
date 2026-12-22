@@ -36,7 +36,7 @@ the offline Registry. Neither export nor import requires a container runtime.`,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			manifest, err := opts.loadSource(ctx)
+			manifest, err := opts.loadSource()
 			if err != nil {
 				return err
 			}
@@ -45,7 +45,7 @@ the offline Registry. Neither export nor import requires a container runtime.`,
 				return err
 			}
 			result, err := releasemanifest.Export(ctx, manifest, releasemanifest.ExportOptions{
-				Output: output, SourceOptions: source, Out: o.Out,
+				Output: output, ImageRegistry: opts.ImageRegistry, SourceOptions: source, Out: o.Out,
 			})
 			if err != nil {
 				return err
@@ -55,7 +55,6 @@ the offline Registry. Neither export nor import requires a container runtime.`,
 		},
 	}
 	opts.addSourceFlags(cmd)
-	cmd.Flags().StringVar(&opts.lockPath, "release-lock", "", "Trusted local release-lock.yaml (required for locked offline releases)")
 	cmd.Flags().StringVar(&output, "output", "./offline", "output directory for the release and Registry bootstrap archives")
 	return cmd
 }

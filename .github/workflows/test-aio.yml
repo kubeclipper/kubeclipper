@@ -47,7 +47,7 @@ jobs:
           path = pathlib.Path("pkg/delivery/releasemanifest/embedded/release-manifest.yaml").resolve()
           inventory = yaml.safe_load(path.read_text())
           registry = "127.0.0.1:5000"
-          inventory["registries"] = {"package": registry, "image": registry}
+          inventory["registry"] = registry
           dependencies = set()
           if os.environ.get("KC_E2E_DEPENDENCY_URL"):
               dependencies = {("k8s", "v1.37.4"), ("k8s", "v1.38.0"), ("containerd", "2.3.8"),
@@ -62,10 +62,9 @@ jobs:
                   c["version"] = fixture["console"]["version"]
                   artifact["target"] = "package-console:" + c["version"]
               artifact["platforms"] = ["linux/amd64"]
-              artifact["source"] = registry + "/" + artifact["target"]
               selected.append(artifact)
           inventory["artifacts"] = selected
-          # Build the CLI, Server and lock tool with the same test inventory, without
+          # Build the CLI and Server with the same test inventory, without
           # dirtying the checkout used for bootstrap binary provenance checks.
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           fixture = tmp / "aio-manifest.yaml"
@@ -168,11 +167,6 @@ jobs:
           bash test/e2e/oci/registry-contracts.sh ./dist/kcctl 127.0.0.1:5000 v1.37.4 \
             | tee dist/oci-evidence/registry-contracts.log
 
-      - name: Lock local AIO package digests
-        run: |
-          go run ./tools/release-lock --manifest "$RUNNER_TEMP/aio-manifest.yaml" \
-            > "$RUNNER_TEMP/aio-lock.yaml"
-
       - name: Deploy KubeClipper from OCI
         run: |
           set -euo pipefail
@@ -191,7 +185,6 @@ jobs:
           )"
           sudo cp ./dist/kcctl /usr/local/bin/kcctl
           sudo kcctl deploy \
-            --release-lock "$RUNNER_TEMP/aio-lock.yaml" \
             --package-registry 127.0.0.1:5000 \
             --package-registry-scheme http \
             --ip-detect "interface=$interface_pattern" \

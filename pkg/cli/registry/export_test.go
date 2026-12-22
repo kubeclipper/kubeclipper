@@ -39,29 +39,16 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
 )
 
-func TestLockedRegistryRoutes(t *testing.T) {
-	t.Setenv("KCZONE", "cn")
-	t.Setenv("KC_DOWNLOAD_URL", "invalid")
-	start := func() (string, func()) {
-		server := httptest.NewServer(registryserver.New())
-		t.Cleanup(server.Close)
-		return strings.TrimPrefix(server.URL, "http://") + "/kc", server.Close
-	}
-	run := func(args ...string) error {
-		cmd := NewCmdRegistry(options.IOStreams{Out: io.Discard, ErrOut: io.Discard})
-		cmd.SilenceErrors, cmd.SilenceUsage = true, true
-		cmd.SetArgs(args)
-		return cmd.Execute()
-	}
-	src, stopSource := start()
+func publishRouteFixture(t *testing.T, src string) (manifestPath, version string) {
+	t.Helper()
 	m := &releasemanifest.Manifest{
 		APIVersion: releasemanifest.APIVersion, Kind: releasemanifest.Kind,
-		Metadata:   releasemanifest.Metadata{Name: "routes", Version: "v2.0.13", LockRequired: true},
-		Registries: releasemanifest.Registries{Package: src, Image: src},
+		Metadata: releasemanifest.Metadata{Name: "routes", Version: "v2.0.13"},
+		Registry: src,
 	}
 	for _, name := range []string{"kubeclipper", "registry"} {
 		target := apis.PackageRepository("bootstrap", name) + ":" + m.Metadata.Version
-		a := releasemanifest.Artifact{Type: releasemanifest.ArtifactTypePackage, Source: src + "/" + target, Target: target,
+		a := releasemanifest.Artifact{Type: releasemanifest.ArtifactTypePackage, Target: target,
 			Component: releasemanifest.Component{Kind: "bootstrap", Name: name, Version: m.Metadata.Version}}
 		index := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
 		for _, arch := range []string{"amd64", "arm64"} {
@@ -70,64 +57,111 @@ func TestLockedRegistryRoutes(t *testing.T) {
 				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: arch}}})
 			a.Platforms = append(a.Platforms, "linux/"+arch)
 		}
-		ref, err := imagename.ParseReference(a.Source, imagename.Insecure)
+		ref, err := imagename.ParseReference(a.Destination(src, ""), imagename.Insecure)
 		require.NoError(t, err)
 		require.NoError(t, remote.WriteIndex(ref, index))
 		m.Artifacts = append(m.Artifacts, a)
 	}
-	lock, err := m.Qualify([]crane.Option{crane.Insecure})
+	data, err := yaml.Marshal(m)
 	require.NoError(t, err)
-	write := func(name string, doc any) string {
-		b, err := yaml.Marshal(doc)
+	path := filepath.Join(t.TempDir(), "manifest.yaml")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	return path, m.Metadata.Version
+}
+
+func checkRegistryBootstrap(t *testing.T, bootstrap string) {
+	t.Helper()
+	for _, arch := range []string{"amd64", "arm64"} {
+		o := &RegistryOptions{BundlePath: bootstrap, Arch: arch}
+		path, cleanup, err := o.obtainRegistryBinary()
 		require.NoError(t, err)
-		path := filepath.Join(t.TempDir(), name)
-		require.NoError(t, os.WriteFile(path, b, 0600))
-		return path
+		require.Equal(t, "registry", filepath.Base(path))
+		got, err := os.ReadFile(path)
+		cleanup()
+		require.NoError(t, err)
+		require.Equal(t, "registry-"+arch, string(got))
 	}
-	manifest, trusted := write("manifest.yaml", m), write("lock.yaml", lock)
+}
+
+func TestRegistryRoutes(t *testing.T) {
+	t.Setenv("KCZONE", "cn")
+	t.Setenv("KC_DOWNLOAD_URL", "invalid")
+	start := func() (string, func()) {
+		server := httptest.NewServer(registryserver.New())
+		t.Cleanup(server.Close)
+		return strings.TrimPrefix(server.URL, "http://") + "/kc", server.Close
+	}
+	var output strings.Builder
+	run := func(args ...string) error {
+		output.Reset()
+		cmd := NewCmdRegistry(options.IOStreams{Out: &output, ErrOut: io.Discard})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(args)
+		return cmd.Execute()
+	}
+	src, stopSource := start()
+	manifest, version := publishRouteFixture(t, src)
 	export := func(source string) string {
 		dir := t.TempDir()
-		require.NoError(t, run("export", "--manifest", manifest, "--release-lock", trusted, "--output", dir,
+		require.NoError(t, run("export", "--manifest", manifest, "--output", dir,
 			"--package-registry", source, "--source-scheme", "http"))
 		return dir
 	}
 	direct := export(src)
 	local, stopLocal := start()
-	require.NoError(t, run("sync", "--manifest", manifest, "--release-lock", trusted,
+	require.NoError(t, run("sync", "--manifest", manifest,
 		"--package-registry", src, "--source-scheme", "http", "--target", local, "--target-scheme", "http"))
 	stopSource()
 	mirrored := export(local)
 	stopLocal()
 	for _, dir := range []string{direct, mirrored} {
-		bootstrap := filepath.Join(dir, "registry-v2.0.13.tar.gz")
-		bundle := filepath.Join(dir, "kubeclipper-offline-v2.0.13.tar.gz")
-		for _, arch := range []string{"amd64", "arm64"} {
-			o := &RegistryOptions{BundlePath: bootstrap, Arch: arch, lockPath: trusted}
-			path, cleanup, err := o.obtainRegistryBinary()
-			require.NoError(t, err)
-			require.Equal(t, "registry", filepath.Base(path))
-			got, err := os.ReadFile(path)
-			cleanup()
-			require.NoError(t, err)
-			require.Equal(t, "registry-"+arch, string(got))
-		}
+		bootstrap := filepath.Join(dir, "registry-"+version+".tar.gz")
+		bundle := filepath.Join(dir, "kubeclipper-offline-"+version+".tar.gz")
+		checkRegistryBootstrap(t, bootstrap)
 		dst, stop := start()
 		err := run("import", "--target", dst)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "registry sync")
 		require.Error(t, run("sync", "--bundle", bundle, "--target", dst))
 		require.Error(t, run("import", "--manifest", manifest, "--target", dst))
-		err = run("import", "--bundle", bundle, "--target", dst)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "--release-lock")
-		err = run("import", "--bundle", bootstrap, "--release-lock", trusted, "--target", dst)
+		err = run("import", "--bundle", bootstrap, "--target", dst)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "bootstrap")
-		args := []string{"--bundle", bundle, "--release-lock", trusted, "--target", dst, "--target-scheme", "http"}
+		args := []string{"--bundle", bundle, "--target", dst, "--target-scheme", "http"}
+		require.NoError(t, run(append([]string{"import", "--dry-run"}, args...)...))
+		require.Contains(t, output.String(), "would copy bundle:package-kubeclipper:"+version+" -> "+dst+"/package-kubeclipper:"+version)
+		require.NotContains(t, output.String(), src)
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"verify", "--deep"}, args...)...))
 		stop()
+	}
+}
+
+func TestInvalidRuntimeSourceRejectedBeforeAccess(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	for _, args := range [][]string{
+		{"sync", "--dry-run", "--target", host + "/mirror"},
+		{"sync", "--target", host + "/mirror"},
+		{"export", "--output", t.TempDir()},
+	} {
+		var output strings.Builder
+		cmd := NewCmdRegistry(options.IOStreams{Out: &output, ErrOut: io.Discard})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(append(args, "--package-registry", host+"/kc", "--source-scheme", "http",
+			"--image-registry", host+"/bad path"))
+		err := cmd.Execute()
+		require.Error(t, err, args)
+		require.Contains(t, err.Error(), "--image-registry")
+		require.Contains(t, err.Error(), "bad path")
+		require.Empty(t, output.String())
+		require.Zero(t, requests.Load())
 	}
 }
 
@@ -136,27 +170,27 @@ func TestSourceSelectionAndPrivateCA(t *testing.T) {
 	require.NoError(t, os.WriteFile(o.ManifestPath, []byte(importTestManifest), 0600))
 	for zone, prefix := range map[string]string{"cn": source.CNPackageRegistry, "global": source.GlobalPackageRegistry} {
 		t.Setenv("KCZONE", zone)
-		m, err := o.loadSource(t.Context())
+		m, err := o.loadSource()
 		require.NoError(t, err)
-		require.Equal(t, prefix, m.Registries.Package)
-		require.Equal(t, prefix+"/"+m.Artifacts[0].Target, m.Artifacts[0].Source)
+		require.Equal(t, prefix, m.Registry)
+		require.Equal(t, prefix+"/"+m.Artifacts[0].Target, m.Artifacts[0].Destination(m.Registry, ""))
 	}
 	srv := httptest.NewTLSServer(registryserver.New())
 	defer srv.Close()
 	o.PackageRegistry = strings.TrimPrefix(srv.URL, "https://") + "/kc"
 	o.SourceFiles.CAFile = filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(o.SourceFiles.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600))
-	m, err := o.loadSource(t.Context())
+	m, err := o.loadSource()
 	require.NoError(t, err)
 	opts, err := o.sourceCraneOptions(t.Context(), m)
 	require.NoError(t, err)
-	ref := m.Artifacts[0].Source
+	ref := m.Artifacts[0].Destination(m.Registry, "")
 	require.Equal(t, o.PackageRegistry+"/"+m.Artifacts[0].Target, ref)
 	require.NoError(t, crane.Push(empty.Image, ref, opts...))
 	_, err = crane.Head(ref, opts...)
 	require.NoError(t, err)
 	o.SourceUser, o.SourcePassword = "robot", "test"
-	m.Registries.Image = "different.example.com/runtime"
+	o.ImageRegistry = "different.example.com/runtime"
 	_, err = o.sourceCraneOptions(t.Context(), m)
 	require.Error(t, err)
 }

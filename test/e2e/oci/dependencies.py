@@ -2,12 +2,7 @@
 """Select the published Kubernetes dependencies for the OCI AIO upgrade check."""
 
 import sys
-from pathlib import Path
-
 import yaml
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "release"))
-from image_repository import target_image
 
 
 def main():
@@ -54,13 +49,8 @@ def main():
 
     with open(sys.argv[3], "w", encoding="utf-8") as target:
         for artifact in selected:
-            source = artifact["source"]
-            if artifact.get("digest") and "@" not in source:
-                source += "@" + artifact["digest"]
-            if artifact["type"] == "runtime-image":
-                destination = target_image(artifact["upstream"], registry)
-            else:
-                destination = registry + "/" + artifact["target"]
+            source = manifest["registry"] + "/" + artifact["target"]
+            destination = registry + "/" + artifact["target"]
             print(source, destination, sep="\t", file=target)
 
 

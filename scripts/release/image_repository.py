@@ -23,9 +23,6 @@ def target_image(source, registry):
         repository = repository.split("/", 1)[1]
     if "/" not in repository and (not explicit_registry or first in ("docker.io", "index.docker.io")):
         repository = "library/" + repository
-    if "/" not in registry.rstrip("/"):
-        repository = "coredns" if repository == "coredns/coredns" else repository
-        return registry.rstrip("/") + "/" + repository + suffix
     flat = ALIASES.get(repository, repository.replace("/", "-"))
     return registry.rstrip("/") + "/" + flat + suffix
 

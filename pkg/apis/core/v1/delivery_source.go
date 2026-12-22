@@ -21,10 +21,6 @@ package v1
 import (
 	"context"
 	"strings"
-	"sync"
-
-	"github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
-	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 
 	"sigs.k8s.io/yaml"
 
@@ -56,8 +52,6 @@ type RefreshingRepositoryRegistryPackageInventoryIndexer interface {
 	RepositoryRegistryPackageInventoryIndexer
 	RefreshRepositories(context.Context, string, []string) (*deliveryapis.PackageInventory, error)
 }
-
-var embeddedRelease = sync.OnceValues(func() (*releasemanifest.Manifest, error) { return releasemanifest.Load("") })
 
 type indexedInventoryStore struct {
 	registry string
@@ -93,29 +87,6 @@ func (s indexedInventoryStore) Refresh(ctx context.Context) (*deliveryapis.Packa
 }
 
 func (s indexedInventoryStore) indexPolicyRepositories(ctx context.Context, refresh bool) (*deliveryapis.PackageInventory, bool, error) {
-	release, err := embeddedRelease()
-	if err != nil {
-		return nil, true, err
-	}
-	if release.Metadata.LockRequired {
-		local, err := release.WithRegistry(s.registry)
-		if err != nil {
-			return nil, true, err
-		}
-		if err = local.LoadLock(ctx, local.ServerLockPath(), releasemanifest.Downloader{}, false); err != nil {
-			return nil, true, err
-		}
-		cfg, err := registry.Resolve(s.registry)
-		if err != nil {
-			return nil, true, err
-		}
-		policy, err := s.policy.Get(ctx)
-		if err != nil {
-			return nil, true, err
-		}
-		inventory, err := local.LockedInventory(ctx, cfg, "", deliveryapis.SupportPolicyRepositories(policy))
-		return inventory, true, err
-	}
 	repositoryIndexer, ok := s.indexer.(RepositoryRegistryPackageInventoryIndexer)
 	if !ok || s.policy == nil {
 		return nil, false, nil

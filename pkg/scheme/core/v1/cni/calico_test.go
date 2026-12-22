@@ -371,9 +371,13 @@ func TestCalico3331FreshInstall(t *testing.T) {
 				host = "quay.io"
 			}
 			operator, cli := "/tigera/operator", "/calico/calico"
-			if strings.Contains(host, "/") {
+			if registry != "" {
 				operator, cli = "/tigera-operator", "/calico-calico"
-				for _, want := range []string{"imagePath: team/kc", "imagePrefix: calico-"} {
+				path := "/"
+				if _, prefix, ok := strings.Cut(registry, "/"); ok {
+					path = prefix
+				}
+				for _, want := range []string{"imagePath: " + path, "imagePrefix: calico-"} {
 					if !strings.Contains(out.String(), want) {
 						t.Errorf("missing %q in values", want)
 					}

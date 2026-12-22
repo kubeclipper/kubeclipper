@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 )
 
 type ociReleaseLifecycle struct {
+	revision string
 	manifest *releasemanifest.Manifest
 	registry *deliveryregistry.Config
 	distro   string
@@ -33,13 +35,23 @@ type ociReleaseLifecycle struct {
 	upgrade  string
 }
 
+func validateReleaseRevision(expected, declared string) error {
+	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(expected) {
+		return fmt.Errorf("KC_E2E_BACKEND_REVISION must be a 40-character Git SHA")
+	}
+	if declared != "" && declared != expected {
+		return fmt.Errorf("bootstrap/kubeclipper sourceRevision %s differs from KC_E2E_BACKEND_REVISION %s", declared, expected)
+	}
+	return nil
+}
+
 func loadOCIReleaseLifecycle() *ociReleaseLifecycle {
 	path := os.Getenv("KC_E2E_RELEASE_MANIFEST")
-	Expect(path).To(BeAnExistingFile(), "supply the published ReleaseManifest with digests")
+	Expect(path).To(BeAnExistingFile(), "supply the published ReleaseManifest")
 	manifest, err := releasemanifest.Load(path)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(manifest.Metadata.SourceRevision).To(MatchRegexp(`^[a-f0-9]{40}$`))
-	Expect(manifest.Metadata.SourceRevision).To(Equal(os.Getenv("KC_E2E_BACKEND_REVISION")))
+	revision := os.Getenv("KC_E2E_BACKEND_REVISION")
+	Expect(validateReleaseRevision(revision, manifest.BootstrapArtifact("kubeclipper").SourceRevision)).To(Succeed())
 	distro := os.Getenv("KC_E2E_RELEASE_OS")
 	if distro == "" {
 		distro = "ubuntu:24.04"
@@ -57,7 +69,7 @@ func loadOCIReleaseLifecycle() *ociReleaseLifecycle {
 	for _, version := range []string{os.Getenv("KC_E2E_KUBERNETES_VERSION"), upgrade} {
 		Expect(slices.ContainsFunc(manifest.Artifacts, func(item releasemanifest.Artifact) bool {
 			return item.Component.Kind == "k8s" && item.Component.Name == "k8s" && item.Component.Version == version &&
-				slices.Contains(item.Platforms, "linux/"+arch) && item.Digest != ""
+				slices.Contains(item.Platforms, "linux/"+arch)
 		})).To(BeTrue(), "release must provide the native package for %s", version)
 	}
 	cliSHA := os.Getenv("KC_E2E_RELEASE_KCCTL_SHA256")
@@ -71,8 +83,8 @@ func loadOCIReleaseLifecycle() *ociReleaseLifecycle {
 	_, err = io.Copy(hash, cli)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(fmt.Sprintf("%x", hash.Sum(nil))).To(Equal(cliSHA), "kcctl from PATH must be the released binary")
-	fmt.Fprintf(ginkgo.GinkgoWriter, "release=%s revision=%s kcctlSHA256=%s\n", manifest.Metadata.Version, manifest.Metadata.SourceRevision, cliSHA)
-	return &ociReleaseLifecycle{manifest: manifest, distro: distro, arch: arch, upgrade: upgrade}
+	fmt.Fprintf(ginkgo.GinkgoWriter, "release=%s revision=%s kcctlSHA256=%s\n", manifest.Metadata.Version, revision, cliSHA)
+	return &ociReleaseLifecycle{revision: revision, manifest: manifest, distro: distro, arch: arch, upgrade: upgrade}
 }
 
 func (r *ociReleaseLifecycle) checkHost(ctx context.Context, host string) {
@@ -92,16 +104,15 @@ func (r *ociReleaseLifecycle) checkPackageSource(registry string) {
 }
 
 func (r *ociReleaseLifecycle) pinnedArtifact(ctx context.Context, artifact releasemanifest.Artifact) (string, []crane.Option) {
-	Expect(artifact.Digest).To(MatchRegexp(`^sha256:[a-f0-9]{64}$`), "release digest for %s", artifact.Target)
-	Expect(r.registry.ValidateReference(artifact.Source)).To(Succeed())
-	ref, err := name.ParseReference(artifact.Source, name.StrictValidation)
+	source := artifact.Destination(r.manifest.Registry, "")
+	Expect(r.registry.ValidateReference(source)).To(Succeed())
+	ref, err := name.ParseReference(source, name.StrictValidation)
 	Expect(err).NotTo(HaveOccurred())
 	opts, err := r.registry.CraneOptions(ctx)
 	Expect(err).NotTo(HaveOccurred())
-	actual, err := crane.Digest(artifact.Source, opts...)
+	actual, err := crane.Digest(source, opts...)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(actual).To(Equal(artifact.Digest))
-	pinned := ref.Context().Name() + "@" + artifact.Digest
+	pinned := ref.Context().Name() + "@" + actual
 	return pinned, append(opts, crane.WithPlatform(&containerv1.Platform{OS: "linux", Architecture: r.arch}))
 }
 
@@ -116,14 +127,10 @@ func (r *ociReleaseLifecycle) checkRunningPlatform(ctx context.Context, server s
 		{"etcd", "etcd", "kc-etcd", []string{server}},
 		{"console", "caddy", "kc-console", []string{server}},
 	} {
-		match := slices.IndexFunc(r.manifest.Artifacts, func(artifact releasemanifest.Artifact) bool {
-			return artifact.Type == releasemanifest.ArtifactTypePackage &&
-				artifact.Component.Kind == "bootstrap" && artifact.Component.Name == item.pkg
-		})
-		Expect(match).To(BeNumerically(">=", 0), "release package bootstrap/%s", item.pkg)
-		artifact := r.manifest.Artifacts[match]
+		artifact := r.manifest.BootstrapArtifact(item.pkg)
+		Expect(artifact).NotTo(BeNil(), "release package bootstrap/%s", item.pkg)
 		Expect(artifact.Platforms).To(ContainElement("linux/" + r.arch))
-		pinned, opts := r.pinnedArtifact(ctx, artifact)
+		pinned, opts := r.pinnedArtifact(ctx, *artifact)
 		img, err := crane.Pull(pinned, opts...)
 		Expect(err).NotTo(HaveOccurred())
 		metadata, err := indexer.ReadPackageManifest(img)
@@ -132,7 +139,7 @@ func (r *ociReleaseLifecycle) checkRunningPlatform(ctx context.Context, server s
 		Expect(metadata.Platform.Arch).To(Equal(r.arch))
 		Expect(metadata.Version).To(Equal(artifact.Component.Version))
 		if item.pkg == "kubeclipper" {
-			Expect(metadata.SourceRevision).To(Equal(r.manifest.Metadata.SourceRevision))
+			Expect(metadata.SourceRevision).To(Equal(r.revision))
 		}
 		content := slices.IndexFunc(metadata.Contents, func(file delivery.PackageManifestFile) bool { return file.Name == item.binary })
 		Expect(content).To(BeNumerically(">=", 0), "release payload %s", item.binary)
@@ -169,7 +176,7 @@ func (r *ociReleaseLifecycle) checkUpgradePackage(ctx context.Context, operation
 func (r *ociReleaseLifecycle) checkComponent(ctx context.Context, kind, component, version string, transport delivery.TransportRef) {
 	i := slices.IndexFunc(r.manifest.Artifacts, func(artifact releasemanifest.Artifact) bool {
 		return artifact.Component.Kind == kind && artifact.Component.Name == component &&
-			artifact.Component.Version == version && artifact.Source == transport.Ref
+			artifact.Component.Version == version && artifact.Destination(r.manifest.Registry, "") == transport.Ref
 	})
 	Expect(i).To(BeNumerically(">=", 0), "resolved %s/%s:%s must be listed in the same release", kind, component, version)
 	pinned, opts := r.pinnedArtifact(ctx, r.manifest.Artifacts[i])

@@ -28,10 +28,8 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
-	"sigs.k8s.io/yaml"
 
 	agentoperation "github.com/kubeclipper/kubeclipper/pkg/agent/operationv2"
-	"github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
@@ -123,7 +121,7 @@ func checkOCINFS(ctx context.Context, client *kc.Client, kube *kubernetes.Client
 		return task.Spec.StepID == failedStep && task.Spec.RetryGeneration == generation && task.Status.Phase == operations.TaskSucceeded
 	})).To(BeTrue(), "retry must complete the failed install step")
 
-	ginkgo.By("[4-01] Verifying the installed driver, locked runtime images and duplicate-install rejection")
+	ginkgo.By("[4-01] Verifying the installed driver, tagged runtime images and duplicate-install rejection")
 	sc, err := classes.Get(ctx, scName, metav1.GetOptions{})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(sc.Provisioner).To(Equal(ociNFSDriver))
@@ -367,30 +365,22 @@ func denyOCINFSCreation(ctx context.Context, kube *kubernetes.Clientset, config 
 }
 
 func checkOCINFSImages(ctx context.Context, kube *kubernetes.Clientset, hosts []string) {
-	data, err := os.ReadFile(os.Getenv("KC_E2E_NFS_RELEASE_MANIFEST"))
+	manifest, err := releasemanifest.Load(os.Getenv("KC_E2E_NFS_RELEASE_MANIFEST"))
 	Expect(err).NotTo(HaveOccurred())
-	var manifest releasemanifest.Manifest
-	Expect(yaml.Unmarshal(data, &manifest)).To(Succeed())
-	Expect(manifest.Kind).To(Equal("ReleaseManifest"))
-	locked := make(map[string]map[string]string)
+	expectedImages := make(map[string]map[string]bool)
 	for _, artifact := range manifest.Artifacts {
 		if artifact.Type != releasemanifest.ArtifactTypeRuntime || artifact.Component.Name != "nfs" {
 			continue
 		}
-		upstream, tag, ok := strings.Cut(artifact.Upstream, ":")
-		Expect(ok).To(BeTrue(), "expected a tagged upstream image")
-		mirror, err := registry.RuntimeImageRepository(upstream, os.Getenv("KC_E2E_NFS_IMAGE_MIRROR"))
-		Expect(err).NotTo(HaveOccurred())
-		image := mirror + ":" + tag
-		if locked[image] == nil {
-			locked[image] = make(map[string]string)
+		image := artifact.Destination(manifest.Registry, os.Getenv("KC_E2E_NFS_IMAGE_MIRROR"))
+		if expectedImages[image] == nil {
+			expectedImages[image] = make(map[string]bool)
 		}
-		Expect(artifact.Digest).To(MatchRegexp("^sha256:[a-f0-9]{64}$"), "expected a qualified runtime image")
 		for _, platform := range artifact.Platforms {
-			locked[image][platform] = artifact.Digest
+			expectedImages[image][platform] = true
 		}
 	}
-	Expect(locked).NotTo(BeEmpty())
+	Expect(expectedImages).NotTo(BeEmpty())
 	platforms := make(map[string]string, len(hosts))
 	for _, name := range hosts {
 		host, err := kube.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
@@ -416,10 +406,9 @@ func checkOCINFSImages(ctx context.Context, kube *kubernetes.Clientset, hosts []
 			}
 			for _, status := range pod.Status.ContainerStatuses {
 				platform := platforms[pod.Spec.NodeName]
-				digest := locked[status.Image][platform]
-				_, actual, qualified := strings.Cut(status.ImageID, "@")
-				if !qualified || actual != digest {
-					return fmt.Errorf("NFS CSI Pod %s container %s on %s: image %s has ID %s, expected digest %q", pod.Name, status.Name, platform, status.Image, status.ImageID, digest)
+				if !expectedImages[status.Image][platform] || status.ImageID == "" {
+					return fmt.Errorf("NFS CSI Pod %s container %s on %s: unexpected image %s (ID %s)",
+						pod.Name, status.Name, platform, status.Image, status.ImageID)
 				}
 			}
 			switch pod.Labels["app"] {

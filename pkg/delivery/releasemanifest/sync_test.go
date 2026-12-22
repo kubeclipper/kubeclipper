@@ -123,17 +123,14 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 		APIVersion: APIVersion,
 		Kind:       Kind,
 		Metadata:   Metadata{Name: "kubeclipper-resources", Version: "v2.0.0", SourceRevision: "release-revision"},
-		Registries: Registries{Package: OfficialSourcePrefix, Image: OfficialSourcePrefix},
+		Registry:   OfficialSourcePrefix,
 		Artifacts: []Artifact{{
 			Type: "package-image", Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.0"},
-			Source: source, Target: "package-kubeclipper:v2.0.0",
-			Platforms: []string{"linux/amd64", "linux/arm64"}, Digest: indexDigest.String(), SourceRevision: "release-revision",
+			Target:    "package-kubeclipper:v2.0.0",
+			Platforms: []string{"linux/amd64", "linux/arm64"}, SourceRevision: "release-revision",
 		}, {
 			Type: "runtime-image", Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.36.1"},
-			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/amd64"}, Digest: amd64Digest.String(),
-		}, {
-			Type: "runtime-image", Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.36.1"},
-			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/arm64"}, Digest: arm64Digest.String(),
+			Target: "pause:3.10", Platforms: []string{PlatformAMD64, PlatformARM64},
 		}},
 	}
 
@@ -148,16 +145,11 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			artifact := manifest.Artifacts[0]
-			artifact.Target = "package-kubeclipper:" + test.arch
-			runtimeAMD64 := manifest.Artifacts[1]
-			runtimeARM64 := manifest.Artifacts[2]
-			runtimeAMD64.Target = "pause:" + test.arch
-			runtimeARM64.Target = runtimeAMD64.Target
-			copyManifest := *manifest
-			copyManifest.Artifacts = []Artifact{artifact, runtimeAMD64, runtimeARM64}
+			cfg := *config
+			cfg.Registry = targetRegistry + "/" + test.arch
 			var output bytes.Buffer
-			result, syncErr := Sync(t.Context(), &copyManifest, &SyncOptions{
-				Registry: targetRegistry, Arch: test.arch, Config: config, Out: &output, SourceOptions: sourceOptions,
+			result, syncErr := Sync(t.Context(), manifest, &SyncOptions{
+				Registry: cfg.Registry, Arch: test.arch, Config: &cfg, Out: &output, SourceOptions: sourceOptions,
 			})
 			if syncErr != nil {
 				t.Fatalf("Sync() error = %v", syncErr)
@@ -165,20 +157,20 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 			if result.Copied != 2 || !strings.Contains(output.String(), "copy:") {
 				t.Fatalf("Sync() result=%+v output=%q", result, output.String())
 			}
-			destinationOptions, optionErr := config.CraneOptions(t.Context())
+			destinationOptions, optionErr := cfg.CraneOptions(t.Context())
 			if optionErr != nil {
 				t.Fatal(optionErr)
 			}
-			got, headErr := crane.Head(targetRegistry+"/"+artifact.Target, destinationOptions...)
+			got, headErr := crane.Head(cfg.Registry+"/"+artifact.Target, destinationOptions...)
 			if headErr != nil || got.Digest.String() != test.wantDigest {
 				t.Fatalf("target digest=%v err=%v, want %s", got, headErr, test.wantDigest)
 			}
-			runtimeGot, runtimeHeadErr := crane.Head(targetRegistry+"/"+runtimeAMD64.Target, destinationOptions...)
+			runtimeGot, runtimeHeadErr := crane.Head(cfg.Registry+"/"+manifest.Artifacts[1].Target, destinationOptions...)
 			if runtimeHeadErr != nil || runtimeGot.Digest.String() != test.wantDigest {
 				t.Fatalf("runtime target digest=%v err=%v, want %s", runtimeGot, runtimeHeadErr, test.wantDigest)
 			}
-			result, syncErr = Sync(t.Context(), &copyManifest, &SyncOptions{
-				Registry: targetRegistry, Arch: test.arch, Config: config, SourceOptions: sourceOptions,
+			result, syncErr = Sync(t.Context(), manifest, &SyncOptions{
+				Registry: cfg.Registry, Arch: test.arch, Config: &cfg, SourceOptions: sourceOptions,
 			})
 			if syncErr != nil || result.Skipped != 2 {
 				t.Fatalf("second Sync() result=%+v error=%v", result, syncErr)
@@ -188,7 +180,6 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 
 	conflictManifest := *manifest
 	conflictArtifact := manifest.Artifacts[0]
-	conflictArtifact.Target = "package-kubeclipper:conflict"
 	conflictManifest.Artifacts = []Artifact{conflictArtifact}
 	destinationOptions, optionErr := config.CraneOptions(t.Context())
 	if optionErr != nil {
@@ -216,6 +207,32 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 	}
 }
 
+func TestChartRejectsImageIndex(t *testing.T) {
+	m, opts, stop := bundleSourceFixture(t)
+	defer stop()
+	const target = "charts/example:1.0.0"
+	require.NoError(t, crane.Copy(m.Registry+"/pause:3.10", m.Registry+"/"+target, opts...))
+	m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypeChart, Target: target,
+		Component: Component{Kind: "addon", Name: "example", Version: "1.0.0"}})
+	server := httptest.NewServer(quietRegistry())
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	cfg := &registryconfig.Config{Registry: host, Scheme: "http"}
+	for _, arch := range []string{ArchAll, ArchAMD64} {
+		result, err := Sync(t.Context(), m, &SyncOptions{Registry: host, Config: cfg, Arch: arch, SourceOptions: opts})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "platform-independent manifest")
+		require.Zero(t, result.Copied)
+	}
+	_, err := Export(t.Context(), m, ExportOptions{Output: t.TempDir(), SourceOptions: opts})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "platform-independent manifest")
+	m.Artifacts[len(m.Artifacts)-1].Platforms = []string{PlatformAMD64}
+	err = m.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "helm-chart")
+}
+
 func TestTagSourcesRejectWrongOrMissingPlatforms(t *testing.T) {
 	for _, artifactType := range []string{ArtifactTypePackage, ArtifactTypeRuntime} {
 		t.Run(artifactType, func(t *testing.T) {
@@ -235,24 +252,17 @@ func TestTagSourcesRejectWrongOrMissingPlatforms(t *testing.T) {
 			artifact := Artifact{Type: artifactType,
 				Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
 				Platforms: []string{PlatformARM64}}
-			_, _, err = validateSource(source, []Artifact{artifact}, ArchARM64)
+			_, _, err = validateSource(source, &artifact, ArchARM64)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "platform mismatch")
 			index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: image,
 				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: ArchARM64}}})
 			indexed := &artifactSource{Descriptor: v1.Descriptor{MediaType: types.OCIImageIndex}, index: index}
-			_, _, err = validateSource(indexed, []Artifact{artifact}, ArchARM64)
+			_, _, err = validateSource(indexed, &artifact, ArchARM64)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "platform mismatch")
-			artifacts := []Artifact{artifact}
-			if artifactType == ArtifactTypeRuntime {
-				amd64 := artifact
-				amd64.Platforms = []string{PlatformAMD64}
-				artifacts = append(artifacts, amd64)
-			} else {
-				artifacts[0].Platforms = []string{PlatformAMD64, PlatformARM64}
-			}
-			_, _, err = validateSource(source, artifacts, ArchAll)
+			artifact.Platforms = []string{PlatformAMD64, PlatformARM64}
+			_, _, err = validateSource(source, &artifact, ArchAll)
 			require.Error(t, err)
 		})
 	}
@@ -280,6 +290,6 @@ func TestTagPackageRejectsLegacyPlatformInPayload(t *testing.T) {
 	artifact := Artifact{Type: ArtifactTypePackage,
 		Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
 		Platforms: []string{PlatformAMD64, PlatformARM64}}
-	_, _, err = validateSource(source, []Artifact{artifact}, ArchARM64)
+	_, _, err = validateSource(source, &artifact, ArchARM64)
 	require.Error(t, err)
 }

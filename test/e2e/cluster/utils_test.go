@@ -37,7 +37,7 @@ func TestClusterFixtureUsesCurrentDeliveryPolicy(t *testing.T) {
 			Kind: artifact.Component.Kind, Name: artifact.Component.Name, Version: artifact.Component.Version,
 			OS: "linux", Arch: "amd64",
 			Transport: deliveryapis.TransportRef{
-				Type: deliveryapis.TransportOCI, Ref: artifact.Source, Digest: "sha256:" + strings.Repeat("0", 64),
+				Type: deliveryapis.TransportOCI, Ref: artifact.Destination(manifest.Registry, ""), Digest: "sha256:" + strings.Repeat("0", 64),
 			},
 		})
 	}
@@ -181,4 +181,18 @@ func clusterVersionMetadata(t *testing.T, rules []clusterVersion) *kc.ComponentM
 		t.Fatal(err)
 	}
 	return meta
+}
+
+func TestReleaseRevision(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		expected, declared string
+		valid              bool
+	}{
+		{sha, "", true}, {sha, sha, true}, {sha, strings.Repeat("b", 40), false}, {"", "", false}, {"invalid", "", false},
+	} {
+		if err := validateReleaseRevision(tc.expected, tc.declared); (err == nil) != tc.valid {
+			t.Errorf("expected=%q declared=%q: %v", tc.expected, tc.declared, err)
+		}
+	}
 }

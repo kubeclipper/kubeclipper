@@ -35,6 +35,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/crane"
+	registryserver "github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -446,6 +449,32 @@ func TestDeployOptionsValidateArgsDefaultsPackageRegistry(t *testing.T) {
 	if explicit.deployConfig.PackageRegistry != "registry.local:5000" {
 		t.Fatal("explicit package registry was overwritten")
 	}
+}
+
+func TestPrecheckRequiresDeclaredTagWithoutListing(t *testing.T) {
+	manifest, err := releasemanifest.Load("")
+	require.NoError(t, err)
+	reg := registryserver.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			http.Error(w, "denied", http.StatusForbidden)
+			return
+		}
+		reg.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	prefix := strings.TrimPrefix(server.URL, "http://") + "/mirror"
+	d := NewDeployOptions(options.IOStreams{})
+	d.deployConfig.PackageRegistry = prefix
+	d.packageRegistryConfig = &deliveryregistry.Config{Registry: prefix, Scheme: deliveryregistry.SchemeHTTP}
+	ref := prefix + "/" + manifest.BootstrapArtifact("kubeclipper").Target
+	require.NoError(t, crane.Push(empty.Image, prefix+"/package-kubeclipper:unrelated", crane.Insecure))
+	err = d.precheckPackageRegistry()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), ref)
+	require.Contains(t, err.Error(), "404")
+	require.NoError(t, crane.Push(empty.Image, ref, crane.Insecure))
+	require.NoError(t, d.precheckPackageRegistry())
 }
 
 func TestPrecheckPackageRegistryFailureGuidance(t *testing.T) {
@@ -888,7 +917,7 @@ func TestRunDeployRequiresRecoveryFileBeforeWritingCertificates(t *testing.T) {
 	}
 
 	d := NewDeployOptions(options.IOStreams{})
-	if err := d.deployRelease(&releasemanifest.Manifest{}); err == nil || !strings.Contains(err.Error(), "save deployment recovery config") {
+	if err := d.RunDeploy(); err == nil || !strings.Contains(err.Error(), "save deployment recovery config") {
 		t.Fatalf("RunDeploy() error = %v, want recovery config write error", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, options.DefaultPath)); !os.IsNotExist(err) {
