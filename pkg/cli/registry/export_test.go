@@ -47,8 +47,10 @@ func TestRegistryRoutes(t *testing.T) {
 		t.Cleanup(server.Close)
 		return strings.TrimPrefix(server.URL, "http://") + "/kc", server.Close
 	}
+	var output strings.Builder
 	run := func(args ...string) error {
-		cmd := NewCmdRegistry(options.IOStreams{Out: io.Discard, ErrOut: io.Discard})
+		output.Reset()
+		cmd := NewCmdRegistry(options.IOStreams{Out: &output, ErrOut: io.Discard})
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		cmd.SetArgs(args)
 		return cmd.Execute()
@@ -119,6 +121,9 @@ func TestRegistryRoutes(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "bootstrap")
 		args := []string{"--bundle", bundle, "--target", dst, "--target-scheme", "http"}
+		require.NoError(t, run(append([]string{"import", "--dry-run"}, args...)...))
+		require.Contains(t, output.String(), "would copy bundle:package-kubeclipper:"+m.Metadata.Version+" -> "+dst+"/package-kubeclipper:"+m.Metadata.Version)
+		require.NotContains(t, output.String(), src)
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"verify", "--deep"}, args...)...))

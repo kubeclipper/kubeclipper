@@ -13,6 +13,7 @@ on:
       - "pkg/cli/registry/**"
       - "pkg/delivery/releasemanifest/**"
       - "pkg/delivery/bootstrap/**"
+      - "tools/release-manifest/**"
       - "scripts/release/**"
       - "scripts/get-kubeclipper.sh"
       - ".github/workflows/release.yml"
@@ -103,14 +104,13 @@ jobs:
         run: |
           scripts/release/publish-core.sh --help >/dev/null
           scripts/release/generate-resource-metadata.sh --help >/dev/null
-          scripts/release/generate-release-manifest.sh --help >/dev/null
           scripts/release/verify-release-manifest.sh --help >/dev/null
 
       - name: Native multi-architecture offline bundle and Registry tests
         run: go test ./pkg/delivery/releasemanifest ./pkg/delivery/bootstrap ./pkg/cli/registry/...
 
-      - name: Release manifest tag test
-        run: scripts/release/tests/generate-release-manifest-tag-test.sh
+      - name: Release catalog selection test
+        run: scripts/release/tests/catalog-test.sh
 
       - name: Bootstrap version metadata test
         run: scripts/release/tests/bootstrap-version-metadata-test.sh

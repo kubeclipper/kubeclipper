@@ -26,6 +26,8 @@ import sys
 args = sys.argv[1:]
 assert "inspect" in args and args[args.index("--retry-times") + 1] == "3"
 name = args[-1].rsplit("/", 1)[-1].split(":", 1)[0]
+if name == "package-kubeclipper":
+    name = "package"
 if "--raw" in args:
     sys.stdout.write(Path(os.environ[f"FAKE_{name.upper()}_MANIFEST"]).read_text())
 else:
@@ -38,14 +40,20 @@ EOF
 chmod +x "$workdir/bin/skopeo"
 
 cat > "$workdir/release.yaml" <<EOF
+apiVersion: delivery.kubeclipper.io/v1alpha1
 kind: ReleaseManifest
+metadata: {name: test, version: v1.0.0}
+registry: registry.example.com/project
 artifacts:
 - type: package-image
-  target: package:v1
+  component: {kind: bootstrap, name: kubeclipper, version: v1.0.0}
+  target: package-kubeclipper:v1.0.0
   platforms: [linux/amd64, linux/arm64]
 - type: helm-chart
+  component: {kind: cni, name: calico, version: v1}
   target: chart:v1
 - type: runtime-image
+  component: {kind: k8s, name: k8s, version: v1}
   target: runtime:v1
   platforms: [linux/amd64, linux/arm64]
 EOF
@@ -75,10 +83,14 @@ fi
 grep -Fq 'source platform mismatch: expected=linux/arm64 actual=linux/amd64' "$workdir/failure.log"
 
 cat > "$workdir/amd64-only.yaml" <<EOF
+apiVersion: delivery.kubeclipper.io/v1alpha1
 kind: ReleaseManifest
+metadata: {name: test, version: v1.0.0}
+registry: registry.example.com/project
 artifacts:
 - type: package-image
-  target: package:v1
+  component: {kind: bootstrap, name: kubeclipper, version: v1.0.0}
+  target: package-kubeclipper:v1.0.0
   platforms: [linux/amd64]
 EOF
 if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
@@ -87,5 +99,13 @@ if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" 
   exit 1
 fi
 grep -Fq 'no release artifacts selected for arm64' "$workdir/empty.log"
+
+sed '/^  target: runtime:/a\  source: registry.example.com/project/runtime:v1' "$workdir/release.yaml" > "$workdir/legacy.yaml"
+if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
+  --manifest "$workdir/legacy.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/legacy.log" 2>&1; then
+  echo 'verification accepted a legacy source field' >&2
+  exit 1
+fi
+grep -Fq 'unknown field "source"' "$workdir/legacy.log"
 
 echo "release manifest skopeo verification test passed"

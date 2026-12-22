@@ -158,6 +158,8 @@ func TestCandidateCoreTag(t *testing.T) {
 	require.Error(t, err)
 	candidateCoreRef = repo + ":" + tag
 	t.Cleanup(func() { candidateCoreRef = "" })
+	require.Equal(t, candidateCoreRef, m.Artifacts[0].SourceRef(m.Registry, "", nil))
+	require.Equal(t, "bundle:"+m.Artifacts[0].Target, m.Artifacts[0].SourceRef(m.Registry, "", &Bundle{}))
 
 	dst := &registry.Config{Registry: host + "/mirror", Scheme: "http"}
 	_, err = Sync(t.Context(), m, &SyncOptions{Registry: dst.Registry, Config: dst, Arch: ArchAll, SourceOptions: opts})

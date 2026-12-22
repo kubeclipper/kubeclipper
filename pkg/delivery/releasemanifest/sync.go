@@ -187,7 +187,7 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 	var plan []syncTarget
 	for _, a := range selected {
 		dest, opts := targets.destination(a)
-		item := syncTarget{artifact: a, source: a.readRef(manifest.Registry, options.ImageRegistry), destination: dest, opts: opts, status: "not-run"}
+		item := syncTarget{artifact: a, source: a.SourceRef(manifest.Registry, options.ImageRegistry, options.Bundle), destination: dest, opts: opts, status: "not-run"}
 		plan = append(plan, item)
 	}
 

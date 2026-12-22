@@ -69,7 +69,11 @@ func (s *artifactSource) content() any {
 // mirror destinations and stable clients always retain the release tag.
 var candidateCoreRef string
 
-func (a Artifact) readRef(registry, images string) string {
+// SourceRef identifies the bundle entry or remote tag used to read this artifact.
+func (a Artifact) SourceRef(registry, images string, bundle *Bundle) string {
+	if bundle != nil {
+		return "bundle:" + a.Target
+	}
 	ref := a.Destination(registry, images)
 	repo, _, staged := strings.Cut(candidateCoreRef, ":candidate-")
 	if staged && strings.HasPrefix(ref, repo+":") && strings.HasPrefix(a.Target, "package-kubeclipper:") {

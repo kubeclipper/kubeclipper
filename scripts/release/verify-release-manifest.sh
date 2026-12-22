@@ -54,6 +54,7 @@ case "$arch" in
 "" | amd64 | arm64) ;;
 *) die "--arch must be amd64 or arm64" ;;
 esac
+command -v go >/dev/null 2>&1 || die "Go is required for release manifest validation"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
 if [[ -z "$tool" ]]; then
@@ -65,26 +66,27 @@ if [[ -z "$tool" ]]; then
     die "crane or skopeo is required"
   fi
 fi
-command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+case "$tool" in
+crane | skopeo) command -v "$tool" >/dev/null 2>&1 || die "$tool is required" ;;
+*) die "unsupported tool: $tool" ;;
+esac
 
-python3 - "$manifest" "$registry" "$arch" "$tool" "$insecure" <<'PY'
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+python3 - "$root" "$manifest" "$registry" "$arch" "$tool" "$insecure" <<'PY'
 import os
 import json
 import subprocess
 import sys
 
-try:
-    import yaml
-except ImportError:
-    raise SystemExit("PyYAML is required; install python3-yaml or pyyaml")
+root, manifest, registry, arch, tool, insecure = sys.argv[1:]
+result = subprocess.run(
+    ["go", "run", "./tools/release-manifest", "--arch", arch or "all", os.path.abspath(manifest)],
+    cwd=root, stdout=subprocess.PIPE)
+if result.returncode:
+    raise SystemExit(result.returncode)
+artifacts = json.loads(result.stdout)
 
-manifest, registry, arch, tool, insecure = sys.argv[1:]
-with open(manifest, "r", encoding="utf-8") as stream:
-    document = yaml.safe_load(stream) or {}
-if document.get("kind") != "ReleaseManifest":
-    raise SystemExit("kind must be ReleaseManifest")
-if tool not in ("crane", "skopeo"):
-    raise SystemExit(f"unsupported tool: {tool}")
+
 def inspect(reference, mode, platform=None):
     if tool == "crane":
         args = ["crane", mode]
@@ -117,8 +119,6 @@ def verify(reference, platforms):
     if platforms and not indexed and len(platforms) > 1:
         raise ValueError("single image does not contain all requested platforms")
     for platform in platforms:
-        if platform not in ("linux/amd64", "linux/arm64"):
-            raise ValueError(f"unsupported platform {platform}")
         if indexed:
             os_name, architecture = platform.split("/", 1)
             children = [item for item in descriptors
@@ -134,32 +134,19 @@ def verify(reference, platforms):
             raise ValueError(f"source platform mismatch: expected={platform} actual={actual}")
 
 
-checked = 0
 failed = 0
-for index, artifact in enumerate(document.get("artifacts") or []):
-    reference = f'{registry}/{str(artifact.get("target") or "").lstrip("/")}'
+for artifact in artifacts:
+    reference = registry + "/" + artifact["target"]
+    if artifact["target"].startswith("package-kubeclipper:") and os.getenv("KC_CANDIDATE_SHA"):
+        reference = reference.rsplit(":", 1)[0] + ":candidate-" + os.environ["KC_CANDIDATE_SHA"]
+    platforms = artifact.get("platforms") or []
     try:
-        if artifact["target"].startswith("package-kubeclipper:") and os.getenv("KC_CANDIDATE_SHA"):
-            reference = reference.rsplit(":", 1)[0] + ":candidate-" + os.environ["KC_CANDIDATE_SHA"]
-        if not artifact.get("target"):
-            raise ValueError(f"artifact[{index}] target is required")
-        artifact_type = artifact.get("type")
-        platforms = artifact.get("platforms") or []
-        if artifact_type in ("runtime-image", "package-image") and not platforms:
-            raise ValueError(f"{artifact_type} platforms are required")
-        if arch and platforms:
-            if f"linux/{arch}" not in platforms:
-                continue
-            platforms = [f"linux/{arch}"]
-        verify(reference, platforms)
-        print(f"ok: {artifact_type} {reference}")
-        checked += 1
+        verify(reference, [f"linux/{arch}"] if arch and platforms else platforms)
+        print(f"ok: {artifact['type']} {reference}")
     except (ValueError, KeyError, TypeError, OSError) as error:
-        print(f"invalid: {artifact.get('type')} {reference}: {error}", file=sys.stderr)
+        print(f"invalid: {artifact['type']} {reference}: {error}", file=sys.stderr)
         failed += 1
-print(f"verified {checked} artifact(s); failures: {failed}")
+print(f"verified {len(artifacts) - failed} artifact(s); failures: {failed}")
 if failed:
     raise SystemExit(1)
-if not checked:
-    raise SystemExit(f"no release artifacts selected for {arch or 'all'}")
 PY

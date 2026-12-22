@@ -58,11 +58,17 @@ artifacts:
   platforms: [linux/amd64, linux/arm64]
 ```
 
-For the embedded inventory, `KCZONE=cn` selects
-`registry.cn-hangzhou.aliyuncs.com/kubeclipper-release` and keeps every target
-and tag unchanged. An explicit manifest uses its own prefix. For sync and
-export, `--package-registry` overrides the shared prefix and
-`--image-registry` optionally overrides it for runtime images only.
+For `kcctl registry sync` and `export`, source selection follows this order
+from highest to lowest priority. The same rules apply with `--manifest`.
+
+1. `--image-registry` applies to runtime images only.
+2. `--package-registry` sets the shared prefix for all artifacts.
+3. `KCZONE=cn` selects `registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`.
+   `KCZONE=global` selects the global prefix built into kcctl.
+4. With no overrides, an explicit manifest uses its `registry`. The embedded
+   inventory uses the global prefix built into kcctl.
+
+Changing the prefix preserves each target and tag.
 
 To adopt new dependencies, update `packagesRevision` and the selected versions
 in `packaging/resources.yaml`. Check out that packages revision and run
@@ -417,6 +423,9 @@ target tags, package identities, platforms and blob availability. The expected
 digest is empty because a tag can move. Neither mode contacts the source
 registry. Add `--deep` to read and hash the blobs. Use immutable release tags when
 repeatable exports are required. Dry runs do not access registries.
+A sync preview shows the source tag that will be read, including the candidate
+tag in qualification builds. An import preview shows `bundle:<target>` for
+entries read from the local archive.
 
 Sync, import and verify select artifacts for the requested architecture and
 include platform-independent charts. An empty selection fails, including

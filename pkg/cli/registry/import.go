@@ -214,7 +214,7 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 			return err
 		}
 		for _, artifact := range selected {
-			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.Destination(manifest.Registry, o.ImageRegistry), artifact.Destination(o.Target, o.ImageTarget))
+			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.SourceRef(manifest.Registry, o.ImageRegistry, bundle), artifact.Destination(o.Target, o.ImageTarget))
 		}
 		return nil
 	}

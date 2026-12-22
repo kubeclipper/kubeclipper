@@ -114,7 +114,7 @@ func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, s
 		if checkErr := ctx.Err(); checkErr != nil {
 			return checkErr
 		}
-		ref := a.readRef(manifest.Registry, images)
+		ref := a.SourceRef(manifest.Registry, images, nil)
 		root, err := remoteSource(ref, sourceOptions)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", a.Target, err)

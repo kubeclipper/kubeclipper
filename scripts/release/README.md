@@ -40,6 +40,9 @@ with its supported platforms.
 The master workflow builds the KC core for both architectures and updates
 `latest`. Qualification checks dependency availability, builds a KC candidate,
 and checks package metadata and platform availability.
+Run `scripts/release/verify-release-manifest.sh` with Go, Python 3 and either
+Crane or Skopeo. The script uses kcctl's Go parser and architecture selection
+before inspecting the remote images.
 The stable workflow promotes that candidate and syncs the release inventory.
 See [OCI delivery](../../docs/oci-delivery.md) for the release gates.
 
@@ -97,8 +100,10 @@ with `--image-registry`; both sources share the scheme and CA settings, and
 explicit credentials require a shared host.
 
 Online `kcctl registry sync --target <registry-prefix>` also defaults to the embedded inventory.
-`KCZONE=cn` selects the Aliyun source, while `--package-registry <registry-prefix>` explicitly
-selects another source. Local bundle import reads the archive's manifest and content directly.
+For sync and export, `KCZONE=cn` or `KCZONE=global` overrides the registry even
+with an explicit `--manifest`. Use `--package-registry` to override the zone
+and `--image-registry` to override that choice for runtime images only.
+Local bundle import reads the archive's manifest and content directly.
 
 Export and import can be chained when the target Registry is already available.
 
