@@ -41,13 +41,13 @@ func TestManifestRegistrySelectionPreservesContentIdentity(t *testing.T) {
 	t.Setenv("KCZONE", "cn")
 	resolved, err = manifest.WithRegistry("")
 	require.NoError(t, err)
-	require.Equal(t, "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/"+original.Target, resolved.Artifacts[0].Source)
+	require.Equal(t, "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/"+original.Target, resolved.Artifacts[0].Destination(resolved.Registry, ""))
 	require.Equal(t, original, manifest.Artifacts[0])
 	require.Equal(t, original.Platforms, resolved.Artifacts[0].Platforms)
 	resolved, err = manifest.WithRegistry("docker.io/kubeclipper")
 	require.NoError(t, err)
-	require.Equal(t, "docker.io/kubeclipper/"+original.Target, resolved.Artifacts[0].Source)
-	require.Equal(t, "docker.io/kubeclipper", resolved.Registries.Image)
+	require.Equal(t, "docker.io/kubeclipper/"+original.Target, resolved.Artifacts[0].Destination(resolved.Registry, ""))
+	require.Equal(t, "docker.io/kubeclipper", resolved.Registry)
 }
 
 func TestEmbeddedManifestUsesTagsWithoutReleaseHashes(t *testing.T) {
@@ -61,11 +61,13 @@ func TestEmbeddedManifestUsesTagsWithoutReleaseHashes(t *testing.T) {
 		require.Empty(t, artifact.SourceRevision)
 		require.Contains(t, artifact.Target, ":")
 		require.NotContains(t, artifact.Target, "@")
-		require.Equal(t, "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/"+artifact.Target, artifact.Source)
+		require.Equal(t, "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/"+artifact.Target, artifact.Destination(manifest.Registry, ""))
 	}
 	data, err := json.Marshal(manifest)
 	require.NoError(t, err)
-	require.NotContains(t, string(data), `"digest"`)
+	for _, key := range []string{"registries", "source", "upstream", "digest"} {
+		require.NotContains(t, string(data), `"`+key+`"`)
+	}
 	require.NotContains(t, string(data), `"sourceRevision"`)
 }
 
@@ -77,7 +79,8 @@ func TestEmbeddedManifestIncludesNFSWithoutMetalLB(t *testing.T) {
 		require.NotEqual(t, "metallb", artifact.Component.Name)
 		if artifact.Component.Name == "nfs" && artifact.Type == ArtifactTypeRuntime {
 			nfsImages++
+			require.Equal(t, []string{PlatformAMD64, PlatformARM64}, artifact.Platforms)
 		}
 	}
-	require.Positive(t, nfsImages, "NFS CSI runtime images must remain available")
+	require.Equal(t, 5, nfsImages, "NFS CSI runtime images must remain available")
 }

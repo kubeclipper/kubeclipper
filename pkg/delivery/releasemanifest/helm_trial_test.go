@@ -87,7 +87,7 @@ func checkHelmRoundTrip(t *testing.T, version string) {
 	ref := OfficialSourcePrefix + "/" + target
 	require.NoError(t, crane.Push(img, ref, opts...))
 	source.Close()
-	m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypeChart, Source: ref, Target: target,
+	m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypeChart, Target: target,
 		Component: Component{Kind: "cni", Name: "calico", Version: version}})
 	files, err := Export(t.Context(), m, ExportOptions{Output: t.TempDir(), SourceOptions: opts})
 	require.NoError(t, err)

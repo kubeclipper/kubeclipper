@@ -56,12 +56,12 @@ func TestRegistryRoutes(t *testing.T) {
 	src, stopSource := start()
 	m := &releasemanifest.Manifest{
 		APIVersion: releasemanifest.APIVersion, Kind: releasemanifest.Kind,
-		Metadata:   releasemanifest.Metadata{Name: "routes", Version: "v2.0.13"},
-		Registries: releasemanifest.Registries{Package: src, Image: src},
+		Metadata: releasemanifest.Metadata{Name: "routes", Version: "v2.0.13"},
+		Registry: src,
 	}
 	for _, name := range []string{"kubeclipper", "registry"} {
 		target := apis.PackageRepository("bootstrap", name) + ":" + m.Metadata.Version
-		a := releasemanifest.Artifact{Type: releasemanifest.ArtifactTypePackage, Source: src + "/" + target, Target: target,
+		a := releasemanifest.Artifact{Type: releasemanifest.ArtifactTypePackage, Target: target,
 			Component: releasemanifest.Component{Kind: "bootstrap", Name: name, Version: m.Metadata.Version}}
 		index := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
 		for _, arch := range []string{"amd64", "arm64"} {
@@ -70,7 +70,7 @@ func TestRegistryRoutes(t *testing.T) {
 				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: arch}}})
 			a.Platforms = append(a.Platforms, "linux/"+arch)
 		}
-		ref, err := imagename.ParseReference(a.Source, imagename.Insecure)
+		ref, err := imagename.ParseReference(a.Destination(src, ""), imagename.Insecure)
 		require.NoError(t, err)
 		require.NoError(t, remote.WriteIndex(ref, index))
 		m.Artifacts = append(m.Artifacts, a)
@@ -133,8 +133,8 @@ func TestSourceSelectionAndPrivateCA(t *testing.T) {
 		t.Setenv("KCZONE", zone)
 		m, err := o.loadSource()
 		require.NoError(t, err)
-		require.Equal(t, prefix, m.Registries.Package)
-		require.Equal(t, prefix+"/"+m.Artifacts[0].Target, m.Artifacts[0].Source)
+		require.Equal(t, prefix, m.Registry)
+		require.Equal(t, prefix+"/"+m.Artifacts[0].Target, m.Artifacts[0].Destination(m.Registry, ""))
 	}
 	srv := httptest.NewTLSServer(registryserver.New())
 	defer srv.Close()
@@ -145,13 +145,13 @@ func TestSourceSelectionAndPrivateCA(t *testing.T) {
 	require.NoError(t, err)
 	opts, err := o.sourceCraneOptions(t.Context(), m)
 	require.NoError(t, err)
-	ref := m.Artifacts[0].Source
+	ref := m.Artifacts[0].Destination(m.Registry, "")
 	require.Equal(t, o.PackageRegistry+"/"+m.Artifacts[0].Target, ref)
 	require.NoError(t, crane.Push(empty.Image, ref, opts...))
 	_, err = crane.Head(ref, opts...)
 	require.NoError(t, err)
 	o.SourceUser, o.SourcePassword = "robot", "test"
-	m.Registries.Image = "different.example.com/runtime"
+	o.ImageRegistry = "different.example.com/runtime"
 	_, err = o.sourceCraneOptions(t.Context(), m)
 	require.Error(t, err)
 }

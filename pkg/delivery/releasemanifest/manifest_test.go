@@ -22,13 +22,10 @@ metadata:
   name: kubeclipper-resources
   version: v2.0.0
   sourceRevision: abc123
-registries:
-  package: ghcr.io/kubeclipper
-  image: ghcr.io/kubeclipper
+registry: ghcr.io/kubeclipper
 artifacts:
 - type: package-image
   component: {kind: bootstrap, name: kubeclipper, version: v2.0.0}
-  source: ghcr.io/kubeclipper/package-kubeclipper:v2.0.0
   target: package-kubeclipper:v2.0.0
   platforms: [linux/amd64, linux/arm64]
   sourceRevision: abc123
@@ -53,8 +50,10 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 	}{
 		"unknown field":       {"  sourceRevision: abc123\n", "  sourceRevision: abc123\n  unexpected: true\n", "unknown field"},
 		"development version": {"  version: v2.0.0", "  version: v2.0.0-dirty", "stable"},
-		"foreign source":      {"  source: ghcr.io/kubeclipper/", "  source: docker.io/example/", "must be under"},
-		"old source":          {"package-kubeclipper", "package-bootstrap-kubeclipper", "legacy package repository"},
+		"legacy source":       {"  target:", "  source: ghcr.io/kubeclipper/old:v1\n  target:", "unknown field"},
+		"legacy upstream":     {"  target:", "  upstream: docker.io/old:v1\n  target:", "unknown field"},
+		"missing registry":    {"registry: ghcr.io/kubeclipper", "registry: ''", "registry"},
+		"scheme":              {"registry: ghcr.io/kubeclipper", "registry: https://ghcr.io/kubeclipper", "registry"},
 		"old target":          {"target: package-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
 		"parent target":       {"  target: package-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
 		"digest reference":    {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper@sha256:abcd", "must include a tag"},
@@ -62,7 +61,7 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 		"nested repository":   {"target: package-kubeclipper:v2.0.0", "target: sub/package-kubeclipper:v2.0.0", "target repository"},
 		"wrong package tag":   {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper:v9.9.9", "does not match component version"},
 		"missing tag":         {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper", "must include a tag"},
-		"revision mismatch":   {"  sourceRevision: abc123\nregistries:", "  sourceRevision: other\nregistries:", "does not match"},
+		"revision mismatch":   {"  sourceRevision: abc123\nregistry:", "  sourceRevision: other\nregistry:", "does not match"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -94,13 +93,6 @@ func TestValidateIsChannelSelfConsistent(t *testing.T) {
 	if _, err := Parse([]byte(qualified)); err != nil {
 		t.Fatalf("qualification-channel manifest rejected: %v", err)
 	}
-
-	crossChannel := strings.Replace(official, "  package: ghcr.io/kubeclipper", "  package: registry.internal/kubeclipper", 1)
-	if _, err := Parse([]byte(crossChannel)); err == nil {
-		t.Fatal("manifest accepted with artifact source outside its declared registries")
-	} else if !strings.Contains(err.Error(), "must be under the manifest registry") {
-		t.Fatalf("error = %v, want source-under-registries rejection", err)
-	}
 }
 
 func TestRejectDuplicateBootstrapNames(t *testing.T) {
@@ -112,7 +104,7 @@ func TestRejectDuplicateBootstrapNames(t *testing.T) {
 			}
 			for _, version := range []string{"v1.0.0", "v9.9.9"} {
 				target := "package-" + name + ":" + version
-				m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: name, Version: version}, Source: m.Registries.Package + "/" + target, Target: target, Platforms: []string{PlatformAMD64}})
+				m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: name, Version: version}, Target: target, Platforms: []string{PlatformAMD64}})
 			}
 			if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "multiple bootstrap/"+name) {
 				t.Fatalf("duplicate %s: %v", name, err)

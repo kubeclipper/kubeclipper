@@ -123,17 +123,14 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 		APIVersion: APIVersion,
 		Kind:       Kind,
 		Metadata:   Metadata{Name: "kubeclipper-resources", Version: "v2.0.0", SourceRevision: "release-revision"},
-		Registries: Registries{Package: OfficialSourcePrefix, Image: OfficialSourcePrefix},
+		Registry:   OfficialSourcePrefix,
 		Artifacts: []Artifact{{
 			Type: "package-image", Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.0"},
-			Source: source, Target: "package-kubeclipper:v2.0.0",
+			Target:    "package-kubeclipper:v2.0.0",
 			Platforms: []string{"linux/amd64", "linux/arm64"}, SourceRevision: "release-revision",
 		}, {
 			Type: "runtime-image", Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.36.1"},
-			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/amd64"},
-		}, {
-			Type: "runtime-image", Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.36.1"},
-			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/arm64"},
+			Target: "pause:3.10", Platforms: []string{PlatformAMD64, PlatformARM64},
 		}},
 	}
 
@@ -152,14 +149,8 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 			cfg := *config
 			cfg.Registry = targetRegistry
 			config := &cfg
-			runtimeAMD64 := manifest.Artifacts[1]
-			runtimeARM64 := manifest.Artifacts[2]
-			runtimeAMD64.Target = "pause:" + test.arch
-			runtimeARM64.Target = runtimeAMD64.Target
-			copyManifest := *manifest
-			copyManifest.Artifacts = []Artifact{artifact, runtimeAMD64, runtimeARM64}
 			var output bytes.Buffer
-			result, syncErr := Sync(t.Context(), &copyManifest, &SyncOptions{
+			result, syncErr := Sync(t.Context(), manifest, &SyncOptions{
 				Registry: targetRegistry, Arch: test.arch, Config: config, Out: &output, SourceOptions: sourceOptions,
 			})
 			if syncErr != nil {
@@ -176,11 +167,11 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 			if headErr != nil || got.Digest.String() != test.wantDigest {
 				t.Fatalf("target digest=%v err=%v, want %s", got, headErr, test.wantDigest)
 			}
-			runtimeGot, runtimeHeadErr := crane.Head(targetRegistry+"/"+runtimeAMD64.Target, destinationOptions...)
+			runtimeGot, runtimeHeadErr := crane.Head(targetRegistry+"/"+manifest.Artifacts[1].Target, destinationOptions...)
 			if runtimeHeadErr != nil || runtimeGot.Digest.String() != test.wantDigest {
 				t.Fatalf("runtime target digest=%v err=%v, want %s", runtimeGot, runtimeHeadErr, test.wantDigest)
 			}
-			result, syncErr = Sync(t.Context(), &copyManifest, &SyncOptions{
+			result, syncErr = Sync(t.Context(), manifest, &SyncOptions{
 				Registry: targetRegistry, Arch: test.arch, Config: config, SourceOptions: sourceOptions,
 			})
 			if syncErr != nil || result.Skipped != 2 {
@@ -237,24 +228,17 @@ func TestTagSourcesRejectWrongOrMissingPlatforms(t *testing.T) {
 			artifact := Artifact{Type: artifactType,
 				Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
 				Platforms: []string{PlatformARM64}}
-			_, _, err = validateSource(source, []Artifact{artifact}, ArchARM64)
+			_, _, err = validateSource(source, artifact, ArchARM64)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "platform mismatch")
 			index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: image,
 				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: ArchARM64}}})
 			indexed := &artifactSource{Descriptor: v1.Descriptor{MediaType: types.OCIImageIndex}, index: index}
-			_, _, err = validateSource(indexed, []Artifact{artifact}, ArchARM64)
+			_, _, err = validateSource(indexed, artifact, ArchARM64)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "platform mismatch")
-			artifacts := []Artifact{artifact}
-			if artifactType == ArtifactTypeRuntime {
-				amd64 := artifact
-				amd64.Platforms = []string{PlatformAMD64}
-				artifacts = append(artifacts, amd64)
-			} else {
-				artifacts[0].Platforms = []string{PlatformAMD64, PlatformARM64}
-			}
-			_, _, err = validateSource(source, artifacts, ArchAll)
+			artifact.Platforms = []string{PlatformAMD64, PlatformARM64}
+			_, _, err = validateSource(source, artifact, ArchAll)
 			require.Error(t, err)
 		})
 	}
@@ -282,6 +266,6 @@ func TestTagPackageRejectsLegacyPlatformInPayload(t *testing.T) {
 	artifact := Artifact{Type: ArtifactTypePackage,
 		Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
 		Platforms: []string{PlatformAMD64, PlatformARM64}}
-	_, _, err = validateSource(source, []Artifact{artifact}, ArchARM64)
+	_, _, err = validateSource(source, artifact, ArchARM64)
 	require.Error(t, err)
 }

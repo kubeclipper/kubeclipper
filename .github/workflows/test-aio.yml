@@ -47,7 +47,7 @@ jobs:
           path = pathlib.Path("pkg/delivery/releasemanifest/embedded/release-manifest.yaml").resolve()
           inventory = yaml.safe_load(path.read_text())
           registry = "127.0.0.1:5000"
-          inventory["registries"] = {"package": registry, "image": registry}
+          inventory["registry"] = registry
           dependencies = set()
           if os.environ.get("KC_E2E_DEPENDENCY_URL"):
               dependencies = {("k8s", "v1.37.4"), ("k8s", "v1.38.0"), ("containerd", "2.3.8"),
@@ -62,7 +62,6 @@ jobs:
                   c["version"] = fixture["console"]["version"]
                   artifact["target"] = "package-console:" + c["version"]
               artifact["platforms"] = ["linux/amd64"]
-              artifact["source"] = registry + "/" + artifact["target"]
               selected.append(artifact)
           inventory["artifacts"] = selected
           # Build the CLI and Server with the same test inventory, without

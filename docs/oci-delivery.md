@@ -44,6 +44,26 @@ image directly. [kubeclipper/packages](https://github.com/kubeclipper/packages)
 publishes the remaining dependencies. Each repository writes its own flat
 names under `ghcr.io/<owner>`. The release manifest lists tags and platforms.
 
+The manifest uses one `registry` prefix for packages, charts and runtime
+images. Each `target` includes its tag and appears once with all supported
+platforms. For example, this excerpt resolves to
+`ghcr.io/kubeclipper/nfs-plugin:v4.1.0`.
+
+```yaml
+registry: ghcr.io/kubeclipper
+artifacts:
+- type: runtime-image
+  component: {kind: addon, name: nfs, version: v4.1.0}
+  target: nfs-plugin:v4.1.0
+  platforms: [linux/amd64, linux/arm64]
+```
+
+For the embedded inventory, `KCZONE=cn` selects
+`registry.cn-hangzhou.aliyuncs.com/kubeclipper-release` and keeps every target
+and tag unchanged. An explicit manifest uses its own prefix. For sync and
+export, `--package-registry` overrides the shared prefix and
+`--image-registry` optionally overrides it for runtime images only.
+
 To adopt new dependencies, update `packagesRevision` and the selected versions
 in `packaging/resources.yaml`. Check out that packages revision and run
 `python3 scripts/release/catalog.py --packages ../packages`. Review the

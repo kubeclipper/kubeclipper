@@ -34,37 +34,30 @@ metadata:
   name: kubeclipper-resources
   version: v2.0.0
   sourceRevision: 72589807386d3a8919e26e68782a02d717d17f4c
-registries:
-  package: ghcr.io/kubeclipper
-  image: ghcr.io/kubeclipper
+registry: ghcr.io/kubeclipper
 artifacts:
 - type: package-image
   component: {kind: bootstrap, name: kubeclipper, version: v2.0.0}
-  source: ghcr.io/kubeclipper/package-kubeclipper:v2.0.0
   target: package-kubeclipper:v2.0.0
   sourceRevision: 72589807386d3a8919e26e68782a02d717d17f4c
   platforms: ["linux/amd64"]
 - type: package-image
   component: {kind: bootstrap, name: etcd, version: 3.5.21}
-  source: ghcr.io/kubeclipper/package-etcd:3.5.21
   target: package-etcd:3.5.21
   sourceRevision: 72589807386d3a8919e26e68782a02d717d17f4c
   platforms: ["linux/amd64"]
 - type: package-image
   component: {kind: bootstrap, name: console, version: v1.6.0}
-  source: ghcr.io/kubeclipper/package-console:v1.6.0
   target: package-console:v1.6.0
   sourceRevision: 72589807386d3a8919e26e68782a02d717d17f4c
   platforms: ["linux/amd64"]
 - type: package-image
   component: {kind: bootstrap, name: registry, version: 3.1.1}
-  source: ghcr.io/kubeclipper/package-registry:3.1.1
   target: package-registry:3.1.1
   sourceRevision: 72589807386d3a8919e26e68782a02d717d17f4c
   platforms: ["linux/amd64"]
 - type: package-image
   component: {kind: k8s, name: k8s, version: v1.37.0}
-  source: ghcr.io/kubeclipper/package-k8s:v1.37.0
   target: package-k8s:v1.37.0
   sourceRevision: 72589807386d3a8919e26e68782a02d717d17f4c
   platforms: ["linux/amd64"]

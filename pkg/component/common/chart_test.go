@@ -104,9 +104,9 @@ func exportHelmRelease(t *testing.T, source *deliveryregistry.Config, version, t
 	const release = "v2.0.11"
 	target := deliveryapis.ChartRepositoryPrefix + "/tigera-operator:" + tag
 	m := &rm.Manifest{APIVersion: rm.APIVersion, Kind: rm.Kind, Metadata: rm.Metadata{Name: "test", Version: release},
-		Registries: rm.Registries{Package: source.Registry, Image: source.Registry},
+		Registry: source.Registry,
 		Artifacts: []rm.Artifact{
-			{Type: rm.ArtifactTypeChart, Target: target, Source: source.Registry + "/" + target,
+			{Type: rm.ArtifactTypeChart, Target: target,
 				Component: rm.Component{Kind: "cni", Name: "calico", Version: version}},
 		}}
 	for _, name := range []string{"kubeclipper", "registry"} {
@@ -121,7 +121,7 @@ func exportHelmRelease(t *testing.T, source *deliveryregistry.Config, version, t
 		require.NoError(t, err)
 		ref := deliveryapis.PackageRepository("bootstrap", name) + ":" + release
 		m.Artifacts = append(m.Artifacts, rm.Artifact{
-			Type: rm.ArtifactTypePackage, Target: ref, Source: source.Registry + "/" + ref, Platforms: []string{"linux/amd64"},
+			Type: rm.ArtifactTypePackage, Target: ref, Platforms: []string{"linux/amd64"},
 			Component: rm.Component{Kind: "bootstrap", Name: name, Version: release},
 		})
 	}

@@ -51,6 +51,7 @@ const (
 type ExportOptions struct {
 	Output        string
 	SourceOptions []crane.Option
+	ImageRegistry string
 	Out           io.Writer
 }
 
@@ -80,7 +81,7 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 		return result, err
 	}
 	sourceOptions := append([]crane.Option{crane.WithContext(ctx), crane.WithAuth(authn.Anonymous)}, opts.SourceOptions...)
-	if checkErr := exportContents(ctx, manifest, full, sourceOptions, opts.Out); checkErr != nil {
+	if checkErr := exportContents(ctx, manifest, full, sourceOptions, opts.ImageRegistry, opts.Out); checkErr != nil {
 		return result, checkErr
 	}
 	fullBundle := &Bundle{path: full}
@@ -108,24 +109,25 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 	return result, nil
 }
 
-func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, sourceOptions []crane.Option, out io.Writer) error {
-	for _, group := range groupArtifacts(manifest.Artifacts) {
+func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, sourceOptions []crane.Option, images string, out io.Writer) error {
+	for _, a := range manifest.Artifacts {
 		if checkErr := ctx.Err(); checkErr != nil {
 			return checkErr
 		}
-		root, err := remoteSource(group.readRef(), sourceOptions)
+		ref := a.readRef(manifest.Registry, images)
+		root, err := remoteSource(ref, sourceOptions)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", group.Target, err)
+			return fmt.Errorf("read %s: %w", a.Target, err)
 		}
-		_, content, err := validateSource(root, group.Artifacts, ArchAll)
+		_, content, err := validateSource(root, a, ArchAll)
 		if err != nil {
-			return fmt.Errorf("validate source %s: %w", group.Source, err)
+			return fmt.Errorf("validate source %s: %w", ref, err)
 		}
-		if checkErr := appendBundleContent(full, group.Target, content); checkErr != nil {
-			return fmt.Errorf("export %s: %w", group.Target, checkErr)
+		if checkErr := appendBundleContent(full, a.Target, content); checkErr != nil {
+			return fmt.Errorf("export %s: %w", a.Target, checkErr)
 		}
 		if out != nil {
-			_, _ = fmt.Fprintf(out, "export: %s\n", group.Target)
+			_, _ = fmt.Fprintf(out, "export: %s\n", a.Target)
 		}
 	}
 	return nil
@@ -286,13 +288,12 @@ func verifyBundleRoots(path layout.Path, manifest *Manifest) error {
 		return fmt.Errorf("bundle contains no images")
 	}
 	if manifest != nil {
-		groups := groupArtifacts(manifest.Artifacts)
-		for _, g := range groups {
+		for _, g := range manifest.Artifacts {
 			if !seenRefs[g.Target] {
 				return fmt.Errorf("incomplete bundle: missing target %s", g.Target)
 			}
 		}
-		if len(groups) != len(seenRefs) {
+		if len(manifest.Artifacts) != len(seenRefs) {
 			return fmt.Errorf("bundle contains targets outside the release manifest")
 		}
 	}

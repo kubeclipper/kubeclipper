@@ -83,7 +83,6 @@ PY
   --resource-dir "$workdir/resource" \
   --output "$workdir/release.yaml" \
   --package-registry ghcr.io/kubeclipper \
-  --image-registry ghcr.io/kubeclipper \
   --include-bootstrap \
   --arch all
 
@@ -103,12 +102,10 @@ with open(release_path, encoding="utf-8") as stream:
 
 assert release["metadata"]["version"] == build["release"]
 assert "sourceRevision" not in release["metadata"]
-assert release["registries"] == {
-    "package": "ghcr.io/kubeclipper",
-    "image": "ghcr.io/kubeclipper",
-}
-
+assert release["registry"] == "ghcr.io/kubeclipper"
 artifacts = release["artifacts"]
+assert len(artifacts) == len({a["target"] for a in artifacts})
+assert all("upstream" not in a and "source" not in a for a in artifacts)
 packages = {
     (item["component"]["kind"], item["component"]["name"], item["component"]["version"])
     for item in artifacts if item["type"] == "package-image"
@@ -134,8 +131,8 @@ for item in artifacts:
 assert not any(item["type"] == "helm-chart" for item in artifacts)
 
 runtime = {
-    (item["component"]["name"], item["component"]["version"], item["platforms"][0])
-    for item in artifacts if item["type"] == "runtime-image"
+    (item["component"]["name"], item["component"]["version"], platform)
+    for item in artifacts if item["type"] == "runtime-image" for platform in item["platforms"]
 }
 runtime_versions = {
     "k8s": build["resources"]["k8s"]["versions"],

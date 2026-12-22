@@ -104,12 +104,13 @@ func (r *ociReleaseLifecycle) checkPackageSource(registry string) {
 }
 
 func (r *ociReleaseLifecycle) pinnedArtifact(ctx context.Context, artifact releasemanifest.Artifact) (string, []crane.Option) {
-	Expect(r.registry.ValidateReference(artifact.Source)).To(Succeed())
-	ref, err := name.ParseReference(artifact.Source, name.StrictValidation)
+	source := artifact.Destination(r.manifest.Registry, "")
+	Expect(r.registry.ValidateReference(source)).To(Succeed())
+	ref, err := name.ParseReference(source, name.StrictValidation)
 	Expect(err).NotTo(HaveOccurred())
 	opts, err := r.registry.CraneOptions(ctx)
 	Expect(err).NotTo(HaveOccurred())
-	actual, err := crane.Digest(artifact.Source, opts...)
+	actual, err := crane.Digest(source, opts...)
 	Expect(err).NotTo(HaveOccurred())
 	pinned := ref.Context().Name() + "@" + actual
 	return pinned, append(opts, crane.WithPlatform(&containerv1.Platform{OS: "linux", Architecture: r.arch}))
@@ -175,7 +176,7 @@ func (r *ociReleaseLifecycle) checkUpgradePackage(ctx context.Context, operation
 func (r *ociReleaseLifecycle) checkComponent(ctx context.Context, kind, component, version string, transport delivery.TransportRef) {
 	i := slices.IndexFunc(r.manifest.Artifacts, func(artifact releasemanifest.Artifact) bool {
 		return artifact.Component.Kind == kind && artifact.Component.Name == component &&
-			artifact.Component.Version == version && artifact.Source == transport.Ref
+			artifact.Component.Version == version && artifact.Destination(r.manifest.Registry, "") == transport.Ref
 	})
 	Expect(i).To(BeNumerically(">=", 0), "resolved %s/%s:%s must be listed in the same release", kind, component, version)
 	pinned, opts := r.pinnedArtifact(ctx, r.manifest.Artifacts[i])

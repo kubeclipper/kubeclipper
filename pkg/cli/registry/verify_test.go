@@ -28,7 +28,6 @@ func TestVerifyCommandChartAndInputBoundaries(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
 - type: helm-chart
   component: {kind: addon, name: example, version: 1.0.0}
-  source: ghcr.io/kubeclipper/charts/example:1.0.0
   target: charts/example:1.0.0
 `), 0600))
 	var out bytes.Buffer
@@ -53,7 +52,6 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
 - type: runtime-image
   component: {kind: k8s, name: k8s, version: v1.37.0}
-  source: ghcr.io/kubeclipper/pause:3.10
   target: pause:3.10
   platforms: ["linux/amd64"]
 `), 0600))

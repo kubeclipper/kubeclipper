@@ -46,16 +46,13 @@ metadata:
   name: kubeclipper
   version: v2.0.3
   sourceRevision: b23a9ab2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-registries:
-  package: registry.internal:5000
-  image: registry.internal:5000
+registry: registry.internal:5000
 artifacts:
   - type: package-image
     component:
       kind: bootstrap
       name: kubeclipper
       version: v2.0.3-rc.4
-    source: registry.internal:5000/package-kubeclipper:v2.0.3-rc.4
     target: package-kubeclipper:v2.0.3-rc.4
     platforms:
       - linux/amd64
@@ -66,7 +63,6 @@ artifacts:
       kind: bootstrap
       name: console
       version: v2.0.3-rc.4
-    source: registry.internal:5000/package-console:v2.0.3-rc.4
     target: package-console:v2.0.3-rc.4
     platforms:
       - linux/amd64
@@ -90,16 +86,13 @@ metadata:
   name: kubeclipper
   version: v2.0.3
   sourceRevision: b23a9ab2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-registries:
-  package: registry.internal:5000
-  image: registry.internal:5000
+registry: registry.internal:5000
 artifacts:
   - type: package-image
     component:
       kind: bootstrap
       name: kubeclipper
       version: v2.0.3-rc.4
-    source: registry.internal:5000/package-kubeclipper:v2.0.3-rc.4
     target: package-kubeclipper:v2.0.3-rc.4
     platforms:
       - linux/amd64
@@ -243,12 +236,12 @@ func TestBootstrapKubeClipperArtifact(t *testing.T) {
 }
 
 func TestManifestArtifactKeepsTargetPathAndTag(t *testing.T) {
-	// The upgrade consumes registries.package + artifact.target verbatim so a
+	// The upgrade consumes registry + artifact.target verbatim so a
 	// synced bundle keeps its repository path and pinned tag: the registry
 	// prefix is only mapped, never re-resolved to a different tag.
 	manifest := parseTestManifest(t)
 	artifact := manifest.BootstrapArtifact("kubeclipper")
-	wantRef := manifest.Registries.Package + "/" + artifact.Target
+	wantRef := manifest.Registry + "/" + artifact.Target
 	if wantRef != "registry.internal:5000/package-kubeclipper:v2.0.3-rc.4" {
 		t.Fatalf("target reference %q does not keep the manifest repository path and tag", wantRef)
 	}
@@ -349,8 +342,8 @@ func TestLoadManifestUsesDomesticRegistryAndExplicitOverride(t *testing.T) {
 		if err := o.loadManifest(); err != nil {
 			t.Fatal(err)
 		}
-		if o.manifest.Registries.Package != test.want {
-			t.Fatalf("manifest registry = %s, want %s", o.manifest.Registries.Package, test.want)
+		if o.manifest.Registry != test.want {
+			t.Fatalf("manifest registry = %s, want %s", o.manifest.Registry, test.want)
 		}
 	}
 }
@@ -372,7 +365,7 @@ func TestLocalManifestUsesSavedOfflineRegistry(t *testing.T) {
 		if explicit != "" {
 			want = explicit
 		}
-		if got := o.manifest.Registries.Package; got != want {
+		if got := o.manifest.Registry; got != want {
 			t.Fatalf("local manifest registry = %s, want %s", got, want)
 		}
 	}
@@ -404,7 +397,7 @@ func TestFetchConsoleFromSingleArchitectureMirrorUsesTag(t *testing.T) {
 		registryConfig: &deliveryregistry.Config{Registry: registry, Scheme: deliveryregistry.SchemeHTTP}}
 	artifact := &releasemanifest.Artifact{Type: releasemanifest.ArtifactTypePackage,
 		Component: releasemanifest.Component{Kind: "bootstrap", Name: "console", Version: version},
-		Source:    registry + "/" + target, Target: target, Platforms: []string{"linux/amd64", "linux/arm64"}}
+		Target:    target, Platforms: []string{"linux/amd64", "linux/arm64"}}
 	for _, tc := range []struct{ platform, revision, want string }{
 		{"linux/arm64", "", "does not declare linux/amd64"},
 		{"linux/amd64", strings.Repeat("b", 40), "sourceRevision mismatch"},

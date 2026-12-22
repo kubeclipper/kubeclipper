@@ -37,7 +37,7 @@ func TestClusterFixtureUsesCurrentDeliveryPolicy(t *testing.T) {
 			Kind: artifact.Component.Kind, Name: artifact.Component.Name, Version: artifact.Component.Version,
 			OS: "linux", Arch: "amd64",
 			Transport: deliveryapis.TransportRef{
-				Type: deliveryapis.TransportOCI, Ref: artifact.Source, Digest: "sha256:" + strings.Repeat("0", 64),
+				Type: deliveryapis.TransportOCI, Ref: artifact.Destination(manifest.Registry, ""), Digest: "sha256:" + strings.Repeat("0", 64),
 			},
 		})
 	}

@@ -47,10 +47,7 @@ artifacts:
   target: chart:v1
 - type: runtime-image
   target: runtime:v1
-  platforms: [linux/amd64]
-- type: runtime-image
-  target: runtime:v1
-  platforms: [linux/arm64]
+  platforms: [linux/amd64, linux/arm64]
 EOF
 
 export FAKE_PACKAGE_MANIFEST="$workdir/package.json"
@@ -60,7 +57,7 @@ output="$(PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manife
   --manifest "$workdir/release.yaml" \
   --registry registry.example.com/project \
   --tool skopeo)"
-grep -Fq 'verified 4 artifact(s); failures: 0' <<< "$output"
+grep -Fq 'verified 3 artifact(s); failures: 0' <<< "$output"
 
 printf '{"schemaVersion":2,"manifests":[{"digest":"%s","platform":{"os":"linux","architecture":"amd64"}}]}' "$amd64_digest" > "$workdir/package.json"
 if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
@@ -70,7 +67,6 @@ if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" 
 fi
 grep -Fq 'source index does not contain platform linux/arm64' "$workdir/failure.log"
 printf '%s' "$runtime_manifest" > "$workdir/package.json"
-printf '%s' "$chart_manifest" > "$workdir/runtime.json"
 if PATH="$workdir/bin:$PATH" FAKE_RUNTIME_ARCH=amd64 "$ROOT/scripts/release/verify-release-manifest.sh" \
   --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
   echo 'verification accepted an amd64 runtime as arm64' >&2

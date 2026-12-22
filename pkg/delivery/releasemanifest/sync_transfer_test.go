@@ -36,8 +36,8 @@ func transferBundle(t *testing.T, seed int64) *Bundle {
 	path, err := layout.Write(t.TempDir(), empty.Index)
 	require.NoError(t, err)
 	m := &Manifest{APIVersion: APIVersion, Kind: Kind,
-		Metadata:   Metadata{Name: "transfer", Version: "v2.0.11"},
-		Registries: Registries{Package: OfficialSourcePrefix, Image: OfficialSourcePrefix}}
+		Metadata: Metadata{Name: "transfer", Version: "v2.0.11"},
+		Registry: OfficialSourcePrefix}
 	for i, name := range []string{"kubeclipper", "registry", "runtime-a", "runtime-b"} {
 		data := make([]byte, 1<<20)
 		_, err := rand.New(rand.NewSource(seed + int64(i))).Read(data)
@@ -47,7 +47,7 @@ func transferBundle(t *testing.T, seed int64) *Bundle {
 		require.NoError(t, appendBundleContent(path, target, image))
 		m.Artifacts = append(m.Artifacts, Artifact{
 			Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: name, Version: "v2.0.11"},
-			Target: target, Source: OfficialSourcePrefix + "/" + target,
+			Target:    target,
 			Platforms: []string{PlatformAMD64},
 		})
 	}

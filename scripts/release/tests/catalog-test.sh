@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory() as d:
         res["k8s"]["versions"] = chosen
         items = select(cfg, repo)["artifacts"]
         assert {a["component"]["version"] for a in items if a["component"]["name"] == "k8s"} == set(chosen)
-        assert len([a for a in items if a["target"] == "pause:3.10.2"]) == 2
+        pause, = [a for a in items if a["target"] == "pause:3.10.2"]
+        assert pause["platforms"] == ["linux/amd64", "linux/arm64"]
+        assert all("source" not in a and "upstream" not in a for a in items)
     res["k8s"]["versions"] = ["v1.99.9"]
     try:
         select(cfg, repo)

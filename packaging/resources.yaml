@@ -5,9 +5,7 @@ packagesRevision: 173d7d0a8abd6933fb983abb14b7923d72c2fd3a
 architectures:
   - amd64
   - arm64
-registries:
-  package: ghcr.io/kubeclipper
-  image: ghcr.io/kubeclipper
+registry: ghcr.io/kubeclipper
 bootstrap:
   kubeclipperVersion: v2.0.0
   etcdVersion: 3.6.18

@@ -38,11 +38,11 @@ func publishCoreFixture(t *testing.T, cfg *registry.Config, revision, tag string
 	t.Helper()
 	const version = "v2.0.13"
 	m := &Manifest{APIVersion: APIVersion, Kind: Kind, Metadata: Metadata{Name: "test", Version: version},
-		Registries: Registries{Package: cfg.Registry, Image: cfg.Registry}}
+		Registry: cfg.Registry}
 	pub := publisher.NewOCIArtifactPublisher()
 	for _, name := range []string{"kubeclipper", "registry"} {
 		target := apis.PackageRepository("bootstrap", name) + ":" + version
-		m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypePackage, Target: target, Source: cfg.Registry + "/" + target,
+		m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypePackage, Target: target,
 			Component: Component{"bootstrap", name, version}, Platforms: []string{PlatformAMD64, PlatformARM64}})
 		for _, arch := range []string{ArchAMD64, ArchARM64} {
 			dir := t.TempDir()

@@ -230,7 +230,7 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	o.requiredArtifacts = required
-	o.registry = strings.TrimRight(o.manifest.Registries.Package, "/")
+	o.registry = strings.TrimRight(o.manifest.Registry, "/")
 	// The primary artifact decides the reported target version: the console
 	// version for a console-only upgrade, the platform version otherwise.
 	o.targetVersion = required[0].Component.Version

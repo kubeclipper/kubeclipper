@@ -30,6 +30,11 @@ Review and commit the selection and generated inventory together.
 The pinned checkout supplies the recipes for catalog validation, Calico chart
 tests and publisher integration tests. KC publication uses the embedded inventory.
 
+Use one `registry` in `packaging/resources.yaml`. The generated manifest
+combines it with each relative `target` to form the pull reference. Keep
+upstream image references in the packages recipes. List each target once
+with its supported platforms.
+
 ## Publish and qualify
 
 The master workflow builds the KC core for both architectures and updates
@@ -43,6 +48,10 @@ packages pinned in `test/e2e/oci/bootstrap-fixtures.yaml`. These test inputs
 are separate from the release selection.
 
 ## Offline release export and import
+
+Regenerate manifests that use `registries.package`, `registries.image` or
+per-artifact `source` and `upstream` fields. Re-export full offline archives
+that embed those manifests before importing them with the new kcctl.
 
 Use a kcctl binary from the release being exported. No Docker, containerd,
 Skopeo or Python installation is required for this flow.

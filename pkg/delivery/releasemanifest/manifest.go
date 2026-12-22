@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
@@ -53,7 +54,7 @@ type Manifest struct {
 	APIVersion string     `json:"apiVersion"`
 	Kind       string     `json:"kind"`
 	Metadata   Metadata   `json:"metadata"`
-	Registries Registries `json:"registries"`
+	Registry   string     `json:"registry"`
 	Artifacts  []Artifact `json:"artifacts"`
 }
 
@@ -63,19 +64,13 @@ type Metadata struct {
 	SourceRevision string `json:"sourceRevision,omitempty"`
 }
 
-type Registries struct {
-	Package string `json:"package"`
-	Image   string `json:"image"`
-}
-
 type Artifact struct {
-	Type           string    `json:"type"`
-	Component      Component `json:"component"`
-	Source         string    `json:"source"`
-	Target         string    `json:"target"`
-	Platforms      []string  `json:"platforms,omitempty"`
-	Upstream       string    `json:"upstream,omitempty"`
-	SourceRevision string    `json:"sourceRevision,omitempty"`
+	Type      string    `json:"type"`
+	Component Component `json:"component"`
+	Target    string    `json:"target"`
+	Platforms []string  `json:"platforms,omitempty"`
+
+	SourceRevision string `json:"sourceRevision,omitempty"`
 }
 
 type Component struct {
@@ -139,35 +134,24 @@ func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentional
 	if len(m.Artifacts) == 0 {
 		return fmt.Errorf("release manifest artifacts must not be empty")
 	}
-	packageRegistry := strings.TrimRight(m.Registries.Package, "/")
-	imageRegistry := strings.TrimRight(m.Registries.Image, "/")
-	if packageRegistry == "" {
-		return fmt.Errorf("release manifest registries.package is required")
+	m.Registry = strings.TrimRight(strings.TrimSpace(m.Registry), "/")
+	if m.Registry == "" || strings.Contains(m.Registry, "://") {
+		return fmt.Errorf("release manifest registry must be a registry prefix without a scheme")
 	}
-	if imageRegistry == "" {
-		return fmt.Errorf("release manifest registries.image is required")
-	}
-
-	seen := make(map[string]struct{}, len(m.Artifacts))
-	targetSources := make(map[string]string, len(m.Artifacts))
-	targetTypes := make(map[string]string, len(m.Artifacts))
+	seen := make(map[string]bool, len(m.Artifacts))
 	bootstrap := make(map[string]*Artifact)
 	for i := range m.Artifacts {
 		artifact := &m.Artifacts[i]
-		if err := artifact.validate(i, packageRegistry, imageRegistry); err != nil {
+		if err := artifact.validate(i); err != nil {
 			return err
 		}
-		key := artifact.Target + "\x00" + strings.Join(artifact.Platforms, ",")
-		if _, ok := seen[key]; ok {
-			return fmt.Errorf("artifact[%d] duplicates target and platforms %q", i, artifact.Target)
+		if _, err := name.NewTag(m.Registry+"/"+artifact.Target, name.StrictValidation); err != nil {
+			return fmt.Errorf("invalid release registry or artifact[%d].target: %w", i, err)
 		}
-		seen[key] = struct{}{}
-		if source, ok := targetSources[artifact.Target]; ok &&
-			(source != artifact.Source || targetTypes[artifact.Target] != ArtifactTypeRuntime || artifact.Type != ArtifactTypeRuntime) {
-			return fmt.Errorf("artifact[%d] conflicts with another artifact for target %q", i, artifact.Target)
+		if seen[artifact.Target] {
+			return fmt.Errorf("artifact[%d] duplicates target %q; list all platforms together", i, artifact.Target)
 		}
-		targetSources[artifact.Target] = artifact.Source
-		targetTypes[artifact.Target] = artifact.Type
+		seen[artifact.Target] = true
 		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == bootstrapKind {
 			name := artifact.Component.Name
 			if bootstrap[name] != nil {
@@ -186,7 +170,7 @@ func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentional
 	return nil
 }
 
-func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) error { //nolint:gocyclo // Artifact validation keeps field-specific errors for release diagnostics.
+func (a *Artifact) validate(index int) error { //nolint:gocyclo // Artifact validation keeps field-specific errors for release diagnostics.
 	switch a.Type {
 	case ArtifactTypePackage, ArtifactTypeChart, ArtifactTypeRuntime:
 	default:
@@ -195,19 +179,6 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 	if strings.TrimSpace(a.Component.Kind) == "" || strings.TrimSpace(a.Component.Name) == "" || strings.TrimSpace(a.Component.Version) == "" {
 		return fmt.Errorf("artifact[%d].component kind, name, and version are required", index)
 	}
-	a.Source = strings.TrimPrefix(strings.TrimSpace(a.Source), "oci://")
-	// Self-consistency: every artifact must originate under the registry this
-	// manifest declares for its kind, so a qualification or private-channel
-	// manifest is as valid as the official one. The channel identity itself
-	// ("is this the official release?") is a release-gate decision, not a
-	// structural property of the manifest.
-	expectedSource := packageRegistry
-	if a.Type == ArtifactTypeRuntime {
-		expectedSource = imageRegistry
-	}
-	if a.Source != expectedSource && !strings.HasPrefix(a.Source, expectedSource+"/") {
-		return fmt.Errorf("artifact[%d].source must be under the manifest registry %q", index, expectedSource)
-	}
 	a.Target = strings.TrimSpace(a.Target)
 	cleanTarget := path.Clean(a.Target)
 	unsafeTarget := a.Target == "" || strings.HasPrefix(a.Target, "/") || cleanTarget == "." ||
@@ -215,8 +186,8 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 	if unsafeTarget {
 		return fmt.Errorf("artifact[%d].target must be a clean relative Registry path", index)
 	}
-	if !taggedReference(a.Source) || !taggedReference(a.Target) {
-		return fmt.Errorf("artifact[%d].source and target must include a tag", index)
+	if !taggedReference(a.Target) {
+		return fmt.Errorf("artifact[%d].target must include a tag", index)
 	}
 	platforms := make(map[string]struct{}, len(a.Platforms))
 	for _, platform := range a.Platforms {
@@ -228,11 +199,11 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 		}
 		platforms[platform] = struct{}{}
 	}
-	if a.Type == ArtifactTypeRuntime && len(a.Platforms) != 1 {
-		return fmt.Errorf("artifact[%d] runtime-image must declare exactly one platform", index)
+	if a.Type == ArtifactTypeRuntime && len(a.Platforms) == 0 {
+		return fmt.Errorf("artifact[%d] runtime-image platforms are required", index)
 	}
 	if a.Type == ArtifactTypePackage {
-		if apis.IsLegacyPackageReference(a.Source) || apis.IsLegacyPackageReference(a.Target) {
+		if apis.IsLegacyPackageReference(a.Target) {
 			return fmt.Errorf("artifact[%d] legacy package repository: regenerate the release with v2 packages", index)
 		}
 		if err := a.validatePackageTarget(); err != nil {

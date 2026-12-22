@@ -8,7 +8,6 @@ build_manifest="$ROOT/packaging/resources.yaml"
 resource_dir="$ROOT/resource"
 output=""
 package_registry=""
-image_registry=""
 include_bootstrap=false
 arch_override=""
 
@@ -24,8 +23,7 @@ Flags:
   --build-manifest <file>       Build manifest. Default: packaging/resources.yaml.
   --resource-dir <dir>          Built resource directory. Default: ./resource.
   --output <file>               Output file. Default: <resource-dir>/release-manifest.yaml.
-  --package-registry <prefix>   Override registries.package from the build manifest.
-  --image-registry <prefix>     Override registries.image from the build manifest.
+  --package-registry <prefix>   Override registry from the build manifest.
   --include-bootstrap           Include the four bootstrap package images.
   --arch <amd64|arm64|all>      Override bootstrap platforms from the build manifest.
   -h, --help                    Show this help.
@@ -47,7 +45,6 @@ while [[ $# -gt 0 ]]; do
   --resource-dir) need_value "$@"; resource_dir="$2"; shift 2 ;;
   --output) need_value "$@"; output="$2"; shift 2 ;;
   --package-registry) need_value "$@"; package_registry="${2%/}"; shift 2 ;;
-  --image-registry) need_value "$@"; image_registry="${2%/}"; shift 2 ;;
   --include-bootstrap) include_bootstrap=true; shift ;;
   --arch) need_value "$@"; arch_override="$2"; shift 2 ;;
   -h | --help) usage; exit 0 ;;
@@ -65,7 +62,7 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 output="${output:-$resource_dir/release-manifest.yaml}"
 mkdir -p "$(dirname "$output")"
 
-python3 - "$build_manifest" "$resource_dir" "$output" "$package_registry" "$image_registry" "$include_bootstrap" "$arch_override" "$ROOT/scripts/release" <<'PY'
+python3 - "$build_manifest" "$resource_dir" "$output" "$package_registry" "$include_bootstrap" "$arch_override" "$ROOT/scripts/release" <<'PY'
 import json
 import os
 import sys
@@ -75,20 +72,16 @@ try:
 except ImportError:
     raise SystemExit("PyYAML is required; install python3-yaml or pyyaml")
 
-build_manifest, resource_dir, output, package_override, image_override, include_bootstrap_raw, arch_override, packaging_dir = sys.argv[1:]
+build_manifest, resource_dir, output, package_override, include_bootstrap_raw, arch_override, packaging_dir = sys.argv[1:]
 sys.path.insert(0, packaging_dir)
 from image_repository import target_image
 include_bootstrap = include_bootstrap_raw == "true"
 with open(build_manifest, "r", encoding="utf-8") as stream:
     build = yaml.safe_load(stream) or {}
 
-registries = build.get("registries") or {}
-package_registry = (package_override or registries.get("package") or "").rstrip("/")
-image_registry = (image_override or registries.get("image") or package_registry).rstrip("/")
-if not package_registry:
-    raise SystemExit("package registry is required")
-if not image_registry:
-    raise SystemExit("image registry is required")
+registry = (package_override or build.get("registry") or "").rstrip("/")
+if not registry:
+    raise SystemExit("registry is required")
 
 artifacts = []
 
@@ -107,17 +100,10 @@ for name, addon in (build.get("addons") or {}).items():
     if addon.get("enabled") is not False:
         allowed_versions[str(name)] = {str(value) for value in addon.get("versions") or []}
 
-def add_artifact(kind, component_kind, name, version, source, target, platforms=None, upstream=None):
-    item = {
-        "type": kind,
-        "component": {"kind": component_kind, "name": name, "version": str(version)},
-        "source": source,
-        "target": target,
-    }
-    if platforms:
-        item["platforms"] = sorted(set(platforms))
-    if upstream and upstream != source:
-        item["upstream"] = upstream
+def add_artifact(kind, component_kind, name, version, target, platforms):
+    item = {"type": kind,
+            "component": {"kind": component_kind, "name": name, "version": str(version)},
+            "target": target, "platforms": sorted(set(platforms))}
     artifacts.append(item)
 
 package_map = {
@@ -149,12 +135,10 @@ for component in sorted(os.listdir(resource_dir)):
                               for filename in ("configs.tar.gz", "charts.tgz"))
             if has_payload and component in package_map:
                 component_kind, name = package_map[component]
-                ref = f"{package_registry}/package-{name}:{version}"
-                package_groups.setdefault((component_kind, name, version, ref), []).append(platform)
+                package_groups.setdefault((component_kind, name, version), []).append(platform)
 
-for (component_kind, name, version, ref), platforms in sorted(package_groups.items()):
-    target = ref[len(package_registry) + 1:]
-    add_artifact("package-image", component_kind, name, version, ref, target, platforms)
+for (component_kind, name, version), platforms in sorted(package_groups.items()):
+    add_artifact("package-image", component_kind, name, version, f"package-{name}:{version}", platforms)
 
 images_lock = os.path.join(resource_dir, "images.lock")
 if not os.path.isfile(images_lock):
@@ -174,33 +158,24 @@ with open(images_lock, "r", encoding="utf-8") as stream:
         resource, version, arch, upstream, published = fields
         if resource not in allowed_versions or version not in allowed_versions[resource]:
             continue
-        source = published or upstream
-        if published and published.startswith(image_registry + "/"):
-            target = published[len(image_registry) + 1:]
+        if published and published.startswith(registry + "/"):
+            target = published[len(registry) + 1:]
         else:
-            target = target_image(upstream, image_registry)[len(image_registry) + 1:]
+            target = target_image(upstream, registry)[len(registry) + 1:]
         component_kind = {
             "k8s": "k8s",
             "calico": "cni",
             "k8s-extension": "k8s-extension",
             "kc-runtime": "kc-runtime",
         }.get(resource, "addon")
-        component_name = "calico" if resource == "calico" else resource
-        platform = f"linux/{arch}"
-        key = (target, platform)
-        previous = runtime_targets.get(key)
-        if previous:
-            if previous != source:
-                raise SystemExit(
-                    f"conflicting runtime image source for {target} {platform}: "
-                    f"{previous} != {source}"
-                )
-            continue
-        runtime_targets[key] = source
-        add_artifact(
-            "runtime-image", component_kind, component_name, version,
-            source, target, [platform], upstream,
-        )
+        previous, _, _, _, platforms = runtime_targets.setdefault(
+            target, (upstream, component_kind, resource, version, set()))
+        if previous != upstream:
+            raise SystemExit(f"conflicting runtime image source for {target}: {previous} != {upstream}")
+        platforms.add(f"linux/{arch}")
+
+for target, (_, component_kind, resource, version, platforms) in sorted(runtime_targets.items()):
+    add_artifact("runtime-image", component_kind, resource, version, target, platforms)
 
 if include_bootstrap:
     bootstrap = build.get("bootstrap") or {}
@@ -218,8 +193,7 @@ if include_bootstrap:
     for name, version in bootstrap_refs:
         if not version:
             raise SystemExit(f"bootstrap.{name} version is required")
-        ref = f"{package_registry}/package-{name}:{version}"
-        add_artifact("package-image", "bootstrap", name, version, ref, ref[len(package_registry) + 1:], architectures)
+        add_artifact("package-image", "bootstrap", name, version, f"package-{name}:{version}", architectures)
 
 artifacts.sort(key=lambda item: (
     item["type"], item["component"]["kind"], item["component"]["name"],
@@ -232,7 +206,7 @@ document = {
         "name": "kubeclipper-resources",
         "version": str(build.get("release") or "development"),
     },
-    "registries": {"package": package_registry, "image": image_registry},
+    "registry": registry,
     "artifacts": artifacts,
 }
 with open(output, "w", encoding="utf-8") as stream:

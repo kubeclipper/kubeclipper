@@ -320,7 +320,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp)
     inventory = dest / "kc-build-manifest/release-manifest.yaml"
     inventory.parent.mkdir(parents=True)
-    inventory.write_text("registries:\n  package: ghcr.io/fixture\n")
+    inventory.write_text("registry: ghcr.io/fixture\n")
     log = dest / "build-flags"
     make = dest / "make"
     make.write_text('#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$GOLDFLAGS" "$KUBE_BUILD_PLATFORMS" > "$BUILD_LOG"\n')

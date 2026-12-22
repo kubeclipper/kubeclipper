@@ -145,10 +145,8 @@ for index, artifact in enumerate(document.get("artifacts") or []):
             raise ValueError(f"artifact[{index}] target is required")
         artifact_type = artifact.get("type")
         platforms = artifact.get("platforms") or []
-        if artifact_type == "runtime-image" and len(platforms) != 1:
-            raise ValueError("runtime-image must declare exactly one platform")
-        if artifact_type == "package-image" and not platforms:
-            raise ValueError("package-image platforms are required")
+        if artifact_type in ("runtime-image", "package-image") and not platforms:
+            raise ValueError(f"{artifact_type} platforms are required")
         if arch and platforms:
             if f"linux/{arch}" not in platforms:
                 continue

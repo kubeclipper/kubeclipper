@@ -127,18 +127,18 @@ type verifyTarget struct {
 
 func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) ([]verifyTarget, error) {
 	var plan []verifyTarget
-	for _, group := range groupArtifacts(manifest.Artifacts) {
-		selected := selectedArtifacts(group.Artifacts, opts.Arch)
-		if len(selected) == 0 {
-			continue
-		}
-		target, options := targets.destination(selected[0])
+	selected, err := manifest.SelectedArtifacts(opts.Arch)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range selected {
+		target, options := targets.destination(a)
 		parsed := crane.GetOptions(options...)
 		ref, err := name.ParseReference(target, parsed.Name...)
 		if err != nil {
 			return nil, err
 		}
-		evidence, err := localEvidence(group, opts.Bundle)
+		evidence, err := localEvidence(a, opts.Bundle)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target, err)
 		}
@@ -146,21 +146,7 @@ func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) 
 		if err != nil {
 			return nil, err
 		}
-		entry := verifyTarget{ref: ref, target: target, artifact: selected[0], puller: puller, evidence: evidence}
-		switch {
-		case len(selected[0].Platforms) == 0:
-			entry.platforms = []string{""}
-		case opts.Arch != ArchAll:
-			entry.platforms = []string{"linux/" + opts.Arch}
-		default:
-			for _, a := range selected {
-				entry.platforms = append(entry.platforms, a.Platforms...)
-			}
-		}
-		plan = append(plan, entry)
-	}
-	if len(plan) == 0 {
-		return nil, fmt.Errorf("no release artifacts selected for %s", opts.Arch)
+		plan = append(plan, verifyTarget{ref: ref, target: target, artifact: a, puller: puller, evidence: evidence, platforms: a.selectedPlatforms(opts.Arch)})
 	}
 	return plan, nil
 }
@@ -204,29 +190,28 @@ type expectedContent struct {
 	multiPlatform bool
 }
 
-func localEvidence(g artifactGroup, bundle *Bundle) (expectedContent, error) {
-	e := expectedContent{children: map[string]string{}, multiPlatform: len(g.Artifacts) > 1 || len(g.Artifacts[0].Platforms) > 1}
+func localEvidence(a Artifact, bundle *Bundle) (expectedContent, error) {
+	e := expectedContent{children: map[string]string{}, multiPlatform: len(a.Platforms) > 1}
 	if bundle != nil {
-		local, err := bundle.source(g.Target)
+		local, err := bundle.source(a.Target)
 		if err != nil {
 			return e, err
 		}
-		if _, _, err = validateSource(local, g.Artifacts, ArchAll); err != nil {
+		if _, _, err = validateSource(local, a, ArchAll); err != nil {
 			return e, err
 		}
 		e.root = local.Digest.String()
-		for _, a := range g.Artifacts {
-			for _, platform := range a.Platforms {
-				digest := e.root
-				if local.index != nil {
-					child, err := platformDescriptor(local.index, platform)
-					if err != nil {
-						return e, err
-					}
-					digest = child.Digest.String()
+
+		for _, platform := range a.Platforms {
+			digest := e.root
+			if local.index != nil {
+				child, err := platformDescriptor(local.index, platform)
+				if err != nil {
+					return e, err
 				}
-				e.children[platform] = digest
+				digest = child.Digest.String()
 			}
+			e.children[platform] = digest
 		}
 	}
 	return e, nil

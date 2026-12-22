@@ -45,7 +45,7 @@ the offline Registry. Neither export nor import requires a container runtime.`,
 				return err
 			}
 			result, err := releasemanifest.Export(ctx, manifest, releasemanifest.ExportOptions{
-				Output: output, SourceOptions: source, Out: o.Out,
+				Output: output, ImageRegistry: opts.ImageRegistry, SourceOptions: source, Out: o.Out,
 			})
 			if err != nil {
 				return err

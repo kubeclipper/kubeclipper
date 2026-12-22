@@ -69,12 +69,13 @@ func (s *artifactSource) content() any {
 // mirror destinations and stable clients always retain the release tag.
 var candidateCoreRef string
 
-func (g artifactGroup) readRef() string {
+func (a Artifact) readRef(registry, images string) string {
+	ref := a.Destination(registry, images)
 	repo, _, staged := strings.Cut(candidateCoreRef, ":candidate-")
-	if staged && strings.HasPrefix(g.Source, repo+":") && strings.HasPrefix(g.Target, "package-kubeclipper:") {
+	if staged && strings.HasPrefix(ref, repo+":") && strings.HasPrefix(a.Target, "package-kubeclipper:") {
 		return candidateCoreRef
 	}
-	return g.Source
+	return ref
 }
 
 // ResolvePackage reads only the declared tag at the configured mirror and

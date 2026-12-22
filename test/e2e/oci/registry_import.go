@@ -55,7 +55,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 			APIVersion: release.APIVersion,
 			Kind:       release.Kind,
 			Metadata:   release.Metadata{Name: "oci-import-fixture", Version: version, SourceRevision: revision},
-			Registries: release.Registries{Package: sourceAddress, Image: sourceAddress},
+			Registry:   sourceAddress,
 		}
 		for _, artifact := range []struct{ name, version string }{{"kubeclipper", version}, {"registry", "3.1.1"}} {
 			path := filepath.Join(dir, artifact.name+".tar.gz")
@@ -70,9 +70,9 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 			Expect(err).NotTo(HaveOccurred())
 			sourceDigests[published.Transport.Ref] = indexDigest
 			manifest.Artifacts = append(manifest.Artifacts, release.Artifact{
-				Type:           release.ArtifactTypePackage,
-				Component:      release.Component{Kind: "bootstrap", Name: artifact.name, Version: artifact.version},
-				Source:         published.Transport.Ref,
+				Type:      release.ArtifactTypePackage,
+				Component: release.Component{Kind: "bootstrap", Name: artifact.name, Version: artifact.version},
+
 				Target:         strings.TrimPrefix(published.Transport.Ref, sourceAddress+"/"),
 				Platforms:      []string{release.PlatformAMD64},
 				SourceRevision: revision,
@@ -100,7 +100,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 					ref := target + "/" + artifact.Target
 					digest, err := crane.Digest(ref, crane.Insecure, crane.WithContext(ctx))
 					Expect(err).NotTo(HaveOccurred())
-					Expect(digest).To(Equal(sourceDigests[artifact.Source]))
+					Expect(digest).To(Equal(sourceDigests[sourceAddress+"/"+artifact.Target]))
 					image, err := crane.Pull(ref, crane.Insecure, crane.WithContext(ctx),
 						crane.WithPlatform(&containerv1.Platform{OS: "linux", Architecture: "amd64"}))
 					Expect(err).NotTo(HaveOccurred())
@@ -141,16 +141,18 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 
 		ginkgo.By("Rejecting a source package whose version differs from the declared tag")
 		broken.Artifacts[0].Target = "package-kubeclipper:" + broken.Artifacts[0].Component.Version
+		Expect(crane.Copy(sourceAddress+"/"+manifest.Artifacts[0].Target, sourceAddress+"/"+broken.Artifacts[0].Target, crane.Insecure, crane.WithContext(ctx))).To(Succeed())
 		brokenPath = writeManifest("wrong-identity.json", broken)
 		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 		Expect(string(output)).To(ContainSubstring("identity"))
-		Expect(string(output)).To(ContainSubstring(broken.Artifacts[0].Source))
+		Expect(string(output)).To(ContainSubstring(sourceAddress + "/" + broken.Artifacts[0].Target))
 
 		ginkgo.By("[1.1-09] Refusing to sync a missing artifact from the selected Registry")
 		missing := manifest
 		missing.Artifacts = append([]release.Artifact(nil), manifest.Artifacts...)
-		missing.Artifacts[0].Source += "-missing"
+		missing.Artifacts[0].Component.Version += "-missing"
+		missing.Artifacts[0].Target += "-missing"
 		missingPath := writeManifest("missing-artifact.json", missing)
 		assertSourceFailure := func(plan, sourceRef string, reason types.GomegaMatcher) {
 			result, runErr := run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", plan)
@@ -160,7 +162,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 			_, lookupErr := crane.Digest(offlineAddress+"/"+manifest.Artifacts[0].Target, crane.Insecure, crane.WithContext(ctx))
 			Expect(lookupErr).To(HaveOccurred(), "the failure must not publish an artifact from another source")
 		}
-		assertSourceFailure(missingPath, missing.Artifacts[0].Source, ContainSubstring("MANIFEST_UNKNOWN"))
+		assertSourceFailure(missingPath, sourceAddress+"/"+missing.Artifacts[0].Target, ContainSubstring("MANIFEST_UNKNOWN"))
 
 		ginkgo.By("Exporting both real archives and importing the release with its source Registry stopped")
 		output, err = run("export", "--manifest", plan, "--source-scheme", "http", "--output", dir)
@@ -172,7 +174,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		}
 		source.Close()
 		ginkgo.By("[1.1-09] Refusing to sync from the same source after the Registry is stopped")
-		assertSourceFailure(plan, manifest.Artifacts[0].Source, ContainSubstring("connection refused"))
+		assertSourceFailure(plan, sourceAddress+"/"+manifest.Artifacts[0].Target, ContainSubstring("connection refused"))
 		checkTransfer("import", offlineAddress, "--bundle", filepath.Join(dir, "kubeclipper-offline-"+version+".tar.gz"))
 	})
 })

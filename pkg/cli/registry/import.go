@@ -214,7 +214,7 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 			return err
 		}
 		for _, artifact := range selected {
-			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.Source, artifact.Destination(o.Target, o.ImageTarget))
+			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.Destination(manifest.Registry, o.ImageRegistry), artifact.Destination(o.Target, o.ImageTarget))
 		}
 		return nil
 	}
@@ -235,8 +235,8 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 		Config:        targetConfig,
 		ImageConfig:   imageConfig,
 		Out:           o.Out,
-		SourceOptions: sourceOptions,
-		Bundle:        bundle,
+		SourceOptions: sourceOptions, ImageRegistry: o.ImageRegistry,
+		Bundle: bundle,
 	})
 	if err != nil {
 		return err
@@ -272,21 +272,28 @@ func (o *ImportOptions) loadSource() (*releasemanifest.Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return manifest.WithRegistries(o.PackageRegistry, o.ImageRegistry)
+	if o.ImageRegistry != "" {
+		cfg := deliveryregistry.Config{Registry: o.ImageRegistry}
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+		o.ImageRegistry = cfg.Registry
+	}
+	return manifest.WithRegistry(o.PackageRegistry)
 }
 
 func (o *ImportOptions) sourceCraneOptions(ctx context.Context, m *releasemanifest.Manifest) ([]crane.Option, error) {
 	if o.SourceUser != "" || o.SourcePassword != "" {
-		packageHost, _ := deliveryregistry.SplitPrefix(m.Registries.Package)
-		imageHost, _ := deliveryregistry.SplitPrefix(m.Registries.Image)
-		if packageHost != imageHost {
+		packageHost, _ := deliveryregistry.SplitPrefix(m.Registry)
+		imageHost, _ := deliveryregistry.SplitPrefix(o.ImageRegistry)
+		if o.ImageRegistry != "" && packageHost != imageHost {
 			return nil, fmt.Errorf("source credentials require a shared package and runtime registry host")
 		}
 	}
 	if !o.SourceFiles.Specified() {
 		return sourceRegistryOptions(ctx, o.SourceUser, o.SourcePassword)
 	}
-	cfg, err := o.SourceFiles.Resolve(m.Registries.Package)
+	cfg, err := o.SourceFiles.Resolve(m.Registry)
 	if err != nil {
 		return nil, err
 	}

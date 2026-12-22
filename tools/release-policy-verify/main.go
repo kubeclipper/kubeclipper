@@ -27,11 +27,8 @@ const officialRegistryPrefix = "ghcr.io/kubeclipper"
 type buildManifest struct {
 	Release       string   `json:"release"`
 	Architectures []string `json:"architectures"`
-	Registries    struct {
-		Package string `json:"package"`
-		Image   string `json:"image"`
-	} `json:"registries"`
-	Bootstrap struct {
+	Registry      string   `json:"registry"`
+	Bootstrap     struct {
 		KubeClipperVersion string `json:"kubeclipperVersion"`
 		EtcdVersion        string `json:"etcdVersion"`
 		ConsoleVersion     string `json:"consoleVersion"`
@@ -140,7 +137,6 @@ func verifyEmbeddedInventory(build *buildManifest, assembledPath string) error {
 func inventoryEntries(manifest *releasemanifest.Manifest) []releasemanifest.Artifact {
 	entries := append([]releasemanifest.Artifact(nil), manifest.Artifacts...)
 	for i := range entries {
-		entries[i].Source = entries[i].Target
 		entries[i].SourceRevision = ""
 	}
 	sort.Slice(entries, func(i, j int) bool {
@@ -203,7 +199,7 @@ func verifyReleaseFoundation(manifest *buildManifest, policy *deliveryapis.Suppo
 	if err := verifyReleaseArchitectures(manifest.Architectures); err != nil {
 		return err
 	}
-	if err := verifyReleaseRegistries(manifest); err != nil {
+	if err := verifyReleaseRegistry(manifest); err != nil {
 		return err
 	}
 	if err := verifyReleaseVersions(manifest); err != nil {
@@ -307,12 +303,9 @@ func verifyReleaseVersions(manifest *buildManifest) error {
 	return nil
 }
 
-func verifyReleaseRegistries(manifest *buildManifest) error {
-	if manifest.Registries.Package != officialRegistryPrefix {
+func verifyReleaseRegistry(manifest *buildManifest) error {
+	if manifest.Registry != officialRegistryPrefix {
 		return fmt.Errorf("release package Registry must be %s", officialRegistryPrefix)
-	}
-	if manifest.Registries.Image != officialRegistryPrefix {
-		return fmt.Errorf("release image Registry must be %s", officialRegistryPrefix)
 	}
 	return nil
 }

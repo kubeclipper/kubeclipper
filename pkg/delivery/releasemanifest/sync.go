@@ -41,18 +41,13 @@ type SyncOptions struct {
 	ImageConfig   *registryconfig.Config
 	Out           io.Writer
 	SourceOptions []crane.Option
+	ImageRegistry string // Optional runtime source override for split mirrors.
 	Bundle        *Bundle
 }
 
 type SyncResult struct {
 	Copied  int
 	Skipped int
-}
-
-type artifactGroup struct {
-	Source    string
-	Target    string
-	Artifacts []Artifact
 }
 
 // Destination preserves the inventory path when runtime images use a separate mirror.
@@ -115,7 +110,8 @@ func (t mirrorTargets) destination(a Artifact) (string, []crane.Option) {
 }
 
 type syncTarget struct {
-	group       artifactGroup
+	artifact    Artifact
+	source      string
 	destination string
 	opts        []crane.Option
 	expected    string
@@ -127,15 +123,15 @@ func (t *syncTarget) resolve(options *SyncOptions, sourceOpts []crane.Option) er
 	var source *artifactSource
 	var err error
 	if options.Bundle != nil {
-		source, err = options.Bundle.source(t.group.Target)
+		source, err = options.Bundle.source(t.artifact.Target)
 	} else {
-		source, err = remoteSource(t.group.readRef(), sourceOpts)
+		source, err = remoteSource(t.source, sourceOpts)
 	}
 	if err == nil {
-		t.expected, t.content, err = validateSource(source, t.group.Artifacts, options.Arch)
+		t.expected, t.content, err = validateSource(source, t.artifact, options.Arch)
 	}
 	if err != nil {
-		return fmt.Errorf("validate source %s: %w", t.group.Source, err)
+		return fmt.Errorf("validate source %s: %w", t.source, err)
 	}
 	return nil
 }
@@ -189,9 +185,9 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 		return result, err
 	}
 	var plan []syncTarget
-	for _, group := range groupArtifacts(selected) {
-		dest, opts := targets.destination(group.Artifacts[0])
-		item := syncTarget{group: group, destination: dest, opts: opts, status: "not-run"}
+	for _, a := range selected {
+		dest, opts := targets.destination(a)
+		item := syncTarget{artifact: a, source: a.readRef(manifest.Registry, options.ImageRegistry), destination: dest, opts: opts, status: "not-run"}
 		plan = append(plan, item)
 	}
 
@@ -242,7 +238,7 @@ func (t *syncTarget) run(ctx context.Context, options *SyncOptions, sourceOpts [
 		return fmt.Errorf("inspect target %s: %w", t.destination, err)
 	}
 	matches := exists && actual == t.expected
-	if exists && !matches && options.Arch != ArchAll && len(t.group.Artifacts[0].Platforms) != 0 {
+	if exists && !matches && options.Arch != ArchAll && len(t.artifact.Platforms) != 0 {
 		matches, err = t.matchesPlatform(options.Arch, actual)
 		if err != nil {
 			return err
@@ -258,7 +254,7 @@ func (t *syncTarget) run(ctx context.Context, options *SyncOptions, sourceOpts [
 	// A canceled request can have committed. Reconcile on the next import.
 	t.status = "unknown"
 	if err = writeContent(t.destination, t.content, t.opts); err != nil {
-		return fmt.Errorf("copy %s to %s: %w", t.group.Source, t.destination, err)
+		return fmt.Errorf("copy %s to %s: %w", t.source, t.destination, err)
 	}
 	actual, exists, err = destinationDigest(t.destination, t.opts)
 	if err != nil {
@@ -284,16 +280,9 @@ func (t *syncTarget) checkExisting(ctx context.Context, actual, arch string) err
 		return err
 	}
 	target := verifyTarget{ref: ref, target: t.destination, puller: puller, evidence: expectedContent{root: actual}}
-	if arch != ArchAll && len(t.group.Artifacts[0].Platforms) != 0 {
-		target.platforms = []string{"linux/" + arch}
+	target.platforms = t.artifact.selectedPlatforms(arch)
+	if arch != ArchAll && len(t.artifact.Platforms) > 0 {
 		target.evidence.children = map[string]string{target.platforms[0]: t.expected}
-	} else {
-		for _, a := range t.group.Artifacts {
-			target.platforms = append(target.platforms, a.Platforms...)
-		}
-		if len(target.platforms) == 0 {
-			target.platforms = []string{""}
-		}
 	}
 	for _, item := range target.check(ctx, VerifyOptions{Arch: arch}, make(map[name.Digest]blobCheck)) {
 		if len(item.Issues) != 0 {
@@ -327,64 +316,41 @@ func byDigest(ref, digest string, opts []crane.Option) (*artifactSource, error) 
 	return remoteSource(parsed.Context().Digest(digest).Name(), opts)
 }
 
-func groupArtifacts(artifacts []Artifact) []artifactGroup {
-	groups := make(map[string]*artifactGroup)
-	for i := range artifacts {
-		artifact := &artifacts[i]
-		key := artifact.Source + "\x00" + artifact.Target
-		group := groups[key]
-		if group == nil {
-			group = &artifactGroup{Source: artifact.Source, Target: artifact.Target}
-			groups[key] = group
-		}
-		group.Artifacts = append(group.Artifacts, *artifact)
-	}
-	result := make([]artifactGroup, 0, len(groups))
-	for _, group := range groups {
-		result = append(result, *group)
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Target < result[j].Target })
-	return result
-}
-
-// SelectedArtifacts includes platform-independent charts in every architecture.
+// SelectedArtifacts includes platform-independent charts and preserves stable report ordering.
 func (m *Manifest) SelectedArtifacts(arch string) ([]Artifact, error) {
-	selected := selectedArtifacts(m.Artifacts, arch)
-	if len(selected) == 0 {
+	result := make([]Artifact, 0, len(m.Artifacts))
+	for _, a := range m.Artifacts {
+		if arch == ArchAll || len(a.Platforms) == 0 || slices.Contains(a.Platforms, "linux/"+arch) {
+			result = append(result, a)
+		}
+	}
+	if len(result) == 0 {
 		return nil, fmt.Errorf("no release artifacts selected for %s", arch)
 	}
-	return selected, nil
+	sort.Slice(result, func(i, j int) bool { return result[i].Target < result[j].Target })
+	return result, nil
 }
 
-func selectedArtifacts(artifacts []Artifact, arch string) []Artifact {
-	if arch == ArchAll {
-		return artifacts
+func (a Artifact) selectedPlatforms(arch string) []string {
+	if len(a.Platforms) == 0 {
+		return []string{""}
 	}
-	platform := "linux/" + arch
-	result := make([]Artifact, 0, len(artifacts))
-	for i := range artifacts {
-		artifact := &artifacts[i]
-		if len(artifact.Platforms) == 0 || containsString(artifact.Platforms, platform) {
-			result = append(result, *artifact)
-		}
+	if arch != ArchAll {
+		return []string{"linux/" + arch}
 	}
-	return result
+	return a.Platforms
 }
 
-func validateSource(source *artifactSource, artifacts []Artifact, arch string) (string, any, error) {
-	if arch != ArchAll && len(artifacts[0].Platforms) > 0 {
-		return source.validatedImage(&artifacts[0], "linux/"+arch)
+func validateSource(source *artifactSource, a Artifact, arch string) (string, any, error) {
+	if arch != ArchAll && len(a.Platforms) > 0 {
+		return source.validatedImage(&a, "linux/"+arch)
 	}
-	// A package lists its platforms together. Runtime images use one entry per platform.
-	for i := range artifacts {
-		a := &artifacts[i]
-		if !source.MediaType.IsIndex() && (len(artifacts) > 1 || len(a.Platforms) > 1) {
-			return "", nil, fmt.Errorf("single image does not contain all requested platforms")
-		}
-		for _, platform := range a.Platforms {
-			if _, _, err := source.validatedImage(a, platform); err != nil {
-				return "", nil, err
-			}
+	if !source.MediaType.IsIndex() && len(a.Platforms) > 1 {
+		return "", nil, fmt.Errorf("single image does not contain all requested platforms")
+	}
+	for _, platform := range a.Platforms {
+		if _, _, err := source.validatedImage(&a, platform); err != nil {
+			return "", nil, err
 		}
 	}
 	if source.MediaType.IsIndex() {
@@ -530,10 +496,6 @@ func writeContent(reference string, content any, options []crane.Option) error {
 	default:
 		return fmt.Errorf("unsupported source content %T", content)
 	}
-}
-
-func containsString(values []string, value string) bool {
-	return slices.Contains(values, value)
 }
 
 func writeStatus(out io.Writer, status, reference, digest string) {
