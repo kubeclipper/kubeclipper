@@ -123,8 +123,14 @@ type syncTarget struct {
 	status      string
 }
 
-func (t *syncTarget) resolve(m *Manifest, options *SyncOptions, sourceOpts []crane.Option) error {
-	source, err := m.readSource(t.group, options.Arch, sourceOpts, options.Bundle)
+func (t *syncTarget) resolve(options *SyncOptions, sourceOpts []crane.Option) error {
+	var source *artifactSource
+	var err error
+	if options.Bundle != nil {
+		source, err = options.Bundle.source(t.group.Target)
+	} else {
+		source, err = remoteSource(t.group.readRef(), sourceOpts)
+	}
 	if err == nil {
 		t.expected, t.content, err = validateSource(source, t.group.Artifacts, options.Arch)
 	}
@@ -147,9 +153,6 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 		return result, fmt.Errorf("jobs cannot be negative")
 	}
 	if err := manifest.Validate(); err != nil {
-		return result, err
-	}
-	if err := manifest.checkLock(); err != nil {
 		return result, err
 	}
 	options.Registry = strings.TrimRight(strings.TrimSpace(options.Registry), "/")
@@ -185,19 +188,13 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 	for _, group := range groupArtifacts(manifest.Artifacts) {
 		group.Artifacts = selectedArtifacts(group.Artifacts, options.Arch)
 		if len(group.Artifacts) == 0 {
-			if manifest.Locked() || options.Bundle != nil {
+			if options.Bundle != nil {
 				return result, fmt.Errorf("%s missing requested platform linux/%s", group.Target, options.Arch)
 			}
 			continue
 		}
 		dest, opts := targets.destination(group.Artifacts[0])
 		item := syncTarget{group: group, destination: dest, opts: opts, status: "not-run"}
-		// Freeze the entire locked selection before any worker can write.
-		if manifest.Locked() {
-			if err := item.resolve(manifest, &options, sourceOptions); err != nil {
-				return result, err
-			}
-		}
 		plan = append(plan, item)
 	}
 
@@ -212,7 +209,7 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 			if err := workCtx.Err(); err != nil {
 				return err
 			}
-			err := item.run(workCtx, manifest, &options, sourceOptions)
+			err := item.run(workCtx, &options, sourceOptions)
 			item.content = nil
 			if options.Jobs <= 1 {
 				writeStatus(options.Out, item.status, item.destination, item.expected)
@@ -238,12 +235,10 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 	return result, ctx.Err()
 }
 
-func (t *syncTarget) run(ctx context.Context, m *Manifest, options *SyncOptions, sourceOpts []crane.Option) error {
+func (t *syncTarget) run(ctx context.Context, options *SyncOptions, sourceOpts []crane.Option) error {
 	t.status = "failed"
-	if t.content == nil {
-		if err := t.resolve(m, options, sourceOpts); err != nil {
-			return err
-		}
+	if err := t.resolve(options, sourceOpts); err != nil {
+		return err
 	}
 	actual, exists, err := destinationDigest(t.destination, t.opts)
 	if err != nil {
@@ -251,7 +246,7 @@ func (t *syncTarget) run(ctx context.Context, m *Manifest, options *SyncOptions,
 	}
 	matches := exists && actual == t.expected
 	if exists && !matches && options.Arch != ArchAll && len(t.group.Artifacts[0].Platforms) != 0 {
-		matches, err = t.matchesPlatform(m, options.Arch, actual)
+		matches, err = t.matchesPlatform(options.Arch, actual)
 		if err != nil {
 			return err
 		}
@@ -312,11 +307,7 @@ func (t *syncTarget) checkExisting(ctx context.Context, actual, arch string) err
 }
 
 // Preserve a complete index when it already satisfies a single-platform request.
-// A locked mirror must match either the approved root or the selected image.
-func (t *syncTarget) matchesPlatform(m *Manifest, arch, actual string) (bool, error) {
-	if entry := m.locked(t.group.Target); entry != nil {
-		return actual == entry.RootDigest, nil
-	}
+func (t *syncTarget) matchesPlatform(arch, actual string) (bool, error) {
 	root, err := byDigest(t.destination, actual, t.opts)
 	if err != nil {
 		return false, fmt.Errorf("inspect target %s@%s: %w", t.destination, actual, err)
@@ -378,11 +369,8 @@ func selectedArtifacts(artifacts []Artifact, arch string) []Artifact {
 func validateSource(descriptor *artifactSource, artifacts []Artifact, arch string) (digest string, content any, err error) {
 	isIndex := descriptor.MediaType == types.OCIImageIndex || descriptor.MediaType == types.DockerManifestList
 	if arch == ArchAll || len(artifacts[0].Platforms) == 0 {
-		if artifacts[0].Type != ArtifactTypeRuntime && artifacts[0].Digest != "" && descriptor.Digest.String() != artifacts[0].Digest {
-			return "", nil, fmt.Errorf("digest mismatch: manifest=%s source=%s", artifacts[0].Digest, descriptor.Digest)
-		}
 		if artifacts[0].Type == ArtifactTypeRuntime {
-			if validationErr := validateRuntimeDigests(descriptor, artifacts); validationErr != nil {
+			if validationErr := validateRuntimePlatforms(descriptor, artifacts); validationErr != nil {
 				return "", nil, validationErr
 			}
 		}
@@ -401,14 +389,11 @@ func validateSource(descriptor *artifactSource, artifacts []Artifact, arch strin
 
 	platform := "linux/" + arch
 	if !isIndex {
-		if artifacts[0].Digest != "" && descriptor.Digest.String() != artifacts[0].Digest {
-			return "", nil, fmt.Errorf("digest mismatch: manifest=%s source=%s", artifacts[0].Digest, descriptor.Digest)
-		}
 		image, imageErr := descriptor.Image()
 		if imageErr == nil && artifacts[0].Type == ArtifactTypePackage {
 			imageErr = validateImageIdentity(image, &artifacts[0], platform)
-		} else if imageErr == nil && artifacts[0].Type == ArtifactTypeRuntime && artifacts[0].Digest == "" {
-			imageErr = validateImagePlatform(image, &artifacts[0], platform)
+		} else if imageErr == nil && artifacts[0].Type == ArtifactTypeRuntime {
+			imageErr = validateImagePlatform(image, platform)
 		}
 		return descriptor.Digest.String(), image, imageErr
 	}
@@ -420,22 +405,16 @@ func validateSource(descriptor *artifactSource, artifacts []Artifact, arch strin
 	if err != nil {
 		return "", nil, err
 	}
-	if artifacts[0].Type == ArtifactTypeRuntime && artifacts[0].Digest != "" && child.Digest.String() != artifacts[0].Digest {
-		return "", nil, fmt.Errorf("platform %s digest mismatch: manifest=%s source=%s", platform, artifacts[0].Digest, child.Digest)
-	}
 	image, err := index.Image(child.Digest)
 	if err != nil {
 		return "", nil, err
 	}
-	if artifacts[0].Type == ArtifactTypeRuntime && artifacts[0].Digest == "" {
-		if err := validateImagePlatform(image, &artifacts[0], platform); err != nil {
+	if artifacts[0].Type == ArtifactTypeRuntime {
+		if err := validateImagePlatform(image, platform); err != nil {
 			return "", nil, err
 		}
 	}
 	if artifacts[0].Type == ArtifactTypePackage {
-		if artifacts[0].Digest != "" && descriptor.Digest.String() != artifacts[0].Digest {
-			return "", nil, fmt.Errorf("index digest mismatch: manifest=%s source=%s", artifacts[0].Digest, descriptor.Digest)
-		}
 		if err := validateImageIdentity(image, &artifacts[0], platform); err != nil {
 			return "", nil, err
 		}
@@ -443,19 +422,16 @@ func validateSource(descriptor *artifactSource, artifacts []Artifact, arch strin
 	return child.Digest.String(), image, nil
 }
 
-func validateRuntimeDigests(descriptor *artifactSource, artifacts []Artifact) error {
+func validateRuntimePlatforms(descriptor *artifactSource, artifacts []Artifact) error {
 	if descriptor.MediaType != types.OCIImageIndex && descriptor.MediaType != types.DockerManifestList {
-		if len(artifacts) != 1 || (artifacts[0].Digest != "" && descriptor.Digest.String() != artifacts[0].Digest) {
-			return fmt.Errorf("runtime image digest mismatch")
+		if len(artifacts) != 1 {
+			return fmt.Errorf("runtime image does not contain all requested platforms")
 		}
-		if artifacts[0].Digest == "" {
-			image, err := descriptor.Image()
-			if err != nil {
-				return err
-			}
-			return validateImagePlatform(image, &artifacts[0], artifacts[0].Platforms[0])
+		image, err := descriptor.Image()
+		if err != nil {
+			return err
 		}
-		return nil
+		return validateImagePlatform(image, artifacts[0].Platforms[0])
 	}
 	index, err := descriptor.ImageIndex()
 	if err != nil {
@@ -467,17 +443,12 @@ func validateRuntimeDigests(descriptor *artifactSource, artifacts []Artifact) er
 		if err != nil {
 			return err
 		}
-		if artifact.Digest != "" && child.Digest.String() != artifact.Digest {
-			return fmt.Errorf("platform %s digest mismatch: manifest=%s source=%s", artifact.Platforms[0], artifact.Digest, child.Digest)
+		image, err := index.Image(child.Digest)
+		if err != nil {
+			return err
 		}
-		if artifact.Digest == "" {
-			image, err := index.Image(child.Digest)
-			if err != nil {
-				return err
-			}
-			if err := validateImagePlatform(image, artifact, artifact.Platforms[0]); err != nil {
-				return err
-			}
+		if err := validateImagePlatform(image, artifact.Platforms[0]); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -533,7 +504,7 @@ func validateImageIdentity(image v1.Image, artifact *Artifact, platform string) 
 	return nil
 }
 
-func validateImagePlatform(image v1.Image, artifact *Artifact, platform string) error {
+func validateImagePlatform(image v1.Image, platform string) error {
 	config, err := image.ConfigFile()
 	if err != nil {
 		return err

@@ -47,7 +47,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/oauth"
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
-	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
@@ -888,7 +887,7 @@ func TestRunDeployRequiresRecoveryFileBeforeWritingCertificates(t *testing.T) {
 	}
 
 	d := NewDeployOptions(options.IOStreams{})
-	if err := d.deployRelease(&releasemanifest.Manifest{}); err == nil || !strings.Contains(err.Error(), "save deployment recovery config") {
+	if err := d.RunDeploy(); err == nil || !strings.Contains(err.Error(), "save deployment recovery config") {
 		t.Fatalf("RunDeploy() error = %v, want recovery config write error", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, options.DefaultPath)); !os.IsNotExist(err) {

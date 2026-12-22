@@ -43,7 +43,6 @@ func TestManifestRegistrySelectionPreservesContentIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release/"+original.Target, resolved.Artifacts[0].Source)
 	require.Equal(t, original, manifest.Artifacts[0])
-	require.Equal(t, original.Digest, resolved.Artifacts[0].Digest)
 	require.Equal(t, original.Platforms, resolved.Artifacts[0].Platforms)
 	resolved, err = manifest.WithRegistry("docker.io/kubeclipper")
 	require.NoError(t, err)
@@ -59,7 +58,6 @@ func TestEmbeddedManifestUsesTagsWithoutReleaseHashes(t *testing.T) {
 	require.NotEmpty(t, manifest.Artifacts)
 	require.Equal(t, manifest.Metadata.Version, manifest.BootstrapKubeClipperArtifact().Component.Version)
 	for _, artifact := range manifest.Artifacts {
-		require.Empty(t, artifact.Digest)
 		require.Empty(t, artifact.SourceRevision)
 		require.Contains(t, artifact.Target, ":")
 		require.NotContains(t, artifact.Target, "@")

@@ -55,8 +55,6 @@ def main():
     with open(sys.argv[3], "w", encoding="utf-8") as target:
         for artifact in selected:
             source = artifact["source"]
-            if artifact.get("digest") and "@" not in source:
-                source += "@" + artifact["digest"]
             if artifact["type"] == "runtime-image":
                 destination = target_image(artifact["upstream"], registry)
             else:

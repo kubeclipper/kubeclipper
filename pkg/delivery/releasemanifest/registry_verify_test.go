@@ -13,18 +13,17 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
 
 	registryconfig "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 )
 
 func TestVerifyLocalPlatformEvidence(t *testing.T) {
 	m, src, shutdown := bundleSourceFixture(t)
-	lock, err := m.Qualify(src)
+	files, err := Export(t.Context(), m, ExportOptions{Output: t.TempDir(), SourceOptions: src})
 	require.NoError(t, err)
-	data, err := yaml.Marshal(lock)
+	bundle, err := OpenBundle(t.Context(), files.Bundle)
 	require.NoError(t, err)
-	require.NoError(t, m.BindLock(data))
+	defer bundle.Close()
 	target := httptest.NewServer(registryserver.New())
 	defer target.Close()
 	prefix := strings.TrimPrefix(target.URL, "http://") + "/kc"
@@ -32,11 +31,11 @@ func TestVerifyLocalPlatformEvidence(t *testing.T) {
 	_, err = Sync(t.Context(), m, &SyncOptions{Registry: prefix, Config: cfg, Arch: ArchAMD64, SourceOptions: src})
 	require.NoError(t, err)
 	shutdown()
-	opts := VerifyOptions{Config: cfg, Arch: ArchAMD64}
+	opts := VerifyOptions{Config: cfg, Arch: ArchAMD64, Bundle: bundle}
 	report, err := Verify(t.Context(), m, opts)
 	require.NoError(t, err)
 	require.True(t, report.OK(), "%+v", report.Items)
-	require.Equal(t, lock.Artifacts[0].Platforms[0].Digest, report.Items[0].ActualDigest)
+	require.Equal(t, report.Items[0].ExpectedDigest, report.Items[0].ActualDigest)
 	ref := prefix + "/" + m.Artifacts[0].Target
 	original, err := crane.Pull(ref, crane.Insecure)
 	require.NoError(t, err)
@@ -46,13 +45,16 @@ func TestVerifyLocalPlatformEvidence(t *testing.T) {
 	require.Equal(t, "conflict", report.Items[0].Status)
 	require.Equal(t, 2, report.Counts["matched"])
 	require.NoError(t, crane.Push(original, ref, crane.Insecure))
-	m.lock = nil
+	opts.Bundle = nil
 	m.Artifacts = m.Artifacts[:1]
-	m.Artifacts[0].Digest = lock.Artifacts[0].RootDigest
 	report, err = Verify(t.Context(), m, opts)
 	require.NoError(t, err)
-	require.Equal(t, "unresolved", report.Items[0].Status)
-	m.Artifacts[0].Digest = lock.Artifacts[0].Platforms[0].Digest
+	require.True(t, report.OK())
+	require.Empty(t, report.Items[0].ExpectedDigest)
+	opts.Arch = ArchARM64
+	report, err = Verify(t.Context(), m, opts)
+	require.NoError(t, err)
+	require.Equal(t, "conflict", report.Items[0].Status)
 	opts.Arch = ArchAll
 	report, err = Verify(t.Context(), m, opts)
 	require.NoError(t, err)
@@ -91,9 +93,6 @@ func TestVerifyIndexSelection(t *testing.T) {
 				p := &v1.Platform{OS: "linux", Architecture: ArchAMD64, Variant: variant}
 				idx = mutate.AppendManifests(idx, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: p}})
 			}
-			d, err := idx.Digest()
-			require.NoError(t, err)
-			a.Digest = d.String()
 			require.NoError(t, writeContent(prefix+"/"+a.Target, idx, []crane.Option{crane.Insecure}))
 			r, err := Verify(t.Context(), m, VerifyOptions{Config: cfg, Arch: ArchAMD64})
 			require.NoError(t, err)
@@ -109,13 +108,11 @@ func TestVerifyDeepDetectsSameSizeDamageAndReadFailure(t *testing.T) {
 	a := &m.Artifacts[0]
 	a.Platforms = []string{PlatformAMD64}
 	img := bundleTestImage(t, ArchAMD64)
-	d, err := img.Digest()
-	require.NoError(t, err)
-	a.Digest = d.String()
 	reg := registryserver.New()
 	var failure atomic.Int32
+	failure.Store(-1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+		if failure.Load() >= 0 && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
 			if failure.Load() != 0 {
 				http.Error(w, "unavailable", http.StatusForbidden)
 				return
@@ -136,6 +133,7 @@ func TestVerifyDeepDetectsSameSizeDamageAndReadFailure(t *testing.T) {
 	r, err := Verify(t.Context(), m, opts)
 	require.NoError(t, err)
 	require.True(t, r.OK())
+	failure.Store(0)
 	opts.Deep = true
 	r, err = Verify(t.Context(), m, opts)
 	require.NoError(t, err)
@@ -172,12 +170,6 @@ func TestSplitMirrorRejectsOverlappingTargetsBeforeAccess(t *testing.T) {
 
 func TestVerifyOfflineSplitRegistry(t *testing.T) {
 	m, src, shutdown := bundleSourceFixture(t)
-	m.Metadata.LockRequired = true
-	lock, err := m.Qualify(src)
-	require.NoError(t, err)
-	data, err := yaml.Marshal(lock)
-	require.NoError(t, err)
-	require.NoError(t, m.BindLock(data))
 	files, err := Export(t.Context(), m, ExportOptions{Output: t.TempDir(), SourceOptions: src})
 	require.NoError(t, err)
 	shutdown()
@@ -222,7 +214,7 @@ func TestVerifyOfflineSplitRegistry(t *testing.T) {
 	reopened, err := OpenBundle(t.Context(), reexport.Bundle)
 	require.NoError(t, err)
 	defer reopened.Close()
-	require.Equal(t, data, reopened.lockData)
+	require.Equal(t, local, reopened.Manifest)
 	writes.Store(0)
 	blobReads.Store(0)
 	opts := VerifyOptions{Config: packages, ImageConfig: images, Bundle: bundle, Arch: ArchAll}

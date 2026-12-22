@@ -90,7 +90,7 @@ func TestRejectNonGzipLayer(t *testing.T) {
 	require.NoError(t, err)
 	config, err := img.RawConfigFile()
 	require.NoError(t, err)
-	manifest.Layers[0].MediaType = types.OCILayerZStd
+	manifest.Layers[0].MediaType = types.OCIUncompressedLayer
 	_, err = packageimage.Parse(manifest, config)
 	require.EqualError(t, err, "invalid package layer 0")
 }

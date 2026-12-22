@@ -11,7 +11,6 @@ package releasemanifest
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -67,9 +66,6 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 	if err != nil {
 		return result, err
 	}
-	if err = manifest.checkLock(); err != nil {
-		return result, err
-	}
 	workspace, err := os.MkdirTemp("", "kc-export-")
 	if err != nil {
 		return result, err
@@ -102,18 +98,8 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 	if checkErr := full.WriteFile(bundleManifestFile, data, bundlePrivateMode); checkErr != nil {
 		return result, checkErr
 	}
-	if manifest.lock != nil {
-		for _, dir := range []layout.Path{small, full} {
-			if err = dir.WriteFile(LockFile, manifest.lockData, bundlePrivateMode); err != nil {
-				return result, err
-			}
-		}
-		if err = small.WriteFile(bundleManifestFile, data, bundlePrivateMode); err != nil {
-			return result, err
-		}
-	}
 	// Write the small bootstrap archive first so it is available independently.
-	if checkErr := writeRegistryBundle(ctx, string(small), result.RegistryBundle, registryTarget, registry.Digest, manifest.lockData); checkErr != nil {
+	if checkErr := writeRegistryBundle(ctx, string(small), result.RegistryBundle, registryTarget, registry.Digest); checkErr != nil {
 		return result, checkErr
 	}
 	if checkErr := writeBundleArchive(ctx, string(full), result.Bundle); checkErr != nil {
@@ -127,7 +113,7 @@ func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, s
 		if checkErr := ctx.Err(); checkErr != nil {
 			return checkErr
 		}
-		root, err := manifest.readSource(group, ArchAll, sourceOptions, nil)
+		root, err := remoteSource(group.readRef(), sourceOptions)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", group.Target, err)
 		}
@@ -195,7 +181,7 @@ func checkExportPaths(result ExportResult) error {
 	return nil
 }
 
-func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected v1.Hash, lock []byte) error {
+func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected v1.Hash) error {
 	if _, err := os.Lstat(output); os.IsNotExist(err) {
 		if writeErr := writeBundleArchive(ctx, dir, output); !errors.Is(writeErr, os.ErrExist) {
 			return writeErr
@@ -210,9 +196,6 @@ func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected 
 		return fmt.Errorf("reuse Registry bundle %s: %w", output, err)
 	}
 	defer bundle.Close()
-	if !bytes.Equal(lock, bundle.lockData) {
-		return fmt.Errorf("registry bundle %s release lock mismatch", output)
-	}
 	index, err := bundle.path.ImageIndex()
 	if err != nil {
 		return err
@@ -249,28 +232,11 @@ func appendBundleContent(path layout.Path, ref string, content any) error {
 // Bundle owns an extracted, verified archive. No operation on it contacts a
 // source Registry; all referenced content must exist locally.
 type Bundle struct {
-	lockData []byte
 	Manifest *Manifest
 	path     layout.Path
 }
 
-func OpenBundle(ctx context.Context, archive string) (*Bundle, error) {
-	return openBundle(ctx, archive, "")
-}
-
-func OpenBundleWithLock(ctx context.Context, archive, lockPath string) (*Bundle, error) {
-	b, err := openBundle(ctx, archive, lockPath)
-	if err != nil {
-		return nil, err
-	}
-	if len(b.lockData) != 0 && lockPath == "" {
-		_ = b.Close()
-		return nil, fmt.Errorf("locked offline bundle requires an independent --release-lock")
-	}
-	return b, nil
-}
-
-func openBundle(ctx context.Context, archive, lockPath string) (_ *Bundle, err error) {
+func OpenBundle(ctx context.Context, archive string) (_ *Bundle, err error) {
 	dir, err := os.MkdirTemp("", "kc-bundle-")
 	if err != nil {
 		return nil, err
@@ -299,63 +265,14 @@ func openBundle(ctx context.Context, archive, lockPath string) (_ *Bundle, err e
 	} else if !os.IsNotExist(readErr) {
 		return nil, readErr
 	}
-	if checkErr := verifyBundleRoots(path); checkErr != nil {
+	if checkErr := verifyBundleRoots(path, bundle.Manifest); checkErr != nil {
 		return nil, checkErr
 	}
 
-	lock, readErr := os.ReadFile(filepath.Join(dir, LockFile))
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return nil, readErr
-	}
-	if readErr == nil || lockPath != "" {
-		if bundle.Manifest == nil {
-			return nil, fmt.Errorf("locked bundle missing release manifest")
-		}
-		if readErr != nil {
-			return nil, fmt.Errorf("locked bundle missing %s", LockFile)
-		}
-		if err = bundle.Manifest.BindLock(lock); err != nil {
-			return nil, err
-		}
-		if err = bundle.Manifest.LoadLock(ctx, lockPath, Downloader{}, false); err != nil {
-			return nil, err
-		}
-		bundle.lockData = bundle.Manifest.lockData
-		index, indexErr := path.ImageIndex()
-		if indexErr != nil {
-			return nil, indexErr
-		}
-		roots, indexErr := index.IndexManifest()
-		if indexErr != nil {
-			return nil, indexErr
-		}
-		small := len(roots.Manifests) == 1 && isRegistryTarget(roots.Manifests[0].Annotations[bundleRefName])
-		if !small && len(roots.Manifests) != len(bundle.Manifest.lock.Artifacts) {
-			return nil, fmt.Errorf("release lock and bundle target count differ")
-		}
-		if small && bundle.Manifest.locked(roots.Manifests[0].Annotations[bundleRefName]) == nil {
-			return nil, fmt.Errorf("registry bundle target absent from lock")
-		}
-		for _, g := range groupArtifacts(bundle.Manifest.Artifacts) {
-			if small && g.Target != roots.Manifests[0].Annotations[bundleRefName] {
-				continue
-			}
-			if _, err = bundle.Manifest.readSource(g, ArchAll, nil, bundle); err != nil {
-				return nil, err
-			}
-		}
-		if small {
-			bundle.Manifest = nil
-		}
-	} else if bundle.Manifest != nil {
-		if err = bundle.Manifest.checkLock(); err != nil {
-			return nil, err
-		}
-	}
 	return bundle, nil
 }
 
-func verifyBundleRoots(path layout.Path) error {
+func verifyBundleRoots(path layout.Path, manifest *Manifest) error {
 	index, err := path.ImageIndex()
 	if err != nil {
 		return err
@@ -379,6 +296,17 @@ func verifyBundleRoots(path layout.Path) error {
 	}
 	if len(roots.Manifests) == 0 {
 		return fmt.Errorf("bundle contains no images")
+	}
+	if manifest != nil {
+		groups := groupArtifacts(manifest.Artifacts)
+		for _, g := range groups {
+			if !seenRefs[g.Target] {
+				return fmt.Errorf("incomplete bundle: missing target %s", g.Target)
+			}
+		}
+		if len(groups) != len(seenRefs) {
+			return fmt.Errorf("bundle contains targets outside the release manifest")
+		}
 	}
 	return nil
 }
@@ -511,7 +439,7 @@ func verifyBundleBlob(path layout.Path, descriptor *v1.Descriptor) error {
 }
 
 func bundleEntry(name string) bool {
-	if name == bundleLayoutFile || name == bundleIndexFile || name == bundleManifestFile || name == bundleChecksumsFile || name == LockFile {
+	if name == bundleLayoutFile || name == bundleIndexFile || name == bundleManifestFile || name == bundleChecksumsFile {
 		return true
 	}
 	parts := strings.Split(name, "/")
@@ -603,9 +531,9 @@ func verifyBundleMetadata(dir string) error {
 		}
 		checksums[fields[1]] = fields[0]
 	}
-	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile, LockFile} {
+	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile} {
 		data, err = os.ReadFile(filepath.Join(dir, name))
-		if os.IsNotExist(err) && (name == bundleManifestFile || name == LockFile) && checksums[name] == "" {
+		if os.IsNotExist(err) && name == bundleManifestFile && checksums[name] == "" {
 			continue
 		}
 		if err != nil {
@@ -620,9 +548,9 @@ func verifyBundleMetadata(dir string) error {
 
 func writeBundleChecksums(dir string) error {
 	var sums strings.Builder
-	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile, LockFile} {
+	for _, name := range []string{bundleLayoutFile, bundleIndexFile, bundleManifestFile} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
-		if os.IsNotExist(err) && (name == bundleManifestFile || name == LockFile) {
+		if os.IsNotExist(err) && name == bundleManifestFile {
 			continue
 		}
 		if err != nil {

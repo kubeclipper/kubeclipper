@@ -53,8 +53,6 @@ kcctl registry import --help
 
 `registry export` 的默认目录为当前工作目录下的 `offline`，生成完整发行归档和独立
 Registry 小包。默认读取 kcctl 内置清单。`--manifest` 用于显式覆盖清单。
-从可信渠道独立获取并校验同版 `release-lock-<version>.yaml`，在各测试机保存为
-`$KC_TEST_DIR/release-lock.yaml`，不得用归档内的副本代替。
 
 ## 共同的部署配置
 
@@ -201,7 +199,7 @@ Release 一致。新版本尚未上传 OSS 时，记录下载子步骤的实际�
 ```bash
 mkdir -p "$KC_TEST_DIR/export"
 cd "$KC_TEST_DIR/export"
-kcctl registry export --release-lock "$KC_TEST_DIR/release-lock.yaml"
+kcctl registry export
 ls -lh offline
 ```
 
@@ -216,7 +214,7 @@ offline/
 2. 核对导出日志覆盖所有发行清单中的仓库/tag，并保留源索引的所有架构。
    使用 `KCZONE=cn` 验证从阿里云导出，使用 `--package-registry` 验证自定义源覆盖。
    外部清单覆盖作为独立子步骤执行并单独记录。
-3. 将同版本 kcctl、可信发行锁、两个归档和本轮文件校验记录传输到离线部署机器。逐文件核对
+3. 将同版本 kcctl、两个归档和本轮文件校验记录传输到离线部署机器。逐文件核对
    传输前后 SHA256，保存源、目标机器及传输退出码。
 
 ### 隔离公网与 Registry 自举
@@ -269,7 +267,6 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy KCZONE
 kcctl registry deploy \
   --node "$KC_TEST_SERVER" --pk-file "$KC_TEST_SSH_KEY" \
   --bundle "$KC_TEST_DIR/materials/registry-3.1.1.tar.gz" \
-  --release-lock "$KC_TEST_DIR/release-lock.yaml" \
   --registry-port "$KC_TEST_REGISTRY_PORT" \
   --data-root "$KC_TEST_DIR/registry-offline"
 curl -fsS "http://$KC_TEST_SERVER:$KC_TEST_REGISTRY_PORT/v2/"
@@ -294,7 +291,6 @@ package manifest 中的二进制摘要与归档内容一致。
 ```bash
 kcctl registry import \
   --bundle "$KC_TEST_DIR/materials/kubeclipper-offline-$KC_VERSION.tar.gz" \
-  --release-lock "$KC_TEST_DIR/release-lock.yaml" \
   --target "$KC_TEST_LOCAL_REGISTRY" --target-scheme http --arch all
 ```
 
@@ -339,12 +335,10 @@ SHA256，断言每个 tag 包含 linux/amd64 与 linux/arm64。全量读取期�
 
 ```bash
 KCZONE=cn kcctl deploy --deploy-config "$KC_TEST_DIR/deploy.yaml" --assumeyes \
-  --release-lock "$KC_TEST_DIR/release-lock.yaml" \
   --package-registry "$KC_TEST_LOCAL_REGISTRY" --package-registry-scheme http
 kcctl login --host "https://$KC_TEST_SERVER:8080" --username admin \
   --password "$KC_TEST_ADMIN_PASSWORD"
 kcctl join --agent "$KC_TEST_WORKER" --pk-file "$KC_TEST_SSH_KEY" \
-  --release-lock "$KC_TEST_DIR/release-lock.yaml" \
   --ip-detect "interface=$KC_TEST_IFACE" --node-ip-detect "interface=$KC_TEST_IFACE"
 kcctl get node -o json
 kcctl get registry -o json

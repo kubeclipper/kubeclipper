@@ -68,15 +68,15 @@ const (
   Use docker engine API V2, visit the website(https://docs.docker.com/registry/spec/api/) for more information.`
 	registryExample = `
   KCZONE=global kcctl registry deploy --node 10.0.0.10 --pk-file key
-  kcctl registry sync --release-lock release-lock.yaml --target 10.0.0.10:5000/kubeclipper --target-scheme http
+  kcctl registry sync --target 10.0.0.10:5000/kubeclipper --target-scheme http
   kcctl registry export
-  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle ./offline/registry-3.1.1.tar.gz --release-lock release-lock.yaml
-  kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.0.tar.gz --release-lock release-lock.yaml \
+  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle ./offline/registry-3.1.1.tar.gz
+  kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.0.tar.gz \
     --target 10.0.0.10:5000/kubeclipper --target-scheme http`
 	deployLongDescription = `Deploy Registry from the bootstrap/registry package, online or from its offline OCI bundle.`
 	deployExample         = `
   KCZONE=cn kcctl registry deploy --node 10.0.0.10 --pk-file key
-  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle registry-3.1.1.tar.gz --release-lock release-lock.yaml`
+  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle registry-3.1.1.tar.gz`
 	cleanLongDescription = `
   Clean docker registry by flags.`
 	cleanExample = `
@@ -122,7 +122,6 @@ type RegistryOptions struct {
 
 	PackageRegistry      string
 	PackageRegistryFiles deliveryregistry.FileOptions
-	lockPath             string
 	BundlePath           string
 	Arch                 string
 
@@ -205,7 +204,6 @@ func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
 	cmd.Flags().StringVar(&o.Node, "node", o.Node, "node to deploy registry.")
 	cmd.Flags().StringVar(&o.PackageRegistry, "package-registry", "", "package registry prefix overriding the KCZONE preset")
-	cmd.Flags().StringVar(&o.lockPath, "release-lock", "", "Trusted local release-lock.yaml (required for locked offline releases)")
 	cmd.Flags().StringVar(&o.BundlePath, "bundle", "", "separate Registry bootstrap OCI bundle")
 	cmd.Flags().StringVar(&o.Arch, "arch", "", "target architecture: amd64 or arm64; detected over SSH when omitted")
 	cmd.Flags().StringVar(&o.PackageRegistryFiles.Scheme, "package-registry-scheme", "", "package registry scheme: https or http")
@@ -719,7 +717,7 @@ func (o *RegistryOptions) obtainRegistryBinary() (string, func(), error) {
 	}
 	ctx := context.Background()
 	if o.BundlePath != "" {
-		bundle, err := releasemanifest.OpenBundleWithLock(ctx, o.BundlePath, o.lockPath)
+		bundle, err := releasemanifest.OpenBundle(ctx, o.BundlePath)
 		if err != nil {
 			return "", nil, err
 		}
@@ -743,11 +741,7 @@ func (o *RegistryOptions) obtainRegistryBinary() (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	release, err := releasemanifest.BootstrapManifest(ctx, "", registry, o.lockPath)
-	if err != nil {
-		return "", nil, err
-	}
-	return deliverybootstrap.FetchRegistryBinary(ctx, registry, o.Arch, cfg, release)
+	return deliverybootstrap.FetchRegistryBinary(ctx, registry, o.Arch, cfg)
 }
 
 func extractRegistryPackageBinary(image containerv1.Image, arch string) (binary string, cleanup func(), err error) {

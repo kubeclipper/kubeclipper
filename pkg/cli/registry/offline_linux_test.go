@@ -17,8 +17,8 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
-	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/downloader"
 )
 
@@ -28,8 +28,7 @@ func TestOfflineReleaseRestore(t *testing.T) {
 	if dir == "" {
 		t.Skip("requires trusted release bundles and an isolated network namespace")
 	}
-	lock, cli := os.Getenv("KC_TEST_RELEASE_LOCK"), os.Getenv("KC_TEST_KCCTL")
-	require.NotEmpty(t, lock)
+	cli := os.Getenv("KC_TEST_KCCTL")
 	require.NotEmpty(t, cli)
 	t.Setenv(downloader.CacheDirEnv, t.TempDir())
 	archive := func(pattern string) string {
@@ -38,7 +37,7 @@ func TestOfflineReleaseRestore(t *testing.T) {
 		require.Len(t, paths, 1)
 		return paths[0]
 	}
-	o := RegistryOptions{BundlePath: archive("registry-*.tar.gz"), Arch: runtime.GOARCH, lockPath: lock}
+	o := RegistryOptions{BundlePath: archive("registry-*.tar.gz"), Arch: runtime.GOARCH}
 	binary, cleanup, err := o.obtainRegistryBinary()
 	require.NoError(t, err)
 	defer cleanup()
@@ -67,15 +66,13 @@ func TestOfflineReleaseRestore(t *testing.T) {
 	const target = addr + "/kc"
 	release := archive("kubeclipper-offline-*.tar.gz")
 	for _, args := range [][]string{{"registry", "import"}, {"registry", "verify", "--deep"}} {
-		args = append(args, "--bundle", release, "--release-lock", lock, "--target", target, "--target-scheme", "http", "--arch", "all")
+		args = append(args, "--bundle", release, "--target", target, "--target-scheme", "http", "--arch", "all")
 		cmd := exec.CommandContext(t.Context(), cli, args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		require.NoError(t, cmd.Run())
 	}
-	m, err := releasemanifest.BootstrapManifest(t.Context(), "", target, lock)
-	require.NoError(t, err)
 	cfg := &deliveryregistry.Config{Registry: target, Scheme: "http"}
-	inv, err := m.LockedInventory(t.Context(), cfg, "", []string{apis.PackageRepository("bootstrap", "kubeclipper")})
+	inv, err := indexer.NewRegistryPackageInventoryIndexerWithConfig(cfg).IndexRepositories(t.Context(), target, []string{apis.PackageRepository("bootstrap", "kubeclipper")})
 	require.NoError(t, err)
 	require.Len(t, inv.Spec.Packages, 2)
 	for _, p := range inv.Spec.Packages {

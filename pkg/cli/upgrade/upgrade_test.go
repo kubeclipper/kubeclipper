@@ -60,7 +60,6 @@ artifacts:
     platforms:
       - linux/amd64
       - linux/arm64
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     sourceRevision: b23a9ab2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   - type: package-image
     component:
@@ -72,7 +71,6 @@ artifacts:
     platforms:
       - linux/amd64
       - linux/arm64
-    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
     sourceRevision: b23a9ab2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 `
 
@@ -106,7 +104,6 @@ artifacts:
     platforms:
       - linux/amd64
       - linux/arm64
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     sourceRevision: b23a9ab2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 `
 
@@ -443,15 +440,4 @@ func TestPlatformVersionVerificationMatchesUpgradeComponent(t *testing.T) {
 			t.Errorf("%s platform verification = %v, want %v", test.component, got, test.want)
 		}
 	}
-}
-
-func TestUpgradeLockedManifestCannotDownloadMissingLocalLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "manifest.yaml")
-	data := strings.Replace(testReleaseManifest, "metadata:", "metadata:\n  lockRequired: true", 1)
-	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
-	o := UpgradeOptions{manifestPath: path, releaseBaseURL: "invalid"}
-	err := o.loadManifest()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "requires release-lock.yaml")
-	require.Nil(t, o.manifest)
 }

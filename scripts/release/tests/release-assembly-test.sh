@@ -12,9 +12,6 @@ cat > "$workdir/bin/crane" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-digest)
-  printf 'sha256:%s\n' "$(sha256sum "$ROOT_INDEX" | cut -d' ' -f1)"
-  ;;
 manifest)
   cat "$ROOT_INDEX"
   ;;
@@ -92,7 +89,6 @@ PY
 
 export ROOT_INDEX="$workdir/index.json"
 python3 - "$ROOT/packaging/resources.yaml" "$workdir/release.yaml" <<'PY'
-import hashlib
 import json
 import os
 import sys
@@ -159,7 +155,6 @@ expected_runtime = {
 }
 assert runtime == expected_runtime
 assert len(artifacts) == len(expected_packages) + len(expected_runtime)
-assert release["metadata"]["lockRequired"]
 index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [
     {"digest": "sha256:%064d" % i, "platform": {"os": "linux", "architecture": arch}}
     for i, arch in enumerate(("amd64", "arm64"), 1)
@@ -167,35 +162,11 @@ index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+js
 raw = json.dumps(index).encode()
 with open(os.environ["ROOT_INDEX"], "wb") as stream:
     stream.write(raw)
-root_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-targets = {}
-for a in artifacts:
-    entry = targets.setdefault(a["target"], {"target": a["target"], "rootDigest": root_digest,
-        "type": a["type"], "component": a["component"], "mediaType": index["mediaType"], "platforms": []})
-    for platform in a["platforms"]:
-        entry["platforms"].append({"platform": platform, "digest": "sha256:%064d" % (1 if platform == "linux/amd64" else 2)})
-    a["source"] = a["target"]
-release["registries"] = {"package": "", "image": ""}
-release["metadata"] = {"lockRequired": True, **release["metadata"]}
-inventory = hashlib.sha256(json.dumps(release, separators=(",", ":")).encode()).hexdigest()
-with open(release_path + ".lock", "w", encoding="utf-8") as stream:
-    yaml.safe_dump({"schemaVersion": "v1", "release": build["release"], "inventorySHA256": inventory,
-                    "artifacts": [targets[target] for target in sorted(targets)]}, stream)
 PY
 
 PATH="$workdir/bin:$PATH" \
   "$ROOT/scripts/release/verify-release-manifest.sh" \
   --manifest "$workdir/release.yaml" \
-  --release-lock "$workdir/release.yaml.lock" \
   --registry ghcr.io/kubeclipper
-
-sed 's/^inventorySHA256:.*/inventorySHA256: incorrect/' "$workdir/release.yaml.lock" > "$workdir/invalid.lock"
-if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
-  --manifest "$workdir/release.yaml" --release-lock "$workdir/invalid.lock" \
-  --registry ghcr.io/kubeclipper > "$workdir/invalid.log" 2>&1; then
-  echo 'verification accepted an unrelated inventory hash' >&2
-  exit 1
-fi
-grep -q 'release lock mismatch' "$workdir/invalid.log"
 
 echo "release assembly test passed"

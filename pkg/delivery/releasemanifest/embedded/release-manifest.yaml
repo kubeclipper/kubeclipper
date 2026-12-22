@@ -3,7 +3,6 @@ kind: ReleaseManifest
 metadata:
   name: kubeclipper-resources
   version: v2.0.0
-  lockRequired: true
 registries:
   package: ghcr.io/kubeclipper
   image: ghcr.io/kubeclipper

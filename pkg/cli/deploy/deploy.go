@@ -67,7 +67,6 @@ import (
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
-	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
 	apierrors "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
@@ -108,8 +107,6 @@ const (
 )
 
 type DeployOptions struct {
-	lockPath string
-	release  *releasemanifest.Manifest
 	options.IOStreams
 	deployConfig *options.DeployConfig
 	allNodes     []string
@@ -201,7 +198,6 @@ func NewCmdDeploy(streams options.IOStreams) *cobra.Command {
 	// given explicitly.
 	flags.StringVar(&o.initialPasswordFlag, "initial-password", "", "admin user password (default: the built-in admin default password, or authentication.initialPassword from the deploy config)")
 	o.deployConfig.AddFlags(cmd.Flags())
-	cmd.Flags().StringVar(&o.lockPath, "release-lock", "", "Trusted local release-lock.yaml (required for locked offline releases)")
 	cmd.Flags().StringVar(&o.packageRegistryFlag, "package-registry", "", "OCI registry for KubeClipper packages and the default cluster image registry")
 	addPackageRegistryClientFlags(cmd, &o.packageRegistryFiles)
 	o.deployConfig.AuditOpts.AddFlags(cmd.Flags())
@@ -780,15 +776,6 @@ func deploymentStage(name, unit string, run func() error) error {
 }
 
 func (d *DeployOptions) RunDeploy() error {
-	release, err := releasemanifest.BootstrapManifest(context.Background(), k8sversion.Get().GitVersion, d.deployConfig.PackageRegistry, d.lockPath)
-	if err != nil {
-		return err
-	}
-	return d.deployRelease(release)
-}
-
-func (d *DeployOptions) deployRelease(release *releasemanifest.Manifest) error {
-	d.release = release
 	if err := writeLocalDeployConfig(d.deployConfig); err != nil {
 		return fmt.Errorf("save deployment recovery config: %w", err)
 	}
@@ -800,14 +787,6 @@ func (d *DeployOptions) deployRelease(release *releasemanifest.Manifest) error {
 		run        func() error
 	}{
 		{"install OCI packages", "", d.sendPackage},
-		{"stage release lock", "", func() error {
-			if !release.Locked() {
-				return nil
-			}
-			return release.StageLock(func(local, remote string) error {
-				return copyPackageRegistryConfig(d.deployConfig.SSHConfig, d.deployConfig.ServerIPs, local, remote, d.deployConfig.TempDir)
-			})
-		}},
 		{"issue and distribute certificates", "", d.generateAndSendCerts},
 		{"configure package registry", "", d.sendPackageRegistryConfig},
 		{"start kc-etcd", etcdUnitName, d.deployEtcd},
@@ -830,7 +809,6 @@ func (d *DeployOptions) deployRelease(release *releasemanifest.Manifest) error {
 
 func (d *DeployOptions) sendPackage() error {
 	return bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
-		Release:        d.release,
 		Registry:       d.deployConfig.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
 		Version:        k8sversion.Get().GitVersion,

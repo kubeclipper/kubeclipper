@@ -36,6 +36,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/packageimage/imagetest"
 	registryconfig "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
@@ -412,6 +413,22 @@ func mustBundleSource(t *testing.T, bundle *Bundle, ref string) *artifactSource 
 	source, err := bundle.source(ref)
 	require.NoError(t, err)
 	return source
+}
+
+func TestBundleChecksManifestTargets(t *testing.T) {
+	_, result := exportFixture(t)
+	bundle, err := OpenBundle(t.Context(), result.Bundle)
+	require.NoError(t, err)
+	defer bundle.Close()
+	bundle.Manifest.Artifacts[0].Target = "package-kubeclipper:missing"
+	data, err := yaml.Marshal(bundle.Manifest)
+	require.NoError(t, err)
+	require.NoError(t, bundle.path.WriteFile(bundleManifestFile, data, bundlePrivateMode))
+	archive := filepath.Join(t.TempDir(), "mismatch.tar.gz")
+	require.NoError(t, writeBundleArchive(t.Context(), string(bundle.path), archive))
+	_, err = OpenBundle(t.Context(), archive)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "missing target package-kubeclipper:missing")
 }
 
 func TestBundleRejectsDamagedContent(t *testing.T) {

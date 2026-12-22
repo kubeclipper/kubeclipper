@@ -141,7 +141,6 @@ func inventoryEntries(manifest *releasemanifest.Manifest) []releasemanifest.Arti
 	entries := append([]releasemanifest.Artifact(nil), manifest.Artifacts...)
 	for i := range entries {
 		entries[i].Source = entries[i].Target
-		entries[i].Digest = ""
 		entries[i].SourceRevision = ""
 	}
 	sort.Slice(entries, func(i, j int) bool {

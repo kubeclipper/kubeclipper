@@ -15,8 +15,6 @@ runtime_manifest="$(printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.
 printf '%s' "$runtime_manifest" > "$workdir/package.json"
 printf '%s' "$chart_manifest" > "$workdir/chart.json"
 printf '%s' "$runtime_manifest" > "$workdir/runtime.json"
-package_digest="sha256:$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$workdir/package.json")"
-chart_digest="sha256:$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$workdir/chart.json")"
 
 cat > "$workdir/bin/skopeo" <<'EOF'
 #!/usr/bin/env python3
@@ -45,18 +43,14 @@ artifacts:
 - type: package-image
   target: package:v1
   platforms: [linux/amd64, linux/arm64]
-  digest: $package_digest
 - type: helm-chart
   target: chart:v1
-  digest: $chart_digest
 - type: runtime-image
   target: runtime:v1
   platforms: [linux/amd64]
-  digest: $amd64_digest
 - type: runtime-image
   target: runtime:v1
   platforms: [linux/arm64]
-  digest: $arm64_digest
 EOF
 
 export FAKE_PACKAGE_MANIFEST="$workdir/package.json"
@@ -68,18 +62,9 @@ output="$(PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manife
   --tool skopeo)"
 grep -Fq 'verified 4 artifact(s); failures: 0' <<< "$output"
 
-python3 - "$workdir/release.yaml" "$workdir/tags.yaml" <<'PY'
-from pathlib import Path
-import sys
-import yaml
-document = yaml.safe_load(Path(sys.argv[1]).read_text())
-for artifact in document["artifacts"]:
-    artifact.pop("digest", None)
-Path(sys.argv[2]).write_text(yaml.safe_dump(document))
-PY
 printf '{"schemaVersion":2,"manifests":[{"digest":"%s","platform":{"os":"linux","architecture":"amd64"}}]}' "$amd64_digest" > "$workdir/package.json"
 if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
-  --manifest "$workdir/tags.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
+  --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
   echo 'verification accepted a package missing arm64' >&2
   exit 1
 fi
@@ -87,7 +72,7 @@ grep -Fq 'source index does not contain platform linux/arm64' "$workdir/failure.
 printf '%s' "$runtime_manifest" > "$workdir/package.json"
 printf '%s' "$chart_manifest" > "$workdir/runtime.json"
 if PATH="$workdir/bin:$PATH" FAKE_RUNTIME_ARCH=amd64 "$ROOT/scripts/release/verify-release-manifest.sh" \
-  --manifest "$workdir/tags.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
+  --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
   echo 'verification accepted an amd64 runtime as arm64' >&2
   exit 1
 fi

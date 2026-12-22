@@ -50,6 +50,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 
 		const version = "v2.0.0"
 		const revision = "72589807386d3a8919e26e68782a02d717d17f4c"
+		sourceDigests := map[string]string{}
 		manifest := release.Manifest{
 			APIVersion: release.APIVersion,
 			Kind:       release.Kind,
@@ -67,13 +68,13 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 			Expect(err).NotTo(HaveOccurred())
 			indexDigest, err := crane.Digest(published.Transport.Ref, crane.Insecure, crane.WithContext(ctx))
 			Expect(err).NotTo(HaveOccurred())
+			sourceDigests[published.Transport.Ref] = indexDigest
 			manifest.Artifacts = append(manifest.Artifacts, release.Artifact{
 				Type:           release.ArtifactTypePackage,
 				Component:      release.Component{Kind: "bootstrap", Name: artifact.name, Version: artifact.version},
 				Source:         published.Transport.Ref,
 				Target:         strings.TrimPrefix(published.Transport.Ref, sourceAddress+"/"),
 				Platforms:      []string{release.PlatformAMD64},
-				Digest:         indexDigest,
 				SourceRevision: revision,
 			})
 		}
@@ -99,7 +100,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 					ref := target + "/" + artifact.Target
 					digest, err := crane.Digest(ref, crane.Insecure, crane.WithContext(ctx))
 					Expect(err).NotTo(HaveOccurred())
-					Expect(digest).To(Equal(artifact.Digest))
+					Expect(digest).To(Equal(sourceDigests[artifact.Source]))
 					image, err := crane.Pull(ref, crane.Insecure, crane.WithContext(ctx),
 						crane.WithPlatform(&containerv1.Platform{OS: "linux", Architecture: "amd64"}))
 					Expect(err).NotTo(HaveOccurred())
@@ -125,18 +126,18 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		ginkgo.By("Copying actual OCI indexes and blobs to a separate online destination")
 		checkTransfer("sync", strings.TrimPrefix(online.URL, "http://"), "--manifest", plan, "--source-scheme", "http")
 
-		ginkgo.By("Checking invalid flags and rejecting a manifest whose OCI digest disagrees with the source")
+		ginkgo.By("Checking invalid flags and rejecting a manifest whose component version disagrees with the source")
 		broken := manifest
 		broken.Artifacts = append([]release.Artifact(nil), manifest.Artifacts...)
-		broken.Artifacts[0].Digest = "sha256:" + strings.Repeat("0", 64)
-		brokenPath := writeManifest("wrong-digest.json", broken)
+		broken.Artifacts[0].Component.Version = "v2.0.1"
+		brokenPath := writeManifest("wrong-identity.json", broken)
 		offlineAddress := strings.TrimPrefix(offline.URL, "http://")
 		output, err := run("import", "--target", offlineAddress, "--target-scheme", "http", "--manifest", plan, "--bundle", plan)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 		Expect(string(output)).To(ContainSubstring("use kcctl registry sync for online sources"))
 		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
-		Expect(string(output)).To(ContainSubstring("digest"))
+		Expect(string(output)).To(ContainSubstring("identity"))
 		Expect(string(output)).To(ContainSubstring(broken.Artifacts[0].Source))
 
 		ginkgo.By("[1.1-09] Refusing to sync a missing artifact from the selected Registry")

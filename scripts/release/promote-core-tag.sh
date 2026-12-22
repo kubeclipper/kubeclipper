@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Publish the exact approved index even if the candidate tag moves after verification.
 repo="${1%/}/package-kubeclipper"
-version="$3"
-digest="$(python3 - "$2" "$version" "$4" <<'PY'
-import re, sys, yaml
+version="$2"
+revision="$3"
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
 
-path, version, revision = sys.argv[1:]
-with open(path, encoding="utf-8") as stream:
-    lock = yaml.safe_load(stream)
-if lock["release"] != version or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
-    raise SystemExit("unexpected release version")
-target = "package-kubeclipper:" + version
-core, = [a for a in lock["artifacts"] if a["target"] == target and a["type"] == "package-image"]
-if core["sourceRevision"] != revision or not re.fullmatch("[0-9a-f]{40}", revision):
+# Resolve the candidate once so both platform checks and the tag use the same index.
+digest="$(crane digest "$repo:candidate-$revision")"
+for arch in amd64 arm64; do
+  crane config --platform "linux/$arch" "$repo@$digest" | python3 -c '
+import json, sys
+config = json.load(sys.stdin)
+if config["os"] != "linux" or config["architecture"] != sys.argv[1]:
+    raise SystemExit("unexpected core platform")
+if config["config"]["Labels"]["org.opencontainers.image.revision"] != sys.argv[2]:
     raise SystemExit("core revision mismatch")
-if not re.fullmatch("sha256:[0-9a-f]{64}", core["rootDigest"]):
-    raise SystemExit("invalid core digest")
-print(core["rootDigest"])
-PY
-)"
+' "$arch" "$revision"
+done
 crane tag "$repo@$digest" "$version"
 [[ "$(crane digest "$repo:$version")" == "$digest" ]] || { echo "release tag digest mismatch" >&2; exit 1; }

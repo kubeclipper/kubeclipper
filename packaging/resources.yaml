@@ -2,7 +2,6 @@ apiVersion: packaging.kubeclipper.io/v1alpha1
 kind: OfflineResourceBuild
 release: v2.0.0
 packagesRevision: 173d7d0a8abd6933fb983abb14b7923d72c2fd3a
-lockRequired: true
 architectures:
   - amd64
   - arm64

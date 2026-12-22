@@ -23,8 +23,6 @@ func TestVerifyCommandChartAndInputBoundaries(t *testing.T) {
 	server := httptest.NewServer(registryserver.New())
 	defer server.Close()
 	host := strings.TrimPrefix(server.URL, "http://") + "/kc"
-	d, err := empty.Image.Digest()
-	require.NoError(t, err)
 	require.NoError(t, crane.Push(empty.Image, host+"/charts/example:1.0.0", crane.Insecure))
 	path := filepath.Join(t.TempDir(), "manifest.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(importTestManifest+`
@@ -32,7 +30,7 @@ func TestVerifyCommandChartAndInputBoundaries(t *testing.T) {
   component: {kind: addon, name: example, version: 1.0.0}
   source: ghcr.io/kubeclipper/charts/example:1.0.0
   target: charts/example:1.0.0
-  digest: `+d.String()+"\n"), 0600))
+`), 0600))
 	var out bytes.Buffer
 	run := func(args ...string) error {
 		out.Reset()
@@ -78,7 +76,7 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	require.Error(t, cmd.Execute())
 	var report releasemanifest.VerifyReport
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report), out.String())
-	require.Equal(t, 5, report.Counts["missing"])
-	require.Equal(t, 1, report.Counts["unresolved"])
+	require.Equal(t, 6, report.Counts["missing"])
+	require.Equal(t, 0, report.Counts["unresolved"])
 	require.False(t, report.OK())
 }

@@ -39,7 +39,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
 )
 
-func TestLockedRegistryRoutes(t *testing.T) {
+func TestRegistryRoutes(t *testing.T) {
 	t.Setenv("KCZONE", "cn")
 	t.Setenv("KC_DOWNLOAD_URL", "invalid")
 	start := func() (string, func()) {
@@ -56,7 +56,7 @@ func TestLockedRegistryRoutes(t *testing.T) {
 	src, stopSource := start()
 	m := &releasemanifest.Manifest{
 		APIVersion: releasemanifest.APIVersion, Kind: releasemanifest.Kind,
-		Metadata:   releasemanifest.Metadata{Name: "routes", Version: "v2.0.13", LockRequired: true},
+		Metadata:   releasemanifest.Metadata{Name: "routes", Version: "v2.0.13"},
 		Registries: releasemanifest.Registries{Package: src, Image: src},
 	}
 	for _, name := range []string{"kubeclipper", "registry"} {
@@ -75,8 +75,6 @@ func TestLockedRegistryRoutes(t *testing.T) {
 		require.NoError(t, remote.WriteIndex(ref, index))
 		m.Artifacts = append(m.Artifacts, a)
 	}
-	lock, err := m.Qualify([]crane.Option{crane.Insecure})
-	require.NoError(t, err)
 	write := func(name string, doc any) string {
 		b, err := yaml.Marshal(doc)
 		require.NoError(t, err)
@@ -84,16 +82,16 @@ func TestLockedRegistryRoutes(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, b, 0600))
 		return path
 	}
-	manifest, trusted := write("manifest.yaml", m), write("lock.yaml", lock)
+	manifest := write("manifest.yaml", m)
 	export := func(source string) string {
 		dir := t.TempDir()
-		require.NoError(t, run("export", "--manifest", manifest, "--release-lock", trusted, "--output", dir,
+		require.NoError(t, run("export", "--manifest", manifest, "--output", dir,
 			"--package-registry", source, "--source-scheme", "http"))
 		return dir
 	}
 	direct := export(src)
 	local, stopLocal := start()
-	require.NoError(t, run("sync", "--manifest", manifest, "--release-lock", trusted,
+	require.NoError(t, run("sync", "--manifest", manifest,
 		"--package-registry", src, "--source-scheme", "http", "--target", local, "--target-scheme", "http"))
 	stopSource()
 	mirrored := export(local)
@@ -102,7 +100,7 @@ func TestLockedRegistryRoutes(t *testing.T) {
 		bootstrap := filepath.Join(dir, "registry-v2.0.13.tar.gz")
 		bundle := filepath.Join(dir, "kubeclipper-offline-v2.0.13.tar.gz")
 		for _, arch := range []string{"amd64", "arm64"} {
-			o := &RegistryOptions{BundlePath: bootstrap, Arch: arch, lockPath: trusted}
+			o := &RegistryOptions{BundlePath: bootstrap, Arch: arch}
 			path, cleanup, err := o.obtainRegistryBinary()
 			require.NoError(t, err)
 			require.Equal(t, "registry", filepath.Base(path))
@@ -117,13 +115,10 @@ func TestLockedRegistryRoutes(t *testing.T) {
 		require.Contains(t, err.Error(), "registry sync")
 		require.Error(t, run("sync", "--bundle", bundle, "--target", dst))
 		require.Error(t, run("import", "--manifest", manifest, "--target", dst))
-		err = run("import", "--bundle", bundle, "--target", dst)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "--release-lock")
-		err = run("import", "--bundle", bootstrap, "--release-lock", trusted, "--target", dst)
+		err = run("import", "--bundle", bootstrap, "--target", dst)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "bootstrap")
-		args := []string{"--bundle", bundle, "--release-lock", trusted, "--target", dst, "--target-scheme", "http"}
+		args := []string{"--bundle", bundle, "--target", dst, "--target-scheme", "http"}
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"verify", "--deep"}, args...)...))
@@ -136,7 +131,7 @@ func TestSourceSelectionAndPrivateCA(t *testing.T) {
 	require.NoError(t, os.WriteFile(o.ManifestPath, []byte(importTestManifest), 0600))
 	for zone, prefix := range map[string]string{"cn": source.CNPackageRegistry, "global": source.GlobalPackageRegistry} {
 		t.Setenv("KCZONE", zone)
-		m, err := o.loadSource(t.Context())
+		m, err := o.loadSource()
 		require.NoError(t, err)
 		require.Equal(t, prefix, m.Registries.Package)
 		require.Equal(t, prefix+"/"+m.Artifacts[0].Target, m.Artifacts[0].Source)
@@ -146,7 +141,7 @@ func TestSourceSelectionAndPrivateCA(t *testing.T) {
 	o.PackageRegistry = strings.TrimPrefix(srv.URL, "https://") + "/kc"
 	o.SourceFiles.CAFile = filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(o.SourceFiles.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600))
-	m, err := o.loadSource(t.Context())
+	m, err := o.loadSource()
 	require.NoError(t, err)
 	opts, err := o.sourceCraneOptions(t.Context(), m)
 	require.NoError(t, err)

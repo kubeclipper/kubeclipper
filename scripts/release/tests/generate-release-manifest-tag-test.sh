@@ -20,7 +20,6 @@ cat > "$workdir/build.yaml" <<'EOF'
 apiVersion: packaging.kubeclipper.io/v1alpha1
 kind: OfflineResourceBuild
 release: v1.8.0
-lockRequired: true
 architectures: [amd64]
 registries:
   package: registry.example.com/kubeclipper
@@ -47,7 +46,6 @@ import sys
 import yaml
 with open(sys.argv[1], encoding="utf-8") as stream:
     document = yaml.safe_load(stream)
-assert document["metadata"]["lockRequired"] is True
 assert "sourceRevision" not in document["metadata"]
 packages = {(item["component"]["kind"], item["component"]["name"]): item
             for item in document["artifacts"] if item["type"] == "package-image"}

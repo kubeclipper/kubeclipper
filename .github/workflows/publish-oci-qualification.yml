@@ -70,10 +70,8 @@ jobs:
           echo "RESOURCE_DIR=$RESOURCE_DIR" >> "$GITHUB_ENV"
           python3 scripts/release/qualification-inventory.py "$REGISTRY_PREFIX" "$RESOURCE_DIR/release-manifest.yaml"
           go run ./tools/release-policy-verify --manifest packaging/resources.yaml --release-manifest "$RESOURCE_DIR/release-manifest.yaml"
-          go run -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-kubeclipper:candidate-$GITHUB_SHA" ./tools/release-lock --manifest "$RESOURCE_DIR/release-manifest.yaml" > "$RESOURCE_DIR/qualification-lock.yaml"
           KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/release/verify-release-manifest.sh \
             --manifest "$RESOURCE_DIR/release-manifest.yaml" \
-            --release-lock "$RESOURCE_DIR/qualification-lock.yaml" \
             --registry "$REGISTRY_PREFIX"
           sha256sum "$RESOURCE_DIR/release-manifest.yaml" | tee "$RESOURCE_DIR/release-manifest.yaml.sha256"
           cat "$RESOURCE_DIR/release-manifest.yaml"
@@ -82,11 +80,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: oci-release-manifest-${{ github.run_id }}
-          path: |
-            ${{ env.RESOURCE_DIR }}/release-manifest.yaml
-            ${{ env.RESOURCE_DIR }}/qualification-lock.yaml
+          path: ${{ env.RESOURCE_DIR }}/release-manifest.yaml
 
-  # Check direct export and export from the mirror against the same lock.
+  # Check direct export and export from the mirror using the same manifest.
   sync-roundtrip:
     needs: manifest
     runs-on: ubuntu-24.04
@@ -120,7 +116,7 @@ jobs:
           set -euo pipefail
           output="$RUNNER_TEMP/export-not-a-directory"
           touch "$output"
-          if "$RUNNER_TEMP/kcctl" registry export --release-lock "$RUNNER_TEMP/kc-manifest/qualification-lock.yaml" --output "$output" > "$RUNNER_TEMP/export-default.log" 2>&1; then
+          if "$RUNNER_TEMP/kcctl" registry export --output "$output" > "$RUNNER_TEMP/export-default.log" 2>&1; then
             echo "export accepted a regular file as its output directory" >&2
             exit 1
           fi
@@ -130,7 +126,6 @@ jobs:
         run: |
           "$RUNNER_TEMP/kcctl" registry export \
             --manifest "$RUNNER_TEMP/kc-manifest/release-manifest.yaml" \
-            --release-lock "$RUNNER_TEMP/kc-manifest/qualification-lock.yaml" \
             --source-username "$GITHUB_ACTOR" --source-password "$GITHUB_TOKEN" \
             --output "$RUNNER_TEMP/direct"
 
@@ -148,7 +143,6 @@ jobs:
         run: |
           "$RUNNER_TEMP/kcctl" registry sync \
             --manifest "$RUNNER_TEMP/kc-manifest/release-manifest.yaml" \
-            --release-lock "$RUNNER_TEMP/kc-manifest/qualification-lock.yaml" \
             --source-username "$GITHUB_ACTOR" \
             --source-password "$GITHUB_TOKEN" \
             --target 127.0.0.1:5000 \
@@ -161,7 +155,6 @@ jobs:
         run: |
           "$RUNNER_TEMP/kcctl" registry sync \
             --manifest "$RUNNER_TEMP/kc-manifest/release-manifest.yaml" \
-            --release-lock "$RUNNER_TEMP/kc-manifest/qualification-lock.yaml" \
             --source-username "$GITHUB_ACTOR" \
             --source-password "$GITHUB_TOKEN" \
             --target 127.0.0.1:5000 \
@@ -174,7 +167,6 @@ jobs:
         run: |
           bash test/e2e/oci/registry-roundtrip.sh "$RUNNER_TEMP/kcctl" \
             "$RUNNER_TEMP/kc-manifest/release-manifest.yaml" \
-            "$RUNNER_TEMP/kc-manifest/qualification-lock.yaml" \
             kc-sync-target 127.0.0.1:5000 "$RUNNER_TEMP/direct"
 
   sync-acr:

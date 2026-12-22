@@ -65,7 +65,7 @@ jobs:
               artifact["source"] = registry + "/" + artifact["target"]
               selected.append(artifact)
           inventory["artifacts"] = selected
-          # Build the CLI, Server and lock tool with the same test inventory, without
+          # Build the CLI and Server with the same test inventory, without
           # dirtying the checkout used for bootstrap binary provenance checks.
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           fixture = tmp / "aio-manifest.yaml"
@@ -168,11 +168,6 @@ jobs:
           bash test/e2e/oci/registry-contracts.sh ./dist/kcctl 127.0.0.1:5000 v1.37.4 \
             | tee dist/oci-evidence/registry-contracts.log
 
-      - name: Lock local AIO package digests
-        run: |
-          go run ./tools/release-lock --manifest "$RUNNER_TEMP/aio-manifest.yaml" \
-            > "$RUNNER_TEMP/aio-lock.yaml"
-
       - name: Deploy KubeClipper from OCI
         run: |
           set -euo pipefail
@@ -191,7 +186,6 @@ jobs:
           )"
           sudo cp ./dist/kcctl /usr/local/bin/kcctl
           sudo kcctl deploy \
-            --release-lock "$RUNNER_TEMP/aio-lock.yaml" \
             --package-registry 127.0.0.1:5000 \
             --package-registry-scheme http \
             --ip-detect "interface=$interface_pattern" \

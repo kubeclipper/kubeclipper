@@ -10,6 +10,7 @@ package releasemanifest
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/google/go-containerregistry/pkg/crane"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -56,4 +57,16 @@ func (s *artifactSource) content() any {
 		return s.index
 	}
 	return s.image
+}
+
+// Only qualification binaries set this via -ldflags. The approved inventory,
+// mirror destinations and stable clients always retain the release tag.
+var candidateCoreRef string
+
+func (g artifactGroup) readRef() string {
+	repo, _, staged := strings.Cut(candidateCoreRef, ":candidate-")
+	if staged && strings.HasPrefix(g.Source, repo+":") && strings.HasPrefix(g.Target, "package-kubeclipper:") {
+		return candidateCoreRef
+	}
+	return g.Source
 }

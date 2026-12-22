@@ -4,7 +4,6 @@
 package releasemanifest
 
 import (
-	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -89,13 +88,7 @@ func checkHelmRoundTrip(t *testing.T, version string) {
 	require.NoError(t, crane.Push(img, ref, opts...))
 	source.Close()
 	m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypeChart, Source: ref, Target: target,
-		Digest: published.Digest, Component: Component{Kind: "cni", Name: "calico", Version: version}})
-	m.Metadata.LockRequired = true
-	lock, err := m.Qualify(opts)
-	require.NoError(t, err)
-	data, err := json.Marshal(lock)
-	require.NoError(t, err)
-	require.NoError(t, m.BindLock(data))
+		Component: Component{Kind: "cni", Name: "calico", Version: version}})
 	files, err := Export(t.Context(), m, ExportOptions{Output: t.TempDir(), SourceOptions: opts})
 	require.NoError(t, err)
 	stop()
@@ -109,24 +102,18 @@ func checkHelmRoundTrip(t *testing.T, version string) {
 	_, err = Sync(t.Context(), b.Manifest, &SyncOptions{Registry: prefix, Config: cfg, Bundle: b,
 		SourceOptions: []crane.Option{crane.WithTransport(forbiddenSourceTransport{t})}})
 	require.NoError(t, err)
-	remapped, err := b.Manifest.WithRegistry(prefix)
+	inv, err := indexer.NewRegistryPackageInventoryIndexerWithConfig(cfg).IndexRepositories(t.Context(), prefix, []string{repo})
 	require.NoError(t, err)
-	locked, err := remapped.LockedInventory(t.Context(), cfg, "", []string{repo})
-	require.NoError(t, err)
-	discovered, err := indexer.NewRegistryPackageInventoryIndexerWithConfig(cfg).IndexRepositories(t.Context(), prefix, []string{repo})
-	require.NoError(t, err)
-	for _, inv := range []*apis.PackageInventory{locked, discovered} {
-		require.Len(t, inv.Spec.Packages, 2)
-		var arches []string
-		for _, entry := range inv.Spec.Packages {
-			arches = append(arches, entry.Arch)
-			require.Equal(t, version, entry.Version)
-			require.Equal(t, prefix+"/"+target, entry.Transport.Ref)
-			require.Equal(t, published.Digest, entry.Transport.Digest)
-			require.Equal(t, apis.TransportHelmOCI, entry.Contents[0].Transport.Type)
-		}
-		require.ElementsMatch(t, []string{ArchAMD64, ArchARM64}, arches)
+	require.Len(t, inv.Spec.Packages, 2)
+	var arches []string
+	for _, entry := range inv.Spec.Packages {
+		arches = append(arches, entry.Arch)
+		require.Equal(t, version, entry.Version)
+		require.Equal(t, prefix+"/"+target, entry.Transport.Ref)
+		require.Equal(t, published.Digest, entry.Transport.Digest)
+		require.Equal(t, apis.TransportHelmOCI, entry.Contents[0].Transport.Type)
 	}
+	require.ElementsMatch(t, []string{ArchAMD64, ArchARM64}, arches)
 	dest := t.TempDir()
 	helm("pull", "oci://"+prefix+"/"+repo, "--version", version, "--plain-http", "--destination", dest)
 	path := filepath.Join(dest, filepath.Base(req.ChartPath))

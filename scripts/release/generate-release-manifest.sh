@@ -235,8 +235,6 @@ document = {
     "registries": {"package": package_registry, "image": image_registry},
     "artifacts": artifacts,
 }
-if build.get("lockRequired") is True:
-    document["metadata"]["lockRequired"] = True
 with open(output, "w", encoding="utf-8") as stream:
     yaml.safe_dump(document, stream, sort_keys=False, default_flow_style=False)
 PY

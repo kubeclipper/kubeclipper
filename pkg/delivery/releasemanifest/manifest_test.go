@@ -11,15 +11,12 @@
 package releasemanifest
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 )
 
-const testDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-
 func validManifestYAML() string {
-	return fmt.Sprintf(`apiVersion: delivery.kubeclipper.io/v1alpha1
+	return `apiVersion: delivery.kubeclipper.io/v1alpha1
 kind: ReleaseManifest
 metadata:
   name: kubeclipper-resources
@@ -34,9 +31,8 @@ artifacts:
   source: ghcr.io/kubeclipper/package-kubeclipper:v2.0.0
   target: package-kubeclipper:v2.0.0
   platforms: [linux/amd64, linux/arm64]
-  digest: %s
   sourceRevision: abc123
-`, testDigest)
+`
 }
 
 func TestParseStrictManifest(t *testing.T) {
@@ -61,7 +57,8 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 		"old source":          {"package-kubeclipper", "package-bootstrap-kubeclipper", "legacy package repository"},
 		"old target":          {"target: package-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
 		"parent target":       {"  target: package-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
-		"bad digest":          {testDigest, "sha256:nope", "digest is invalid"},
+		"digest reference":    {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper@sha256:abcd", "must include a tag"},
+		"missing tag":         {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper", "must include a tag"},
 		"revision mismatch":   {"  sourceRevision: abc123\nregistries:", "  sourceRevision: other\nregistries:", "does not match"},
 	}
 	for name, test := range tests {

@@ -127,13 +127,13 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 		Artifacts: []Artifact{{
 			Type: "package-image", Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.0"},
 			Source: source, Target: "package-kubeclipper:v2.0.0",
-			Platforms: []string{"linux/amd64", "linux/arm64"}, Digest: indexDigest.String(), SourceRevision: "release-revision",
+			Platforms: []string{"linux/amd64", "linux/arm64"}, SourceRevision: "release-revision",
 		}, {
 			Type: "runtime-image", Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.36.1"},
-			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/amd64"}, Digest: amd64Digest.String(),
+			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/amd64"},
 		}, {
 			Type: "runtime-image", Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.36.1"},
-			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/arm64"}, Digest: arm64Digest.String(),
+			Source: runtimeSource, Target: "pause:3.10", Platforms: []string{"linux/arm64"},
 		}},
 	}
 

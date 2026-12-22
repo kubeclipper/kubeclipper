@@ -61,7 +61,7 @@ def select(config, catalog):
                 add(kind, name, version, "ghcr.io/kubeclipper/kubectl:" + resources["kcRuntime"]["kubectlVersion"])
     artifacts.sort(key=lambda a: (a["type"], *a["component"].values(), a["target"]))
     return {"apiVersion": "delivery.kubeclipper.io/v1alpha1", "kind": "ReleaseManifest",
-            "metadata": {"name": "kubeclipper-resources", "version": config["release"], "lockRequired": True},
+            "metadata": {"name": "kubeclipper-resources", "version": config["release"]},
             "registries": registries, "artifacts": artifacts}
 
 

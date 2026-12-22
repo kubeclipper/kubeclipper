@@ -35,7 +35,7 @@ type ociReleaseLifecycle struct {
 
 func loadOCIReleaseLifecycle() *ociReleaseLifecycle {
 	path := os.Getenv("KC_E2E_RELEASE_MANIFEST")
-	Expect(path).To(BeAnExistingFile(), "supply the published ReleaseManifest with digests")
+	Expect(path).To(BeAnExistingFile(), "supply the published ReleaseManifest")
 	manifest, err := releasemanifest.Load(path)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(manifest.Metadata.SourceRevision).To(MatchRegexp(`^[a-f0-9]{40}$`))
@@ -57,7 +57,7 @@ func loadOCIReleaseLifecycle() *ociReleaseLifecycle {
 	for _, version := range []string{os.Getenv("KC_E2E_KUBERNETES_VERSION"), upgrade} {
 		Expect(slices.ContainsFunc(manifest.Artifacts, func(item releasemanifest.Artifact) bool {
 			return item.Component.Kind == "k8s" && item.Component.Name == "k8s" && item.Component.Version == version &&
-				slices.Contains(item.Platforms, "linux/"+arch) && item.Digest != ""
+				slices.Contains(item.Platforms, "linux/"+arch)
 		})).To(BeTrue(), "release must provide the native package for %s", version)
 	}
 	cliSHA := os.Getenv("KC_E2E_RELEASE_KCCTL_SHA256")
@@ -92,7 +92,6 @@ func (r *ociReleaseLifecycle) checkPackageSource(registry string) {
 }
 
 func (r *ociReleaseLifecycle) pinnedArtifact(ctx context.Context, artifact releasemanifest.Artifact) (string, []crane.Option) {
-	Expect(artifact.Digest).To(MatchRegexp(`^sha256:[a-f0-9]{64}$`), "release digest for %s", artifact.Target)
 	Expect(r.registry.ValidateReference(artifact.Source)).To(Succeed())
 	ref, err := name.ParseReference(artifact.Source, name.StrictValidation)
 	Expect(err).NotTo(HaveOccurred())
@@ -100,8 +99,7 @@ func (r *ociReleaseLifecycle) pinnedArtifact(ctx context.Context, artifact relea
 	Expect(err).NotTo(HaveOccurred())
 	actual, err := crane.Digest(artifact.Source, opts...)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(actual).To(Equal(artifact.Digest))
-	pinned := ref.Context().Name() + "@" + artifact.Digest
+	pinned := ref.Context().Name() + "@" + actual
 	return pinned, append(opts, crane.WithPlatform(&containerv1.Platform{OS: "linux", Architecture: r.arch}))
 }
 

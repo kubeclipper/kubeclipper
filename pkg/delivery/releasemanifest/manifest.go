@@ -26,7 +26,6 @@ import (
 	"regexp"
 	"strings"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
@@ -50,8 +49,6 @@ const (
 var stableVersionPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 type Manifest struct {
-	lock       *ReleaseLock
-	lockData   []byte
 	APIVersion string     `json:"apiVersion"`
 	Kind       string     `json:"kind"`
 	Metadata   Metadata   `json:"metadata"`
@@ -60,7 +57,6 @@ type Manifest struct {
 }
 
 type Metadata struct {
-	LockRequired   bool   `json:"lockRequired,omitempty"`
 	Name           string `json:"name"`
 	Version        string `json:"version"`
 	SourceRevision string `json:"sourceRevision,omitempty"`
@@ -78,7 +74,6 @@ type Artifact struct {
 	Target         string    `json:"target"`
 	Platforms      []string  `json:"platforms,omitempty"`
 	Upstream       string    `json:"upstream,omitempty"`
-	Digest         string    `json:"digest,omitempty"`
 	SourceRevision string    `json:"sourceRevision,omitempty"`
 }
 
@@ -232,17 +227,8 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 	if unsafeTarget {
 		return fmt.Errorf("artifact[%d].target must be a clean relative Registry path", index)
 	}
-	if !strings.Contains(path.Base(a.Target), ":") && !strings.Contains(a.Target, "@") {
-		return fmt.Errorf("artifact[%d].target must include a tag or digest", index)
-	}
-	if a.Digest != "" {
-		digest, err := v1.NewHash(a.Digest)
-		if err != nil {
-			return fmt.Errorf("artifact[%d].digest is invalid: %w", index, err)
-		}
-		if digest.Algorithm != "sha256" {
-			return fmt.Errorf("artifact[%d].digest must use sha256", index)
-		}
+	if !taggedReference(a.Source) || !taggedReference(a.Target) {
+		return fmt.Errorf("artifact[%d].source and target must include a tag", index)
 	}
 	platforms := make(map[string]struct{}, len(a.Platforms))
 	for _, platform := range a.Platforms {
@@ -266,4 +252,9 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 		}
 	}
 	return nil
+}
+
+func taggedReference(ref string) bool {
+	repo, tag, ok := strings.Cut(path.Base(ref), ":")
+	return ok && repo != "" && tag != "" && !strings.ContainsAny(tag, ":/") && !strings.Contains(ref, "@")
 }

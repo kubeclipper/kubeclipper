@@ -17,7 +17,7 @@ Replace the legacy "static file server + tarball" delivery (download
 `kubeclipper-package-*.tar`, unpack, serve over HTTP) with content-addressed
 OCI artifacts published to a registry, so that every install/upgrade is:
 
-- **verifiable** — pinned to immutable digests, with source provenance labels;
+- **verifiable** — installation plans record the resolved OCI digests and package provenance;
 - **mirrorable** — one command reproduces an entire release in a private
   registry; fully usable offline;
 - **uniform** — the same registry serves platform bootstrap binaries, cluster
@@ -42,8 +42,7 @@ The Console repository builds `package-console`. Its version comes from
 `packaging/resources.yaml`. The kubectl repository publishes the terminal
 image directly. [kubeclipper/packages](https://github.com/kubeclipper/packages)
 publishes the remaining dependencies. Each repository writes its own flat
-names under `ghcr.io/<owner>`. The release lock records the package revisions,
-root digests and platform digests.
+names under `ghcr.io/<owner>`. The release manifest lists tags and platforms.
 
 To adopt new dependencies, update `packagesRevision` and the selected versions
 in `packaging/resources.yaml`. Check out that packages revision and run
@@ -73,8 +72,7 @@ Conventions that the tooling enforces:
   `repository:tag` and platform. Every kcctl build embeds the checked-in tag
   inventory. `catalog.py` generates it from the selected recipes.
   Qualification compares it with the embedded inventory and verifies tag and
-  platform availability. The corresponding **release lock** binds that inventory
-  to root and platform digests. Obtain the lock independently of an offline bundle.
+  platform availability. Sync and export resolve each tag when reading the source.
 
 ## 3. Resolution pipeline (server side)
 
@@ -176,7 +174,7 @@ on AIO nodes. Kubernetes control-plane etcd images follow kubeadm. The
 The v2 extension package adds etcdutl and updates calicoctl. The agent step
 protocol stays at v1 for clusters with a previously resolved v1 package.
 For Calico v3.33.1 the offline operator chart includes the matching CRDs.
-Rebuild and verify the release lock before distributing the new packages.
+Verify the package tags and platforms before distribution.
 
 Multi-node upgrades use ordinary Pod eviction and honor PodDisruptionBudgets.
 Single-node upgrades require a maintenance window and explicit consent. Stop
@@ -210,8 +208,8 @@ For standalone Helm OCI charts, keep the original SemVer in `Chart.yaml`,
 `component.version` and `helm pull --version` (for example, `3.31.5+build.7`).
 OCI tags cannot contain `+`, so use `tigera-operator:3.31.5_build.7` in
 tagged release `source` and `target` references. The publisher encodes the
-tag without repacking the chart. Both registry discovery and locked inventory
-restore the version for the component while retaining the encoded reference
+tag without repacking the chart. Registry discovery
+restores the version for the component while retaining the encoded reference
 and digest. This mapping applies only to Helm chart repositories, not to
 package images or runtime images.
 
@@ -236,8 +234,8 @@ Package locations use an explicit `--package-registry`, the existing deployment 
 or the zone preset. Package versions and payload integrity are verified before rollout. Offline upgrades use
 `--manifest` and can explicitly select their local `--package-registry`.
 
-The stable release workflow verifies the kcctl, manifest and lock checksums before uploading to OSS.
-It downloads the eight public versioned files, compares them with the approved release files,
+The stable release workflow verifies the kcctl and manifest checksums before uploading to OSS.
+It downloads the six public versioned files, compares them with the approved release files,
 verifies their checksums, installs kcctl from both GitHub and OSS into temporary directories
 using the versioned script, and checks the native CLI and embedded inventory. It updates the
 root installer after these checks pass. Stable release runs are serialized.
@@ -254,8 +252,6 @@ kc/<version>/
 ├── kcctl-checksums.txt
 ├── release-manifest-<version>.yaml
 ├── release-manifest-<version>.yaml.sha256
-├── release-lock-<version>.yaml
-├── release-lock-<version>.yaml.sha256
 └── get-kubeclipper.sh
 ```
 
@@ -273,7 +269,7 @@ visibility, including candidate tags.
 For `package-kubeclipper`, pushes to master publish `latest`.
 Qualification publishes `candidate-<commit>` with the intended release version
 inside the package. The release inventory keeps the version tag. After acceptance,
-the stable Git tag workflow verifies the candidate and tags its locked index
+the stable Git tag workflow verifies the candidate and tags its index
 digest with the release version. Dependency packages keep their own versions.
 
 ### Sync GHCR to ACR
@@ -296,22 +292,22 @@ Incomplete configuration fails the sync. To copy an existing candidate instead, 
 `sync-acr.yml` is on the fork's default branch, choose **Actions → sync-acr → Run workflow**
 and enter the numeric `qualification_run_id` from a successful `publish-oci-qualification`
 run in that fork. Its inventory artifact must still be available. The job uses that
-run's commit for the core candidate tag and its original manifest and lock, not the dispatch
+run's commit for the core candidate tag and its original manifest, not the dispatch
 branch's candidate. Neither path requires OSS credentials or creates a GitHub Release.
 
 In `kubeclipper/kubeclipper`, only the gated stable release calls the shared workflow,
-using the approved release CLI, manifest and lock. Both ACR variables and both secrets
+using the approved release CLI and manifest. Both ACR variables and both secrets
 are required before publishing. Changing them does not change the `KCZONE=cn` default
 (`registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`). To use another mirror,
 pass `--package-registry <host>/<namespace>`; it takes precedence over `KCZONE`.
 
-Before writing release tags to ACR, the workflow copies the locked GHCR core index
+Before writing release tags to ACR, the workflow copies the GHCR core index
 to `qualification-kubeclipper:<run-id>-<attempt>` in the same ACR namespace.
 This probe repository must allow anonymous pulls. The job checks the root digest
 and extracts and verifies the Agent with Docker for both Linux architectures.
 Only then does the workflow use `kcctl registry sync --arch all`
 to copy the approved inventory to `<ACR_REGISTRY>/<ACR_NAMESPACE>`.
-The sync replaces stale tags with the approved multi-platform indexes and verifies their digests.
+The sync replaces stale tags with the source multi-platform indexes and verifies their digests.
 The existing manifest verifier then checks the destination references using an empty Docker
 configuration so anonymous reads must succeed. The job exports directly from ACR,
 syncs to an empty local Registry, then tests offline recovery from both the direct
@@ -336,14 +332,13 @@ operations.
 
 ## 5. Air-gapped and offline delivery
 
-Use the matching kcctl and trusted `release-lock-<version>.yaml` (shown as
-`release-lock.yaml` below). The command depends on the input and output,
-not on whether the source registry is local or remote.
+Use the kcctl version that matches the release. To select another tag inventory,
+pass `--manifest release-manifest.yaml` to sync or export.
 
 1. **`kcctl registry sync`** — mirror a published release
    into an internal registry:
    ```bash
-   KCZONE=cn kcctl registry sync --release-lock release-lock.yaml \
+   KCZONE=cn kcctl registry sync \
      --target registry.corp.example.com/kubeclipper --arch all
    ```
    Copies are digest-preserving and idempotent (a second run reports `0`
@@ -354,15 +349,14 @@ not on whether the source registry is local or remote.
    is needed. For a local HTTP source:
    ```bash
    kcctl registry export --package-registry 10.0.0.10:5000/kc --source-scheme http \
-     --release-lock release-lock.yaml --output ./offline
+     --output ./offline
    ```
    Use `--image-registry` for a separate runtime image prefix. Use `--arch all`
    when populating a mirror for export: a single-platform copy cannot reproduce
-   a locked multi-platform index.
+   a multi-platform index.
 3. **`kcctl registry import --bundle`** — seed a registry from the full
    `kubeclipper-offline-<version>.tar.gz`. If no registry is running, use the
-   separate `registry-<version>.tar.gz` with `registry deploy` first. Pass the
-   trusted lock to both commands. No upstream or container runtime is needed.
+   separate `registry-<version>.tar.gz` with `registry deploy` first. No upstream or container runtime is needed.
    See the [offline flow](../scripts/release/README.md#offline-release-export-and-import).
 
 ### 5.1 Check a mirror before handoff
@@ -374,28 +368,28 @@ Overlapping prefixes that map different artifacts to the same destination are
 rejected. Neither command changes the registry saved on an existing cluster.
 
 ```bash
-kcctl registry import --bundle "$BUNDLE" --release-lock release-lock.yaml --target harbor.example.com/kc \
+kcctl registry import --bundle "$BUNDLE" --target harbor.example.com/kc \
   --image-target harbor.example.com/images --arch all --dry-run
-kcctl registry import --bundle "$BUNDLE" --release-lock release-lock.yaml --target harbor.example.com/kc \
+kcctl registry import --bundle "$BUNDLE" --target harbor.example.com/kc \
   --image-target harbor.example.com/images --arch all
-kcctl registry verify --bundle "$BUNDLE" --release-lock release-lock.yaml --target harbor.example.com/kc \
+kcctl registry verify --bundle "$BUNDLE" --target harbor.example.com/kc \
   --image-target harbor.example.com/images --arch all --deep --output json
 ```
 
 `$BUNDLE` is the full offline release archive, not the small Registry bootstrap
-archive. Alternatively, specify `--manifest release-manifest.yaml` with
-`--release-lock release-lock.yaml` for a locked release. Verify never downloads
-a lock or contacts the source registry. A local manifest without a lock needs
-explicit digests. A root digest alone cannot establish that a standalone
-platform image belongs to an unavailable index. Supply the full bundle or lock
-in that case. `import --dry-run` does not access registries or download locks.
+archive. With `--bundle`, verify compares the destination with the exact OCI
+content in the archive. With `--manifest release-manifest.yaml`, it checks
+target tags, platforms and blob availability. The expected digest is empty
+because a tag can move. Neither mode contacts the source registry. Add
+`--deep` to read and hash the blobs. Use immutable release tags when
+repeatable exports are required. Dry runs do not access registries.
 
 ### 5.2 Parallel import and restart
 
 `--jobs 2` allows two distinct destination references to be processed at once
 by `registry sync` or `registry import`. The default is **1**; values below 1
 are rejected. Platforms sharing
-a tag stay together. Locked sources are checked before the first write.
+a tag stay together.
 This is not an HTTP connection limit: go-containerregistry v0.20.2 can run
 four child or layer jobs per internal group, including nested index writes.
 
@@ -406,7 +400,7 @@ a matching full index stays intact. A replacement points the tag at just the
 selected image, so other architectures may no longer be available at that tag.
 
 Use one writer per destination. A lookup followed by a PUT is not atomic,
-even with `--jobs 1`. Replacing a tag can invalidate an older release lock.
+even with `--jobs 1`. Replacing a tag changes what later syncs and exports will read.
 Use separate prefixes if multiple releases need different content at the same
 tag. A registry that disallows tag updates will reject the write.
 
@@ -416,7 +410,7 @@ read back, `skip` means it already matched, `failed` indicates a check
 failed, `not-run` means the target was not started, and `unknown` means a
 write was attempted without a confirmed outcome. A server may have committed
 even if the response was lost. Rerun the same command with the same bundle
-or locked inputs to recheck targets. Completed targets are not rolled back.
+or manifest to recheck targets. Completed targets are not rolled back.
 Existing blobs can be reused, but a partial layer may need a full upload.
 Use `verify --deep` to detect missing blobs beneath a matching tag.
 
@@ -468,6 +462,7 @@ Use the corresponding `--image-target-username`, `--image-target-password-file`
 and `--image-target-ca-file` instead of the package registry's `--target-*` flags.
 
 Verification reads manifests and checks config and layer availability by HEAD.
+For standalone images without a bundle, it reads the image config to identify the platform.
 `--deep` additionally streams each selected blob to check its length and SHA256;
 allow for the full transfer cost. Checks never write to the registry. Results
 describe the selected registry contents at check time, not node readiness,
@@ -481,9 +476,9 @@ When multiple issues affect an item, the first applicable status below wins:
 | Status | Action |
 | --- | --- |
 | `error` | Resolve a read failure or timeout and repeat the check. |
-| `conflict` | Check the lock and destination. Run sync or import to update the tag if the selected release is correct. |
+| `conflict` | Check the bundle and destination. Run sync or import to update the tag if the selected release is correct. |
 | `missing` | Copy missing targets. If a matching tag references a missing blob, sync and import fail; repair the registry or use an empty prefix. |
-| `unresolved` | Provide local digest evidence or fix ambiguous platform entries. |
+| `unresolved` | Check the manifest type and resolve ambiguous platform entries. |
 | `matched` | All selected checks for this item succeeded. |
 
 ## 6. Packaging tooling and CI
@@ -513,13 +508,12 @@ and payload digest before exposing the file. Docker pulls all layers for
 the selected platform; these images are not intended to run. `charts.tgz`
 and `configs.tar.gz` keep their original bytes inside the gzip layers.
 Publishing and extraction require gzip for compatibility with ACR.
-Rebuild earlier zstd packages from the original payloads and regenerate
-the release lock and offline bundles. Sync preserves the locked bytes.
+Sync preserves the original compressed bytes.
 
 Publish all packages under `package-*`, regenerate the embedded inventory,
-qualify a new lock and export fresh bundles. Deploy the matching kcctl, Server
+verify all tags and platforms and export fresh bundles. Deploy the matching kcctl, Server
 and Agent together and resolve new plans. Old single-layer packages, plans and
-offline bundles are not compatible. Keep the old tools, references and lock
+offline bundles are not compatible. Keep the old tools and references
 for rollback. Before promotion, verify an actual dual-platform package through
 GHCR and the target ACR Personal Edition repository, including anonymous reads
 and Docker platform pulls. A local test does not establish cloud compatibility.
