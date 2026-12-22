@@ -184,15 +184,12 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 	}
 	sourceOptions = append(slices.Clone(sourceOptions), crane.WithContext(workCtx))
 
+	selected, err := manifest.SelectedArtifacts(options.Arch)
+	if err != nil {
+		return result, err
+	}
 	var plan []syncTarget
-	for _, group := range groupArtifacts(manifest.Artifacts) {
-		group.Artifacts = selectedArtifacts(group.Artifacts, options.Arch)
-		if len(group.Artifacts) == 0 {
-			if options.Bundle != nil {
-				return result, fmt.Errorf("%s missing requested platform linux/%s", group.Target, options.Arch)
-			}
-			continue
-		}
+	for _, group := range groupArtifacts(selected) {
 		dest, opts := targets.destination(group.Artifacts[0])
 		item := syncTarget{group: group, destination: dest, opts: opts, status: "not-run"}
 		plan = append(plan, item)
@@ -350,6 +347,15 @@ func groupArtifacts(artifacts []Artifact) []artifactGroup {
 	return result
 }
 
+// SelectedArtifacts includes platform-independent charts in every architecture.
+func (m *Manifest) SelectedArtifacts(arch string) ([]Artifact, error) {
+	selected := selectedArtifacts(m.Artifacts, arch)
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("no release artifacts selected for %s", arch)
+	}
+	return selected, nil
+}
+
 func selectedArtifacts(artifacts []Artifact, arch string) []Artifact {
 	if arch == ArchAll {
 		return artifacts
@@ -390,10 +396,8 @@ func validateSource(descriptor *artifactSource, artifacts []Artifact, arch strin
 	platform := "linux/" + arch
 	if !isIndex {
 		image, imageErr := descriptor.Image()
-		if imageErr == nil && artifacts[0].Type == ArtifactTypePackage {
-			imageErr = validateImageIdentity(image, &artifacts[0], platform)
-		} else if imageErr == nil && artifacts[0].Type == ArtifactTypeRuntime {
-			imageErr = validateImagePlatform(image, platform)
+		if imageErr == nil {
+			imageErr = validateSelectedImage(image, &artifacts[0], platform)
 		}
 		return descriptor.Digest.String(), image, imageErr
 	}
@@ -409,17 +413,21 @@ func validateSource(descriptor *artifactSource, artifacts []Artifact, arch strin
 	if err != nil {
 		return "", nil, err
 	}
-	if artifacts[0].Type == ArtifactTypeRuntime {
-		if err := validateImagePlatform(image, platform); err != nil {
-			return "", nil, err
-		}
-	}
-	if artifacts[0].Type == ArtifactTypePackage {
-		if err := validateImageIdentity(image, &artifacts[0], platform); err != nil {
-			return "", nil, err
-		}
+	if err := validateSelectedImage(image, &artifacts[0], platform); err != nil {
+		return "", nil, err
 	}
 	return child.Digest.String(), image, nil
+}
+
+func validateSelectedImage(image v1.Image, artifact *Artifact, platform string) error {
+	switch artifact.Type {
+	case ArtifactTypePackage:
+		return validateImageIdentity(image, artifact, platform)
+	case ArtifactTypeRuntime:
+		return validateImagePlatform(image, platform)
+	default:
+		return nil
+	}
 }
 
 func validateRuntimePlatforms(descriptor *artifactSource, artifacts []Artifact) error {

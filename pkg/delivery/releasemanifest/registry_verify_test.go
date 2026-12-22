@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/packageimage/imagetest"
 	registryconfig "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 )
 
@@ -64,6 +65,11 @@ func TestVerifyLocalPlatformEvidence(t *testing.T) {
 	_, err = Verify(t.Context(), m, opts)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no release artifacts")
+	for _, local := range []*Bundle{nil, bundle} {
+		_, err = Sync(t.Context(), m, &SyncOptions{Registry: prefix, Config: cfg, Arch: ArchARM64, Bundle: local})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no release artifacts selected for arm64")
+	}
 }
 
 func TestVerifyIndexSelection(t *testing.T) {
@@ -76,7 +82,7 @@ func TestVerifyIndexSelection(t *testing.T) {
 	defer target.Close()
 	prefix := strings.TrimPrefix(target.URL, "http://") + "/kc"
 	cfg := &registryconfig.Config{Registry: prefix, Scheme: "http"}
-	img := bundleTestImage(t, ArchAMD64)
+	img := verifierImage(t, ArchAMD64, true)
 	for _, tc := range []struct {
 		name     string
 		variants []string
@@ -101,13 +107,39 @@ func TestVerifyIndexSelection(t *testing.T) {
 	}
 }
 
+func TestVerifyRejectsMislabeledIndexAndPackage(t *testing.T) {
+	m, _, stop := bundleSourceFixture(t)
+	stop()
+	m.Artifacts = m.Artifacts[:1]
+	a := &m.Artifacts[0]
+	a.Platforms = []string{PlatformAMD64}
+	server := httptest.NewServer(quietRegistry())
+	defer server.Close()
+	prefix := strings.TrimPrefix(server.URL, "http://") + "/kc"
+	cfg := &registryconfig.Config{Registry: prefix, Scheme: "http"}
+	for _, tc := range []struct{ arch, version, reason string }{
+		{ArchARM64, "v2.0.11", "platform mismatch"},
+		{ArchAMD64, "v2.0.10", "identity mismatch"},
+	} {
+		img := imagetest.Bootstrap(t, "kubeclipper", tc.version, tc.arch, "", []byte("payload"))
+		idx := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: ArchAMD64}}})
+		require.NoError(t, writeContent(prefix+"/"+a.Target, idx, []crane.Option{crane.Insecure}))
+		for _, deep := range []bool{false, true} {
+			report, err := Verify(t.Context(), m, VerifyOptions{Arch: ArchAMD64, Config: cfg, Deep: deep})
+			require.NoError(t, err)
+			require.Equal(t, "conflict", report.Items[0].Status)
+			require.Contains(t, report.Items[0].Issues[0].Detail, tc.reason)
+		}
+	}
+}
+
 func TestVerifyDeepDetectsSameSizeDamageAndReadFailure(t *testing.T) {
 	m, _, shutdown := bundleSourceFixture(t)
 	shutdown()
 	m.Artifacts = m.Artifacts[:1]
 	a := &m.Artifacts[0]
 	a.Platforms = []string{PlatformAMD64}
-	img := bundleTestImage(t, ArchAMD64)
+	img := verifierImage(t, ArchAMD64, true)
 	reg := registryserver.New()
 	var failure atomic.Int32
 	failure.Store(-1)

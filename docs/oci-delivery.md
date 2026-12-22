@@ -118,9 +118,13 @@ Key properties:
 - A loud **precheck** verifies `<registry>/package-kubeclipper`
   is reachable and lists tags before any remote mutation; on failure it tells
   you to mirror the release with `kcctl registry sync` or import an offline bundle.
-- Deploy uploads bootstrap materials to targets from the registry (no static
-  server), selects the KubeClipper package by its version tag, seeds the
-  delivery-policy ConfigMap, and probes the etcd
+- Deploy pulls the KubeClipper, etcd, Console and Registry tags specified by
+  the embedded release manifest. Online Registry setup uses the same Registry
+  tag. A missing tag fails the operation even if a newer version is available.
+  Joining an agent requires the manifest's KubeClipper tag to match the running
+  Server version.
+- Deploy uploads bootstrap materials to targets, seeds the delivery-policy
+  ConfigMap, and probes the etcd
   **write path** (put+delete roundtrip, retried) before uploading config — the
   cold-start race between `kc-server` boot and etcd readiness is handled here.
 
@@ -379,10 +383,14 @@ kcctl registry verify --bundle "$BUNDLE" --target harbor.example.com/kc \
 `$BUNDLE` is the full offline release archive, not the small Registry bootstrap
 archive. With `--bundle`, verify compares the destination with the exact OCI
 content in the archive. With `--manifest release-manifest.yaml`, it checks
-target tags, platforms and blob availability. The expected digest is empty
-because a tag can move. Neither mode contacts the source registry. Add
-`--deep` to read and hash the blobs. Use immutable release tags when
+target tags, package identities, platforms and blob availability. The expected
+digest is empty because a tag can move. Neither mode contacts the source
+registry. Add `--deep` to read and hash the blobs. Use immutable release tags when
 repeatable exports are required. Dry runs do not access registries.
+
+Sync, import and verify select artifacts for the requested architecture and
+include platform-independent charts. An empty selection fails, including
+during a dry run.
 
 ### 5.2 Parallel import and restart
 
@@ -462,7 +470,9 @@ Use the corresponding `--image-target-username`, `--image-target-password-file`
 and `--image-target-ca-file` instead of the package registry's `--target-*` flags.
 
 Verification reads manifests and checks config and layer availability by HEAD.
-For standalone images without a bundle, it reads the image config to identify the platform.
+Without a bundle, verification reads the config of each selected image,
+including children of an index, to confirm its actual platform. For packages
+it also checks the kind, name, version and any declared source revision.
 `--deep` additionally streams each selected blob to check its length and SHA256;
 allow for the full transfer cost. Checks never write to the registry. Results
 describe the selected registry contents at check time, not node readiness,

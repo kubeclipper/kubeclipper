@@ -402,7 +402,7 @@ func (c *JoinOptions) agentNodeFiles(node string, metadata options.Metadata, ver
 	if err := bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
 		Registry:       c.deployConfig.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
-		Version:        version,
+		ServerVersion:  version,
 		SSH:            c.sshConfig,
 		Hosts:          []string{node},
 		NeedAgent:      false,

@@ -21,7 +21,6 @@ package registry
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -210,7 +209,13 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 		if err = manifest.ValidateDestinations(o.Target, o.ImageTarget); err != nil {
 			return err
 		}
-		printImportPlan(o.Out, manifest, o.Target, o.ImageTarget, o.Arch)
+		selected, err := manifest.SelectedArtifacts(o.Arch)
+		if err != nil {
+			return err
+		}
+		for _, artifact := range selected {
+			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.Source, artifact.Destination(o.Target, o.ImageTarget))
+		}
 		return nil
 	}
 
@@ -299,25 +304,4 @@ func sourceRegistryOptions(ctx context.Context, username, password string) ([]cr
 			crane.WithAuth(&authn.Basic{Username: username, Password: password})}
 	}
 	return opts, nil
-}
-
-func printImportPlan(out io.Writer, manifest *releasemanifest.Manifest, target, images, arch string) {
-	for _, artifact := range manifest.Artifacts {
-		if arch != "all" && !artifactSupportsArch(artifact, arch) {
-			continue
-		}
-		fmt.Fprintf(out, "would copy %s -> %s\n", artifact.Source, artifact.Destination(target, images))
-	}
-}
-
-func artifactSupportsArch(artifact releasemanifest.Artifact, arch string) bool {
-	if len(artifact.Platforms) == 0 {
-		return true
-	}
-	for _, platform := range artifact.Platforms {
-		if platform == "linux/"+arch {
-			return true
-		}
-	}
-	return false
 }

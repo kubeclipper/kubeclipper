@@ -54,7 +54,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/homedir"
-	k8sversion "k8s.io/component-base/version"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
@@ -811,7 +810,6 @@ func (d *DeployOptions) sendPackage() error {
 	return bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
 		Registry:       d.deployConfig.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
-		Version:        k8sversion.Get().GitVersion,
 		SSH:            d.deployConfig.SSHConfig,
 		Hosts:          d.allNodes,
 		NeedAgent:      true,

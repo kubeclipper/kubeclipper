@@ -117,11 +117,12 @@ func Verify(ctx context.Context, manifest *Manifest, opts VerifyOptions) (Verify
 }
 
 type verifyTarget struct {
-	ref          name.Reference
-	target, kind string
-	platforms    []string
-	puller       *remote.Puller
-	evidence     expectedContent
+	ref       name.Reference
+	target    string
+	artifact  Artifact
+	platforms []string
+	puller    *remote.Puller
+	evidence  expectedContent
 }
 
 func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) ([]verifyTarget, error) {
@@ -145,7 +146,7 @@ func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) 
 		if err != nil {
 			return nil, err
 		}
-		entry := verifyTarget{ref: ref, target: target, kind: selected[0].Type, puller: puller, evidence: evidence}
+		entry := verifyTarget{ref: ref, target: target, artifact: selected[0], puller: puller, evidence: evidence}
 		switch {
 		case len(selected[0].Platforms) == 0:
 			entry.platforms = []string{""}
@@ -169,7 +170,7 @@ func (t verifyTarget) check(ctx context.Context, opts VerifyOptions, cache map[n
 	var readErr error
 	var items []VerifyItem
 	for _, platform := range t.platforms {
-		item := VerifyItem{Target: t.target, Repository: t.ref.Context().Name(), Kind: t.kind,
+		item := VerifyItem{Target: t.target, Repository: t.ref.Context().Name(), Kind: t.artifact.Type,
 			Platform: platform, Status: "matched", Issues: []VerifyIssue{}}
 		item.ExpectedDigest = t.evidence.children[platform]
 		if item.ExpectedDigest == "" {
@@ -182,12 +183,12 @@ func (t verifyTarget) check(ctx context.Context, opts VerifyOptions, cache map[n
 			item.readError("manifest", item.ExpectedDigest, readErr)
 		} else if desc := t.selectManifest(ctx, root, opts.Arch, &item); desc != nil {
 			item.checkBlobs(ctx, t.ref.Context(), desc, opts.Deep, t.puller, cache)
-			// A standalone image has no index descriptor to identify its platform.
-			if item.Status == "matched" && item.ExpectedDigest == "" && !root.MediaType.IsIndex() && platform != "" {
+			// Without bundle evidence, verify the actual image even when an index declares its platform.
+			if item.Status == "matched" && item.ExpectedDigest == "" && platform != "" {
 				img, err := desc.Image()
 				if err != nil {
 					item.readError("manifest", item.ActualDigest, err)
-				} else if err := validateImagePlatform(img, platform); err != nil {
+				} else if err := validateSelectedImage(img, &t.artifact, platform); err != nil {
 					item.issue("config", item.ActualDigest, "conflict", err.Error())
 				}
 			}

@@ -158,4 +158,9 @@ func TestImportDryRunPlan(t *testing.T) {
 			t.Fatalf("dry-run output %q missing %q", got, want)
 		}
 	}
+	out.Reset()
+	o.Arch = "arm64"
+	if err := o.Run(nil); err == nil || !strings.Contains(err.Error(), "no release artifacts selected for arm64") || out.Len() != 0 {
+		t.Fatalf("empty dry-run plan: output=%q err=%v", out, err)
+	}
 }

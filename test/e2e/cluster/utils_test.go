@@ -182,3 +182,17 @@ func clusterVersionMetadata(t *testing.T, rules []clusterVersion) *kc.ComponentM
 	}
 	return meta
 }
+
+func TestReleaseRevision(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		expected, declared string
+		valid              bool
+	}{
+		{sha, "", true}, {sha, sha, true}, {sha, strings.Repeat("b", 40), false}, {"", "", false}, {"invalid", "", false},
+	} {
+		if err := validateReleaseRevision(tc.expected, tc.declared); (err == nil) != tc.valid {
+			t.Errorf("expected=%q declared=%q: %v", tc.expected, tc.declared, err)
+		}
+	}
+}
