@@ -26,15 +26,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/go-containerregistry/pkg/crane"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
-	deliveryindexer "github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
@@ -149,11 +145,6 @@ func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *
 	if err := cfg.ValidateRegistry(registry); err != nil {
 		return nil, err
 	}
-	opts, err := cfg.CraneOptions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	opts = append(opts, crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: arch}))
 	assetsByPackage := make(map[string][]bootstrapAsset)
 	packageNames := make([]string, 0, len(assets))
 	for _, asset := range assets {
@@ -168,18 +159,16 @@ func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *
 
 	for _, packageName := range packageNames {
 		packageAssets := assetsByPackage[packageName]
-		tag, err := bootstrapTag(manifest, packageName, arch, serverVersion)
+		artifact, err := bootstrapArtifact(manifest, packageName, arch, serverVersion)
 		if err != nil {
 			return nil, err
 		}
-		repo := deliveryapis.PackageRepository(bootstrapKind, packageName)
-		ref := cfg.Registry + "/" + repo + ":" + tag
-		pkg, err := readBootstrapPackage(ref, deliveryapis.PackageRef{Registry: cfg.Registry, Repository: repo, Tag: tag}, opts)
+		pkg, err := artifact.ResolvePackage(ctx, cfg, arch)
 		if err != nil {
-			return nil, fmt.Errorf("resolve %s for linux/%s: %w", ref, arch, err)
+			return nil, err
 		}
-		if pkg.Kind != bootstrapKind || pkg.OS != "linux" || pkg.Arch != arch || !hasBootstrapAssetContents(pkg.Contents, packageAssets) {
-			return nil, fmt.Errorf("%s does not provide the required bootstrap assets for linux/%s", ref, arch)
+		if !hasBootstrapAssetContents(pkg.Contents, packageAssets) {
+			return nil, fmt.Errorf("%s does not provide the required bootstrap assets for linux/%s", artifact.Target, arch)
 		}
 		components = append(components, deliveryapis.ResolvedComponent{
 			Slot:      "bootstrap-" + packageName,
@@ -196,45 +185,25 @@ func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *
 	return components, nil
 }
 
-func bootstrapTag(m *releasemanifest.Manifest, name, arch, serverVersion string) (string, error) {
-	var tag string
-	for _, a := range m.Artifacts {
+func bootstrapArtifact(m *releasemanifest.Manifest, name, arch, serverVersion string) (*releasemanifest.Artifact, error) {
+	var selected *releasemanifest.Artifact
+	for i := range m.Artifacts {
+		a := &m.Artifacts[i]
 		if a.Type != releasemanifest.ArtifactTypePackage || a.Component.Kind != bootstrapKind || a.Component.Name != name || !slices.Contains(a.Platforms, "linux/"+arch) {
 			continue
 		}
-		if tag != "" {
-			return "", fmt.Errorf("multiple bootstrap/%s tags for linux/%s", name, arch)
+		if selected != nil {
+			return nil, fmt.Errorf("multiple bootstrap/%s tags for linux/%s", name, arch)
 		}
-		tag = a.Component.Version
-		if a.Target != deliveryapis.PackageRepository(bootstrapKind, name)+":"+tag {
-			return "", fmt.Errorf("unexpected bootstrap/%s target %s", name, a.Target)
-		}
+		selected = a
 	}
-	if tag == "" {
-		return "", fmt.Errorf("release manifest is missing bootstrap/%s for linux/%s", name, arch)
+	if selected == nil {
+		return nil, fmt.Errorf("release manifest is missing bootstrap/%s for linux/%s", name, arch)
 	}
-	// Joining must never silently substitute a different agent tag.
-	if name == bootstrapPackageKubeClipper && serverVersion != "" && tag != strings.TrimSpace(serverVersion) {
-		return "", fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s", tag, serverVersion)
+	if name == bootstrapPackageKubeClipper && serverVersion != "" && selected.Component.Version != strings.TrimSpace(serverVersion) {
+		return nil, fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s", selected.Component.Version, serverVersion)
 	}
-	return tag, nil
-}
-
-func readBootstrapPackage(ref string, pkg deliveryapis.PackageRef, opts []crane.Option) (deliveryapis.PackageEntry, error) {
-	image, err := crane.Pull(ref, opts...)
-	if err != nil {
-		return deliveryapis.PackageEntry{}, err
-	}
-	metadata, err := deliveryindexer.ReadPackageManifest(image)
-	if err != nil {
-		return deliveryapis.PackageEntry{}, err
-	}
-	digest, err := image.Digest()
-	if err != nil {
-		return deliveryapis.PackageEntry{}, err
-	}
-	pkg.Digest = digest.String()
-	return deliveryapis.DerivePackageEntryFromManifest(pkg, metadata)
+	return selected, nil
 }
 
 func hasBootstrapAssetContents(contents []deliveryapis.ArtifactContent, assets []bootstrapAsset) bool {

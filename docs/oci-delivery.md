@@ -235,8 +235,12 @@ The shared installation script is served from OSS. It selects GitHub or OSS bina
 `KCZONE`. `KC_DOWNLOAD_URL` overrides the installer's binary download base and upgrade manifest
 download base. Upgrade's explicit `--release-base-url` takes precedence over that variable.
 Package locations use an explicit `--package-registry`, the existing deployment registry,
-or the zone preset. Package versions and payload integrity are verified before rollout. Offline upgrades use
-`--manifest` and can explicitly select their local `--package-registry`.
+or the zone preset. Each `package-image` target tag must match the component
+version. Deploy and upgrade fetch that tag directly. Before rollout, upgrade
+checks that the manifest lists each target platform and verifies the actual
+package identity, platform, any declared `sourceRevision` and payload integrity.
+Offline upgrades use `--manifest` and can explicitly select their local
+`--package-registry`.
 
 The stable release workflow verifies the kcctl and manifest checksums before uploading to OSS.
 It downloads the six public versioned files, compares them with the approved release files,
@@ -273,8 +277,9 @@ visibility, including candidate tags.
 For `package-kubeclipper`, pushes to master publish `latest`.
 Qualification publishes `candidate-<commit>` with the intended release version
 inside the package. The release inventory keeps the version tag. After acceptance,
-the stable Git tag workflow verifies the candidate and tags its index
-digest with the release version. Dependency packages keep their own versions.
+the stable Git tag workflow checks the package name, version and Git revision
+on both amd64 and arm64 before applying the release tag to the candidate index.
+Dependency packages keep their own versions.
 
 ### Sync GHCR to ACR
 

@@ -58,6 +58,7 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 		"old target":          {"target: package-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
 		"parent target":       {"  target: package-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
 		"digest reference":    {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper@sha256:abcd", "must include a tag"},
+		"wrong package tag":   {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper:v9.9.9", "does not match component version"},
 		"missing tag":         {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper", "must include a tag"},
 		"revision mismatch":   {"  sourceRevision: abc123\nregistries:", "  sourceRevision: other\nregistries:", "does not match"},
 	}

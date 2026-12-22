@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryindexer "github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	registryconfig "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 )
@@ -498,6 +499,10 @@ func validateImageIdentity(image v1.Image, artifact *Artifact, platform string) 
 	if err != nil {
 		return fmt.Errorf("read package identity for %s: %w", platform, err)
 	}
+	return artifact.validatePackageIdentity(pkg, platform)
+}
+
+func (artifact *Artifact) validatePackageIdentity(pkg apis.PackageManifest, platform string) error {
 	if artifact.SourceRevision != "" && pkg.SourceRevision != artifact.SourceRevision {
 		return fmt.Errorf("package sourceRevision mismatch for %s: expected=%s actual=%s",
 			platform, artifact.SourceRevision, pkg.SourceRevision)

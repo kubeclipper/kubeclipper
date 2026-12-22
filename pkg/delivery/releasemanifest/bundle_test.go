@@ -420,6 +420,7 @@ func TestBundleChecksManifestTargets(t *testing.T) {
 	bundle, err := OpenBundle(t.Context(), result.Bundle)
 	require.NoError(t, err)
 	defer bundle.Close()
+	bundle.Manifest.Artifacts[0].Component.Version = "missing"
 	bundle.Manifest.Artifacts[0].Target = "package-kubeclipper:missing"
 	data, err := yaml.Marshal(bundle.Manifest)
 	require.NoError(t, err)

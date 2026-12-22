@@ -78,4 +78,18 @@ if PATH="$workdir/bin:$PATH" FAKE_RUNTIME_ARCH=amd64 "$ROOT/scripts/release/veri
 fi
 grep -Fq 'source platform mismatch: expected=linux/arm64 actual=linux/amd64' "$workdir/failure.log"
 
+cat > "$workdir/amd64-only.yaml" <<EOF
+kind: ReleaseManifest
+artifacts:
+- type: package-image
+  target: package:v1
+  platforms: [linux/amd64]
+EOF
+if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
+  --manifest "$workdir/amd64-only.yaml" --arch arm64 --registry registry.example.com/project --tool skopeo > "$workdir/empty.log" 2>&1; then
+  echo 'verification accepted an empty platform selection' >&2
+  exit 1
+fi
+grep -Fq 'no release artifacts selected for arm64' "$workdir/empty.log"
+
 echo "release manifest skopeo verification test passed"

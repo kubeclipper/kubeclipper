@@ -130,11 +130,18 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		broken := manifest
 		broken.Artifacts = append([]release.Artifact(nil), manifest.Artifacts...)
 		broken.Artifacts[0].Component.Version = "v2.0.1"
-		brokenPath := writeManifest("wrong-identity.json", broken)
+		brokenPath := writeManifest("wrong-target-tag.json", broken)
 		offlineAddress := strings.TrimPrefix(offline.URL, "http://")
 		output, err := run("import", "--target", offlineAddress, "--target-scheme", "http", "--manifest", plan, "--bundle", plan)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 		Expect(string(output)).To(ContainSubstring("use kcctl registry sync for online sources"))
+		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
+		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
+		Expect(string(output)).To(ContainSubstring("does not match component version"))
+
+		ginkgo.By("Rejecting a source package whose version differs from the declared tag")
+		broken.Artifacts[0].Target = "package-kubeclipper:" + broken.Artifacts[0].Component.Version
+		brokenPath = writeManifest("wrong-identity.json", broken)
 		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 		Expect(string(output)).To(ContainSubstring("identity"))

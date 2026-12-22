@@ -162,4 +162,6 @@ for index, artifact in enumerate(document.get("artifacts") or []):
 print(f"verified {checked} artifact(s); failures: {failed}")
 if failed:
     raise SystemExit(1)
+if not checked:
+    raise SystemExit(f"no release artifacts selected for {arch or 'all'}")
 PY

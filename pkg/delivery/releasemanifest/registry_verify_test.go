@@ -189,6 +189,7 @@ func TestSplitMirrorRejectsOverlappingTargetsBeforeAccess(t *testing.T) {
 	prefix := strings.TrimPrefix(server.URL, "http://") + "/kc"
 	pkg := &registryconfig.Config{Registry: prefix, Scheme: "http"}
 	img := &registryconfig.Config{Registry: prefix + "/images", Scheme: "http"}
+	m.Artifacts[0].Component.Version = "3.10"
 	m.Artifacts[0].Target = "images/pause:3.10"
 	_, err := Verify(t.Context(), m, VerifyOptions{Arch: ArchAll, Config: pkg, ImageConfig: img})
 	require.Error(t, err)

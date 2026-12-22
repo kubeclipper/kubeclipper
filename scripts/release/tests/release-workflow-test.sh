@@ -65,6 +65,48 @@ manifest_download = next(
 assert manifest_download["pattern"] == "oci-release-manifest-*"
 assert manifest_download["run-id"] == "${{ needs.release-gate.outputs.qualification_run_id }}"
 
+# A mismatched child must stop promotion before the stable tag is written.
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    promote = Path(sys.argv[1]).resolve().parents[2] / "scripts/release/promote-core-tag.sh"
+    crane = work / "crane"
+    crane.write_text("""#!/usr/bin/env bash
+set -eu
+case "$1" in
+  digest) printf 'sha256:%064d' 0 ;;
+  config) cat "$3.json" ;;
+  tag) echo "$3" > promoted ;;
+  *) exit 1 ;;
+esac
+""")
+    crane.chmod(0o755)
+    (work / "linux").mkdir()
+    revision = "a" * 40
+    version = "v2.0.0"
+    for field, value, reason in (("name", "console", "identity mismatch"),
+                                 ("version", "v1.0.0", "version mismatch"),
+                                 ("sourceRevision", "b" * 40, "revision mismatch"),
+                                 ("version", version, "")):
+        for arch in ("amd64", "arm64"):
+            pkg = dict(kind="bootstrap", name="kubeclipper", version=version, sourceRevision=revision)
+            if arch == "arm64":
+                pkg[field] = value
+            labels = {"io.kubeclipper.package.manifest": json.dumps(pkg),
+                      "org.opencontainers.image.title": "bootstrap/" + pkg["name"],
+                      "org.opencontainers.image.version": pkg["version"],
+                      "org.opencontainers.image.revision": pkg["sourceRevision"]}
+            (work / "linux" / (arch + ".json")).write_text(json.dumps(
+                {"os": "linux", "architecture": arch, "config": {"Labels": labels}}))
+        result = subprocess.run([promote, "test.invalid/kc", version, revision], cwd=work,
+                                env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"]),
+                                text=True, capture_output=True)
+        if reason:
+            assert result.returncode and reason in result.stderr, result
+            assert not (work / "promoted").exists()
+        else:
+            assert result.returncode == 0, result
+            assert (work / "promoted").read_text().strip() == version
+
 cli = jobs["build-cli"]
 assert cli["needs"] == "manifest"
 embedded = next(step["with"] for step in cli["steps"]

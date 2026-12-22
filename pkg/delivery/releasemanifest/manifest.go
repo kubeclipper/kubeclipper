@@ -247,6 +247,9 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 		if apis.IsLegacyPackageReference(a.Source) || apis.IsLegacyPackageReference(a.Target) {
 			return fmt.Errorf("artifact[%d] legacy package repository: regenerate the release with v2 packages", index)
 		}
+		if _, tag, _ := strings.Cut(path.Base(a.Target), ":"); tag != a.Component.Version {
+			return fmt.Errorf("artifact[%d] package target tag %q does not match component version %q", index, tag, a.Component.Version)
+		}
 		if len(a.Platforms) == 0 {
 			return fmt.Errorf("artifact[%d] package-image platforms are required", index)
 		}

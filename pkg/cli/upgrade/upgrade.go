@@ -40,7 +40,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
-	deliveryindexer "github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
@@ -689,21 +688,9 @@ func (o *UpgradeOptions) fetchPlatformPackage(ctx context.Context, arch string) 
 // fetchPackageFiles downloads one bootstrap package for the given architecture
 // and returns its contents as a file-name -> local-path map.
 func (o *UpgradeOptions) fetchPackageFiles(ctx context.Context, artifact *releasemanifest.Artifact, arch string) (*deliveryfetcher.FetchResult, error) {
-	repository, tag, ok := strings.Cut(artifact.Target, ":")
-	if !ok || tag == "" {
-		return nil, fmt.Errorf("release manifest artifact target %q carries no tag", artifact.Target)
-	}
-	if tag != artifact.Component.Version {
-		return nil, fmt.Errorf("release manifest artifact tag %q does not match component version %q", tag, artifact.Component.Version)
-	}
-	indexer := deliveryindexer.NewRegistryPackageInventoryIndexerWithConfig(o.registryConfig)
-	inventory, err := indexer.IndexPackageRepositories(ctx, o.registry, []string{repository})
+	entry, err := artifact.ResolvePackage(ctx, o.registryConfig, arch)
 	if err != nil {
-		return nil, fmt.Errorf("index package repository %s/%s: %w", o.registry, repository, err)
-	}
-	entry := selectPackageEntry(inventory, artifact.Component.Kind, artifact.Component.Name, artifact.Component.Version, arch)
-	if entry == nil {
-		return nil, fmt.Errorf("registry %s has no %s/%s package version %s for arch %s; sync the release bundle first", o.registry, artifact.Component.Kind, artifact.Component.Name, artifact.Component.Version, arch)
+		return nil, err
 	}
 	component := deliveryapis.ResolvedComponent{
 		Slot:      "upgrade-" + artifact.Component.Name,
@@ -729,19 +716,6 @@ func (o *UpgradeOptions) fetchPackageFiles(ctx context.Context, artifact *releas
 		return nil, fmt.Errorf("fetch %s/%s:%s for %s: unexpected fetch result", artifact.Component.Kind, artifact.Component.Name, artifact.Component.Version, arch)
 	}
 	return result, nil
-}
-
-func selectPackageEntry(inventory *deliveryapis.PackageInventory, kind, name, version, arch string) *deliveryapis.PackageEntry {
-	if inventory == nil {
-		return nil
-	}
-	for i := range inventory.Spec.Packages {
-		pkg := &inventory.Spec.Packages[i]
-		if pkg.Kind == kind && pkg.Name == name && pkg.Version == version && pkg.Arch == arch {
-			return pkg
-		}
-	}
-	return nil
 }
 
 func (o *UpgradeOptions) checkNodeReadiness(node *nodePlan) error {

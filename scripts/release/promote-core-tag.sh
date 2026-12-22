@@ -14,9 +14,15 @@ import json, sys
 config = json.load(sys.stdin)
 if config["os"] != "linux" or config["architecture"] != sys.argv[1]:
     raise SystemExit("unexpected core platform")
-if config["config"]["Labels"]["org.opencontainers.image.revision"] != sys.argv[2]:
+labels = config["config"]["Labels"]
+pkg = json.loads(labels["io.kubeclipper.package.manifest"])
+if (pkg["kind"], pkg["name"]) != ("bootstrap", "kubeclipper") or labels["org.opencontainers.image.title"] != "bootstrap/kubeclipper":
+    raise SystemExit("core package identity mismatch")
+if pkg["version"] != sys.argv[3] or labels["org.opencontainers.image.version"] != sys.argv[3]:
+    raise SystemExit("core version mismatch")
+if pkg["sourceRevision"] != sys.argv[2] or labels["org.opencontainers.image.revision"] != sys.argv[2]:
     raise SystemExit("core revision mismatch")
-' "$arch" "$revision"
+' "$arch" "$revision" "$version"
 done
 crane tag "$repo@$digest" "$version"
 [[ "$(crane digest "$repo:$version")" == "$digest" ]] || { echo "release tag digest mismatch" >&2; exit 1; }

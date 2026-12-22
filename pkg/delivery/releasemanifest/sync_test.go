@@ -148,7 +148,10 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			artifact := manifest.Artifacts[0]
-			artifact.Target = "package-kubeclipper:" + test.arch
+			targetRegistry := targetRegistry + "/" + test.arch
+			cfg := *config
+			cfg.Registry = targetRegistry
+			config := &cfg
 			runtimeAMD64 := manifest.Artifacts[1]
 			runtimeARM64 := manifest.Artifacts[2]
 			runtimeAMD64.Target = "pause:" + test.arch
@@ -188,7 +191,6 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 
 	conflictManifest := *manifest
 	conflictArtifact := manifest.Artifacts[0]
-	conflictArtifact.Target = "package-kubeclipper:conflict"
 	conflictManifest.Artifacts = []Artifact{conflictArtifact}
 	destinationOptions, optionErr := config.CraneOptions(t.Context())
 	if optionErr != nil {

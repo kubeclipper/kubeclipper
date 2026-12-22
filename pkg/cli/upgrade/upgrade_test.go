@@ -144,28 +144,6 @@ func TestNormalizeUnameArch(t *testing.T) {
 	}
 }
 
-func TestSelectPackageEntry(t *testing.T) {
-	inventory := &deliveryapis.PackageInventory{}
-	inventory.Spec.Packages = append(inventory.Spec.Packages,
-		deliveryapis.PackageEntry{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.3-rc.4", Arch: "amd64"},
-		deliveryapis.PackageEntry{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.3-rc.4", Arch: "arm64"},
-		deliveryapis.PackageEntry{Kind: "bootstrap", Name: "etcd", Version: "v2.0.3-rc.4", Arch: "amd64"},
-		deliveryapis.PackageEntry{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.2", Arch: "amd64"},
-	)
-	if entry := selectPackageEntry(inventory, "bootstrap", "kubeclipper", "v2.0.3-rc.4", "arm64"); entry == nil || entry.Arch != "arm64" {
-		t.Fatalf("expected arm64 entry, got %+v", entry)
-	}
-	if entry := selectPackageEntry(inventory, "bootstrap", "kubeclipper", "v9.9.9", "amd64"); entry != nil {
-		t.Fatalf("missing version must not resolve, got %+v", entry)
-	}
-	if entry := selectPackageEntry(inventory, "bootstrap", "console", "v2.0.3-rc.4", "amd64"); entry != nil {
-		t.Fatalf("different package name must not resolve, got %+v", entry)
-	}
-	if entry := selectPackageEntry(nil, "bootstrap", "kubeclipper", "v2.0.3-rc.4", "amd64"); entry != nil {
-		t.Fatalf("nil inventory must not resolve, got %+v", entry)
-	}
-}
-
 func TestBootstrapConsoleArtifact(t *testing.T) {
 	manifest := parseTestManifest(t)
 	artifact := manifest.BootstrapConsoleArtifact()
@@ -401,7 +379,13 @@ func TestLocalManifestUsesSavedOfflineRegistry(t *testing.T) {
 }
 
 func TestFetchConsoleFromSingleArchitectureMirrorUsesTag(t *testing.T) {
-	server := httptest.NewServer(registryserver.New())
+	reg := registryserver.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			t.Errorf("unexpected tag discovery: %s", r.URL.Path)
+		}
+		reg.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	registry := strings.TrimPrefix(server.URL, "http://") + "/mirror"
 	version := "v1.6.1"
@@ -421,6 +405,18 @@ func TestFetchConsoleFromSingleArchitectureMirrorUsesTag(t *testing.T) {
 	artifact := &releasemanifest.Artifact{Type: releasemanifest.ArtifactTypePackage,
 		Component: releasemanifest.Component{Kind: "bootstrap", Name: "console", Version: version},
 		Source:    registry + "/" + target, Target: target, Platforms: []string{"linux/amd64", "linux/arm64"}}
+	for _, tc := range []struct{ platform, revision, want string }{
+		{"linux/arm64", "", "does not declare linux/amd64"},
+		{"linux/amd64", strings.Repeat("b", 40), "sourceRevision mismatch"},
+	} {
+		invalid := *artifact
+		invalid.Platforms = []string{tc.platform}
+		invalid.SourceRevision = tc.revision
+		_, err := o.fetchPackageFiles(t.Context(), &invalid, "amd64")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), tc.want)
+	}
+	artifact.SourceRevision = manifest.SourceRevision
 	result, err := o.fetchPackageFiles(t.Context(), artifact, "amd64")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, result.Release()) })
