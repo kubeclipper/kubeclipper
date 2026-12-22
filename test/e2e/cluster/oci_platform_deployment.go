@@ -142,7 +142,7 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	Expect(err).NotTo(HaveOccurred())
 	Expect(candidate.GitCommit).To(Equal(revision))
 	if release != nil {
-		Expect(candidate.GitVersion).To(Equal(release.manifest.BootstrapKubeClipperArtifact().Component.Version))
+		Expect(candidate.GitVersion).To(Equal(release.manifest.BootstrapArtifact("kubeclipper").Component.Version))
 	}
 	Expect(client.Healthz(ctx)).To(Succeed())
 	baseline, err := deploy.GetDeployConfig(ctx, client, false)
@@ -373,7 +373,7 @@ func checkOCIPlatformPreflight(ctx context.Context, runCLI ociPlatformCLI,
 	Expect(deliveryregistry.Write(registryPath, registry)).To(Succeed())
 	reject([]string{deliveryregistry.ConfigPathEnv + "=" + registryPath},
 		[]string{"deploy", "--deploy-config", missingPath, "--package-registry", registry.Registry, "-y"},
-		"PACKAGE-REGISTRY PRECHECK FAILED", registry.Registry, "NAME_UNKNOWN")
+		"PACKAGE-REGISTRY PRECHECK FAILED", registry.Registry+"/package-kubeclipper:", "404")
 
 	ginkgo.By("Identifying the unreachable SSH endpoint on the same Server")
 	freePort := runOCIHostCommand(ctx, server, `python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1])'`)

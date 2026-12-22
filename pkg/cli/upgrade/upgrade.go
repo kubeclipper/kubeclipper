@@ -296,28 +296,22 @@ func (o *UpgradeOptions) loadManifest() error {
 // upgrade needs; "all" needs both packages. Missing artifacts fail here, in
 // Validate, before anything is fetched or stopped.
 func requiredArtifactsFor(component string, manifest *releasemanifest.Manifest) ([]*releasemanifest.Artifact, error) {
-	kcArtifact := manifest.BootstrapKubeClipperArtifact()
-	consoleArtifact := manifest.BootstrapConsoleArtifact()
+	names := []string{bootstrapPackageName}
 	switch component {
 	case cmdoptions.UpgradeConsole:
-		if consoleArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/console package artifact (console upgrade requires it)")
-		}
-		return []*releasemanifest.Artifact{consoleArtifact}, nil
+		names = []string{consolePackageName}
 	case cmdoptions.UpgradeAll:
-		if kcArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/kubeclipper package artifact")
-		}
-		if consoleArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/console package artifact (upgrade all requires it)")
-		}
-		return []*releasemanifest.Artifact{kcArtifact, consoleArtifact}, nil
-	default:
-		if kcArtifact == nil {
-			return nil, fmt.Errorf("release manifest contains no bootstrap/kubeclipper package artifact")
-		}
-		return []*releasemanifest.Artifact{kcArtifact}, nil
+		names = append(names, consolePackageName)
 	}
+	required := make([]*releasemanifest.Artifact, 0, len(names))
+	for _, name := range names {
+		artifact := manifest.BootstrapArtifact(name)
+		if artifact == nil {
+			return nil, fmt.Errorf("release manifest contains no bootstrap/%s package artifact", name)
+		}
+		required = append(required, artifact)
+	}
+	return required, nil
 }
 
 func (o *UpgradeOptions) checkVersionPolicy() error {

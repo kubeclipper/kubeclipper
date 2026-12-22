@@ -66,6 +66,7 @@ import (
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
 	apierrors "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
@@ -1905,10 +1906,7 @@ func (d *DeployOptions) packageRegistrySource() string {
 	}
 }
 
-// precheckPackageRegistry verifies the effective package registry is reachable
-// and carries the bootstrap catalog before touching any node. Offline or
-// mirror environments must fail here quickly with actionable guidance instead
-// of timing out later during package transfer.
+// Check the exact core tag before touching any node.
 func (d *DeployOptions) precheckPackageRegistry() error {
 	logger.Infof("============>PACKAGE-REGISTRY PRECHECK ...")
 	if d.packageRegistryConfig == nil {
@@ -1920,15 +1918,20 @@ func (d *DeployOptions) precheckPackageRegistry() error {
 	if err != nil {
 		return d.packageRegistryPrecheckError(err)
 	}
-	if _, err = crane.ListTags(d.packageRegistryConfig.Registry+"/"+deliveryapis.PackageRepository("bootstrap", "kubeclipper"), opts...); err != nil {
-		return d.packageRegistryPrecheckError(err)
+	manifest, err := releasemanifest.Load("")
+	if err != nil {
+		return err
+	}
+	ref := manifest.BootstrapArtifact("kubeclipper").Destination(d.packageRegistryConfig.Registry, "")
+	if _, err := crane.Head(ref, opts...); err != nil {
+		return d.packageRegistryPrecheckError(fmt.Errorf("check %s: %w", ref, err))
 	}
 	logger.Infof("============>PACKAGE-REGISTRY PRECHECK OK!")
 	return nil
 }
 
 func (d *DeployOptions) packageRegistryPrecheckError(cause error) error {
-	return fmt.Errorf("PACKAGE-REGISTRY PRECHECK FAILED: package registry %q (%s) is unreachable or missing the bootstrap catalog: %w; "+
+	return fmt.Errorf("PACKAGE-REGISTRY PRECHECK FAILED: package registry %q (%s) is unreachable or missing the required bootstrap tag: %w; "+
 		"run 'kcctl registry sync' or offline 'kcctl registry import --bundle <file>' to mirror the release into a local registry "+
 		"and pass --package-registry <that registry>",
 		d.deployConfig.PackageRegistry, d.packageRegistrySource(), cause)

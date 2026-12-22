@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
@@ -35,8 +34,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
-
-const bootstrapKind = "bootstrap"
 
 const (
 	bootstrapPackageKubeClipper = "kubeclipper"
@@ -159,9 +156,12 @@ func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *
 
 	for _, packageName := range packageNames {
 		packageAssets := assetsByPackage[packageName]
-		artifact, err := bootstrapArtifact(manifest, packageName, arch, serverVersion)
-		if err != nil {
-			return nil, err
+		artifact := manifest.BootstrapArtifact(packageName)
+		if artifact == nil {
+			return nil, fmt.Errorf("release manifest is missing bootstrap/%s", packageName)
+		}
+		if packageName == bootstrapPackageKubeClipper && serverVersion != "" && artifact.Component.Version != strings.TrimSpace(serverVersion) {
+			return nil, fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s", artifact.Component.Version, serverVersion)
 		}
 		pkg, err := artifact.ResolvePackage(ctx, cfg, arch)
 		if err != nil {
@@ -183,27 +183,6 @@ func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *
 		})
 	}
 	return components, nil
-}
-
-func bootstrapArtifact(m *releasemanifest.Manifest, name, arch, serverVersion string) (*releasemanifest.Artifact, error) {
-	var selected *releasemanifest.Artifact
-	for i := range m.Artifacts {
-		a := &m.Artifacts[i]
-		if a.Type != releasemanifest.ArtifactTypePackage || a.Component.Kind != bootstrapKind || a.Component.Name != name || !slices.Contains(a.Platforms, "linux/"+arch) {
-			continue
-		}
-		if selected != nil {
-			return nil, fmt.Errorf("multiple bootstrap/%s tags for linux/%s", name, arch)
-		}
-		selected = a
-	}
-	if selected == nil {
-		return nil, fmt.Errorf("release manifest is missing bootstrap/%s for linux/%s", name, arch)
-	}
-	if name == bootstrapPackageKubeClipper && serverVersion != "" && selected.Component.Version != strings.TrimSpace(serverVersion) {
-		return nil, fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s", selected.Component.Version, serverVersion)
-	}
-	return selected, nil
 }
 
 func hasBootstrapAssetContents(contents []deliveryapis.ArtifactContent, assets []bootstrapAsset) bool {

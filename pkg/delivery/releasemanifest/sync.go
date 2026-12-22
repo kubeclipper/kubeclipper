@@ -26,7 +26,6 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/google/go-containerregistry/pkg/v1/types"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
@@ -372,52 +371,55 @@ func selectedArtifacts(artifacts []Artifact, arch string) []Artifact {
 	return result
 }
 
-//nolint:gocyclo // OCI indexes and manifests require distinct digest and provenance paths.
-func validateSource(descriptor *artifactSource, artifacts []Artifact, arch string) (digest string, content any, err error) {
-	isIndex := descriptor.MediaType == types.OCIImageIndex || descriptor.MediaType == types.DockerManifestList
-	if arch == ArchAll || len(artifacts[0].Platforms) == 0 {
-		if artifacts[0].Type == ArtifactTypeRuntime {
-			if validationErr := validateRuntimePlatforms(descriptor, artifacts); validationErr != nil {
-				return "", nil, validationErr
-			}
-		}
-		if artifacts[0].Type == ArtifactTypePackage {
-			if validationErr := validatePackageProvenance(descriptor, &artifacts[0]); validationErr != nil {
-				return "", nil, validationErr
-			}
-		}
-		if isIndex {
-			index, indexErr := descriptor.ImageIndex()
-			return descriptor.Digest.String(), index, indexErr
-		}
-		image, imageErr := descriptor.Image()
-		return descriptor.Digest.String(), image, imageErr
+func validateSource(source *artifactSource, artifacts []Artifact, arch string) (string, any, error) {
+	if arch != ArchAll && len(artifacts[0].Platforms) > 0 {
+		return source.validatedImage(&artifacts[0], "linux/"+arch)
 	}
+	// A package lists its platforms together. Runtime images use one entry per platform.
+	for i := range artifacts {
+		a := &artifacts[i]
+		if !source.MediaType.IsIndex() && (len(artifacts) > 1 || len(a.Platforms) > 1) {
+			return "", nil, fmt.Errorf("single image does not contain all requested platforms")
+		}
+		for _, platform := range a.Platforms {
+			if _, _, err := source.validatedImage(a, platform); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	if source.MediaType.IsIndex() {
+		index, err := source.ImageIndex()
+		return source.Digest.String(), index, err
+	}
+	image, err := source.Image()
+	return source.Digest.String(), image, err
+}
 
-	platform := "linux/" + arch
-	if !isIndex {
-		image, imageErr := descriptor.Image()
-		if imageErr == nil {
-			imageErr = validateSelectedImage(image, &artifacts[0], platform)
+func (s *artifactSource) validatedImage(a *Artifact, platform string) (string, v1.Image, error) {
+	digest := s.Digest
+	var image v1.Image
+	var err error
+	if s.MediaType.IsIndex() {
+		index, indexErr := s.ImageIndex()
+		if indexErr != nil {
+			return "", nil, indexErr
 		}
-		return descriptor.Digest.String(), image, imageErr
+		child, childErr := platformDescriptor(index, platform)
+		if childErr != nil {
+			return "", nil, childErr
+		}
+		digest = child.Digest
+		image, err = index.Image(digest)
+	} else {
+		image, err = s.Image()
 	}
-	index, err := descriptor.ImageIndex()
 	if err != nil {
 		return "", nil, err
 	}
-	child, err := platformDescriptor(index, platform)
-	if err != nil {
+	if err := validateSelectedImage(image, a, platform); err != nil {
 		return "", nil, err
 	}
-	image, err := index.Image(child.Digest)
-	if err != nil {
-		return "", nil, err
-	}
-	if err := validateSelectedImage(image, &artifacts[0], platform); err != nil {
-		return "", nil, err
-	}
-	return child.Digest.String(), image, nil
+	return digest.String(), image, nil
 }
 
 func validateSelectedImage(image v1.Image, artifact *Artifact, platform string) error {
@@ -429,69 +431,6 @@ func validateSelectedImage(image v1.Image, artifact *Artifact, platform string) 
 	default:
 		return nil
 	}
-}
-
-func validateRuntimePlatforms(descriptor *artifactSource, artifacts []Artifact) error {
-	if descriptor.MediaType != types.OCIImageIndex && descriptor.MediaType != types.DockerManifestList {
-		if len(artifacts) != 1 {
-			return fmt.Errorf("runtime image does not contain all requested platforms")
-		}
-		image, err := descriptor.Image()
-		if err != nil {
-			return err
-		}
-		return validateImagePlatform(image, artifacts[0].Platforms[0])
-	}
-	index, err := descriptor.ImageIndex()
-	if err != nil {
-		return err
-	}
-	for i := range artifacts {
-		artifact := &artifacts[i]
-		child, err := platformDescriptor(index, artifact.Platforms[0])
-		if err != nil {
-			return err
-		}
-		image, err := index.Image(child.Digest)
-		if err != nil {
-			return err
-		}
-		if err := validateImagePlatform(image, artifact.Platforms[0]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validatePackageProvenance(descriptor *artifactSource, artifact *Artifact) error {
-	if descriptor.MediaType != types.OCIImageIndex && descriptor.MediaType != types.DockerManifestList {
-		if len(artifact.Platforms) != 1 {
-			return fmt.Errorf("source package image does not contain all requested platforms")
-		}
-		image, err := descriptor.Image()
-		if err != nil {
-			return err
-		}
-		return validateImageIdentity(image, artifact, artifact.Platforms[0])
-	}
-	index, err := descriptor.ImageIndex()
-	if err != nil {
-		return err
-	}
-	for _, platform := range artifact.Platforms {
-		child, err := platformDescriptor(index, platform)
-		if err != nil {
-			return err
-		}
-		image, err := index.Image(child.Digest)
-		if err != nil {
-			return err
-		}
-		if err := validateImageIdentity(image, artifact, platform); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func validateImageIdentity(image v1.Image, artifact *Artifact, platform string) error {

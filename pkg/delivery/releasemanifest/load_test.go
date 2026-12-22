@@ -56,7 +56,7 @@ func TestEmbeddedManifestUsesTagsWithoutReleaseHashes(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, IsStableVersion(manifest.Metadata.Version))
 	require.NotEmpty(t, manifest.Artifacts)
-	require.Equal(t, manifest.Metadata.Version, manifest.BootstrapKubeClipperArtifact().Component.Version)
+	require.Equal(t, manifest.Metadata.Version, manifest.BootstrapArtifact("kubeclipper").Component.Version)
 	for _, artifact := range manifest.Artifacts {
 		require.Empty(t, artifact.SourceRevision)
 		require.Contains(t, artifact.Target, ":")

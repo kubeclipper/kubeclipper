@@ -51,7 +51,7 @@ func loadOCIReleaseLifecycle() *ociReleaseLifecycle {
 	manifest, err := releasemanifest.Load(path)
 	Expect(err).NotTo(HaveOccurred())
 	revision := os.Getenv("KC_E2E_BACKEND_REVISION")
-	Expect(validateReleaseRevision(revision, manifest.BootstrapKubeClipperArtifact().SourceRevision)).To(Succeed())
+	Expect(validateReleaseRevision(revision, manifest.BootstrapArtifact("kubeclipper").SourceRevision)).To(Succeed())
 	distro := os.Getenv("KC_E2E_RELEASE_OS")
 	if distro == "" {
 		distro = "ubuntu:24.04"
@@ -126,14 +126,10 @@ func (r *ociReleaseLifecycle) checkRunningPlatform(ctx context.Context, server s
 		{"etcd", "etcd", "kc-etcd", []string{server}},
 		{"console", "caddy", "kc-console", []string{server}},
 	} {
-		match := slices.IndexFunc(r.manifest.Artifacts, func(artifact releasemanifest.Artifact) bool {
-			return artifact.Type == releasemanifest.ArtifactTypePackage &&
-				artifact.Component.Kind == "bootstrap" && artifact.Component.Name == item.pkg
-		})
-		Expect(match).To(BeNumerically(">=", 0), "release package bootstrap/%s", item.pkg)
-		artifact := r.manifest.Artifacts[match]
+		artifact := r.manifest.BootstrapArtifact(item.pkg)
+		Expect(artifact).NotTo(BeNil(), "release package bootstrap/%s", item.pkg)
 		Expect(artifact.Platforms).To(ContainElement("linux/" + r.arch))
-		pinned, opts := r.pinnedArtifact(ctx, artifact)
+		pinned, opts := r.pinnedArtifact(ctx, *artifact)
 		img, err := crane.Pull(pinned, opts...)
 		Expect(err).NotTo(HaveOccurred())
 		metadata, err := indexer.ReadPackageManifest(img)

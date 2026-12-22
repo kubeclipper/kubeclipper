@@ -36,6 +36,7 @@ const (
 	Kind                 = "ReleaseManifest"
 	OfficialSourcePrefix = "ghcr.io/kubeclipper"
 
+	bootstrapKind       = "bootstrap"
 	ArtifactTypePackage = "package-image"
 	ArtifactTypeChart   = "helm-chart"
 	ArtifactTypeRuntime = "runtime-image"
@@ -87,27 +88,12 @@ func IsStableVersion(version string) bool {
 	return stableVersionPattern.MatchString(version)
 }
 
-// BootstrapKubeClipperArtifact returns the bootstrap/kubeclipper package
-// artifact that carries the kubeclipper-server/kubeclipper-agent binaries, or
-// nil when the manifest has none (Validate already rejects such manifests).
-func (m *Manifest) BootstrapKubeClipperArtifact() *Artifact {
+// BootstrapArtifact returns the unique bootstrap package for name, or nil if absent.
+func (m *Manifest) BootstrapArtifact(name string) *Artifact {
 	for i := range m.Artifacts {
-		artifact := &m.Artifacts[i]
-		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == "bootstrap" && artifact.Component.Name == "kubeclipper" {
-			return artifact
-		}
-	}
-	return nil
-}
-
-// BootstrapConsoleArtifact returns the bootstrap/console package artifact that
-// carries the caddy binary and the kc-console web dist, or nil when the
-// manifest has none (e.g. manifests that predate the console component).
-func (m *Manifest) BootstrapConsoleArtifact() *Artifact {
-	for i := range m.Artifacts {
-		artifact := &m.Artifacts[i]
-		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == "bootstrap" && artifact.Component.Name == "console" {
-			return artifact
+		a := &m.Artifacts[i]
+		if a.Type == ArtifactTypePackage && a.Component.Kind == bootstrapKind && a.Component.Name == name {
+			return a
 		}
 	}
 	return nil
@@ -165,7 +151,7 @@ func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentional
 	seen := make(map[string]struct{}, len(m.Artifacts))
 	targetSources := make(map[string]string, len(m.Artifacts))
 	targetTypes := make(map[string]string, len(m.Artifacts))
-	var bootstrap *Artifact
+	bootstrap := make(map[string]*Artifact)
 	for i := range m.Artifacts {
 		artifact := &m.Artifacts[i]
 		if err := artifact.validate(i, packageRegistry, imageRegistry); err != nil {
@@ -182,17 +168,19 @@ func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentional
 		}
 		targetSources[artifact.Target] = artifact.Source
 		targetTypes[artifact.Target] = artifact.Type
-		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == "bootstrap" && artifact.Component.Name == "kubeclipper" {
-			if bootstrap != nil {
-				return fmt.Errorf("release manifest contains multiple bootstrap/kubeclipper artifacts")
+		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == bootstrapKind {
+			name := artifact.Component.Name
+			if bootstrap[name] != nil {
+				return fmt.Errorf("release manifest contains multiple bootstrap/%s artifacts", name)
 			}
-			bootstrap = artifact
+			bootstrap[name] = artifact
 		}
 	}
-	if bootstrap == nil {
+	core := bootstrap["kubeclipper"]
+	if core == nil {
 		return fmt.Errorf("release manifest bootstrap/kubeclipper artifact is required")
 	}
-	if m.Metadata.SourceRevision != "" && bootstrap.SourceRevision != m.Metadata.SourceRevision {
+	if m.Metadata.SourceRevision != "" && core.SourceRevision != m.Metadata.SourceRevision {
 		return fmt.Errorf("release manifest sourceRevision does not match bootstrap/kubeclipper sourceRevision")
 	}
 	return nil
@@ -247,12 +235,24 @@ func (a *Artifact) validate(index int, packageRegistry, imageRegistry string) er
 		if apis.IsLegacyPackageReference(a.Source) || apis.IsLegacyPackageReference(a.Target) {
 			return fmt.Errorf("artifact[%d] legacy package repository: regenerate the release with v2 packages", index)
 		}
-		if _, tag, _ := strings.Cut(path.Base(a.Target), ":"); tag != a.Component.Version {
-			return fmt.Errorf("artifact[%d] package target tag %q does not match component version %q", index, tag, a.Component.Version)
+		if err := a.validatePackageTarget(); err != nil {
+			return fmt.Errorf("artifact[%d] %w", index, err)
 		}
 		if len(a.Platforms) == 0 {
 			return fmt.Errorf("artifact[%d] package-image platforms are required", index)
 		}
+	}
+	return nil
+}
+
+func (a *Artifact) validatePackageTarget() error {
+	repo, tag, _ := strings.Cut(a.Target, ":")
+	expected := apis.PackageRepository(a.Component.Kind, a.Component.Name)
+	if repo != expected || !apis.IsPackageRepository(repo) {
+		return fmt.Errorf("package target repository %q does not match expected repository %q", repo, expected)
+	}
+	if tag != a.Component.Version {
+		return fmt.Errorf("package target tag %q does not match component version %q", tag, a.Component.Version)
 	}
 	return nil
 }

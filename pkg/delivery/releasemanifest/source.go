@@ -81,9 +81,11 @@ func (g artifactGroup) readRef() string {
 // binds subsequent payload fetches to the validated platform image.
 func (a *Artifact) ResolvePackage(ctx context.Context, cfg *registry.Config, arch string) (apis.PackageEntry, error) {
 	platform := "linux/" + arch
-	repo := apis.PackageRepository(a.Component.Kind, a.Component.Name)
-	if a.Type != ArtifactTypePackage || a.Target != repo+":"+a.Component.Version {
-		return apis.PackageEntry{}, fmt.Errorf("unexpected package target %q for %s:%s", a.Target, repo, a.Component.Version)
+	if a.Type != ArtifactTypePackage {
+		return apis.PackageEntry{}, fmt.Errorf("%s is not a package image", a.Target)
+	}
+	if err := a.validatePackageTarget(); err != nil {
+		return apis.PackageEntry{}, err
 	}
 	if !slices.Contains(a.Platforms, platform) {
 		return apis.PackageEntry{}, fmt.Errorf("release manifest does not declare %s for %s", platform, a.Target)
@@ -109,6 +111,6 @@ func (a *Artifact) ResolvePackage(ctx context.Context, cfg *registry.Config, arc
 		return apis.PackageEntry{}, err
 	}
 	return apis.DerivePackageEntryFromManifest(apis.PackageRef{
-		Registry: cfg.Registry, Repository: repo, Tag: a.Component.Version, Digest: digest.String(),
+		Registry: cfg.Registry, Repository: apis.PackageRepository(a.Component.Kind, a.Component.Name), Tag: a.Component.Version, Digest: digest.String(),
 	}, pkg)
 }

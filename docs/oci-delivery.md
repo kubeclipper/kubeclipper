@@ -52,6 +52,11 @@ the registry for existing releases.
 
 Conventions that the tooling enforces:
 
+- Each package target must be `package-<component name>:<component version>`.
+  A bootstrap component appears at most once, with all supported platforms
+  listed together. The standalone Registry bundle must carry the same package
+  version in its OCI reference and image metadata.
+
 - Each release package is an ordinary OCI image index for Linux amd64 and
   arm64. Each platform has an image config and one `tar+gzip` filesystem
   layer per local file. The `io.kubeclipper.package.manifest` config label
@@ -115,9 +120,9 @@ Key properties:
   default. `KCZONE=cn` selects `registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`.
   `--package-registry` and a saved deploy configuration take precedence over this
   preset. The effective value and its source are logged.
-- A loud **precheck** verifies `<registry>/package-kubeclipper`
-  is reachable and lists tags before any remote mutation; on failure it tells
-  you to mirror the release with `kcctl registry sync` or import an offline bundle.
+- Before touching any node, deploy sends a HEAD request for the exact
+  `package-kubeclipper` tag in the embedded manifest. This check requires
+  pull access and does not list repository tags.
 - Deploy pulls the KubeClipper, etcd, Console and Registry tags specified by
   the embedded release manifest. Online Registry setup uses the same Registry
   tag. A missing tag fails the operation even if a newer version is available.
@@ -548,10 +553,10 @@ Stop on failure; do not transcode or substitute another registry.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| deploy precheck fails with `NAME_UNKNOWN` | release not published/synced for that registry | run `kcctl registry sync` or point `--package-registry` at the mirrored registry |
+| deploy precheck returns HTTP 404 | release not published/synced for that registry | run `kcctl registry sync` or point `--package-registry` at the mirrored registry |
 | resolver "no artifact found for slot X" | tag missing from SupportPolicy/inventory | check ConfigMap `kubeclipper-delivery-policy` and `crane ls <repo>` |
 | agent task fails with digest mismatch | cache corruption or proxy rewriting | clear the node artifact cache; the fetcher never falls back to tag re-resolution by design |
-| re-deploy says "registry precheck: request timed out" | network to registry flapping | verify with `crane ls <registry>/package-kubeclipper` |
+| re-deploy says "registry precheck: request timed out" | network to registry flapping | check the manifest tag with `crane digest <registry>/package-kubeclipper:<version>` |
 
 Package repositories use one flat name: `package-<name>` for platform
 bootstrap assets and `package-<name>` for component packages, including charts.

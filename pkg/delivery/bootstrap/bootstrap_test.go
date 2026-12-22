@@ -67,22 +67,21 @@ func TestBootstrapUsesReleaseTags(t *testing.T) {
 			continue
 		}
 		name, version := a.Component.Name, a.Component.Version
+		assets := []bootstrapAsset{{PackageName: name, Name: name}}
+		serverVersion := ""
 		if name == bootstrapPackageKubeClipper {
-			_, err := bootstrapArtifact(m, name, "amd64", "v99.0.0")
+			_, err := resolveBootstrapAssetComponents(t.Context(), prefix, cfg, assets, "amd64", "v99.0.0")
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "does not match server version")
-			artifact, err := bootstrapArtifact(m, name, "amd64", version)
-			require.NoError(t, err)
-			require.Equal(t, version, artifact.Component.Version)
+			serverVersion = version
 		}
-		assets := []bootstrapAsset{{PackageName: name, Name: name}}
 		push := func(tag string) {
 			img := imagetest.Bootstrap(t, name, tag, "amd64", "", []byte("payload"))
 			require.NoError(t, crane.Push(img, prefix+"/package-"+name+":"+tag, crane.Insecure))
 		}
 		push("v99.0.0")
 		resolve := func() ([]deliveryapis.ResolvedComponent, error) {
-			return resolveBootstrapAssetComponents(t.Context(), prefix, cfg, assets, "amd64", "")
+			return resolveBootstrapAssetComponents(t.Context(), prefix, cfg, assets, "amd64", serverVersion)
 		}
 		_, err := resolve()
 		require.Error(t, err)

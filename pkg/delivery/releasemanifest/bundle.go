@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -44,7 +45,6 @@ const (
 	bundleIndexFile                  = "index.json"
 	bundleManifestFile               = "release-manifest.yaml"
 	bundleChecksumsFile              = "SHA256SUMS"
-	bootstrapKind                    = "bootstrap"
 	bundlePrivateMode    os.FileMode = 0600
 )
 
@@ -139,19 +139,11 @@ func exportPaths(manifest *Manifest, output string) (ExportResult, string, error
 	if checkErr := manifest.Validate(); checkErr != nil {
 		return result, "", checkErr
 	}
-	registryTarget := ""
-	for i := range manifest.Artifacts {
-		artifact := &manifest.Artifacts[i]
-		if artifact.Type == ArtifactTypePackage && artifact.Component.Kind == bootstrapKind && artifact.Component.Name == "registry" {
-			if registryTarget != "" {
-				return result, "", fmt.Errorf("export requires exactly one bootstrap/registry artifact")
-			}
-			registryTarget = artifact.Target
-		}
-	}
-	if registryTarget == "" {
+	registry := manifest.BootstrapArtifact("registry")
+	if registry == nil {
 		return result, "", fmt.Errorf("bootstrap/registry artifact is required")
 	}
+	registryTarget := registry.Target
 	if output == "" {
 		output = "./offline"
 	}
@@ -196,16 +188,12 @@ func writeRegistryBundle(ctx context.Context, dir, output, ref string, expected 
 		return fmt.Errorf("reuse Registry bundle %s: %w", output, err)
 	}
 	defer bundle.Close()
-	index, err := bundle.path.ImageIndex()
+	actual, err := bundle.registryRef()
 	if err != nil {
 		return err
 	}
-	roots, err := index.IndexManifest()
-	if err != nil {
-		return err
-	}
-	if len(roots.Manifests) != 1 {
-		return fmt.Errorf("registry bundle %s must contain exactly one package", output)
+	if actual != ref {
+		return fmt.Errorf("registry bundle %s: expected %s, got %s", output, ref, actual)
 	}
 	source, err := bundle.source(ref)
 	if err != nil {
@@ -338,45 +326,48 @@ func (b *Bundle) source(ref string) (*artifactSource, error) {
 	return nil, fmt.Errorf("bundle is missing %s", ref)
 }
 
-func isRegistryTarget(target string) bool {
-	repository, tag, ok := strings.Cut(target, ":")
-	return ok && tag != "" && repository == apis.PackageRepository(bootstrapKind, "registry")
-}
-
-func (b *Bundle) RegistryImage(arch string) (v1.Image, error) {
+// A standalone Registry archive carries its package tag in the OCI layout.
+func (b *Bundle) registryRef() (string, error) {
 	index, err := b.path.ImageIndex()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	roots, err := index.IndexManifest()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	ref := ""
-	for i := range roots.Manifests {
-		root := &roots.Manifests[i]
-		if isRegistryTarget(root.Annotations[bundleRefName]) {
-			if ref != "" {
-				return nil, fmt.Errorf("registry bundle contains multiple Registry packages")
-			}
-			ref = root.Annotations[bundleRefName]
+	if len(roots.Manifests) != 1 {
+		return "", fmt.Errorf("registry bundle must contain exactly one package")
+	}
+	return roots.Manifests[0].Annotations[bundleRefName], nil
+}
+
+func (b *Bundle) RegistryImage(arch string) (v1.Image, error) {
+	platform := "linux/" + arch
+	var artifact *Artifact
+	if b.Manifest != nil {
+		artifact = b.Manifest.BootstrapArtifact("registry")
+		if artifact == nil || !slices.Contains(artifact.Platforms, platform) {
+			return nil, fmt.Errorf("bundle is missing bootstrap/registry for %s", platform)
 		}
+	} else {
+		ref, err := b.registryRef()
+		if err != nil {
+			return nil, err
+		}
+		repo, version, _ := strings.Cut(ref, ":")
+		if repo != apis.PackageRepository(bootstrapKind, "registry") || !taggedReference(ref) {
+			return nil, fmt.Errorf("invalid Registry bundle reference %q", ref)
+		}
+		artifact = &Artifact{Target: ref, Type: ArtifactTypePackage,
+			Component: Component{Kind: bootstrapKind, Name: "registry", Version: version}}
 	}
-	if ref == "" {
-		return nil, fmt.Errorf("bundle is missing bootstrap/registry package")
-	}
-	source, err := b.source(ref)
+	source, err := b.source(artifact.Target)
 	if err != nil {
 		return nil, err
 	}
-	if source.index == nil {
-		return source.Image()
-	}
-	platform, err := platformDescriptor(source.index, "linux/"+arch)
-	if err != nil {
-		return nil, err
-	}
-	return source.index.Image(platform.Digest)
+	_, image, err := source.validatedImage(artifact, platform)
+	return image, err
 }
 
 func verifyBundleGraph(path layout.Path, descriptor *v1.Descriptor, visited map[v1.Hash]bool) error {

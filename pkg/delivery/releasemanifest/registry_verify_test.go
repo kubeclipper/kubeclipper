@@ -187,14 +187,17 @@ func TestSplitMirrorRejectsOverlappingTargetsBeforeAccess(t *testing.T) {
 	}))
 	defer server.Close()
 	prefix := strings.TrimPrefix(server.URL, "http://") + "/kc"
-	pkg := &registryconfig.Config{Registry: prefix, Scheme: "http"}
-	img := &registryconfig.Config{Registry: prefix + "/images", Scheme: "http"}
-	m.Artifacts[0].Component.Version = "3.10"
-	m.Artifacts[0].Target = "images/pause:3.10"
+	pkg := &registryconfig.Config{Registry: prefix + "/packages", Scheme: "http"}
+	img := &registryconfig.Config{Registry: prefix, Scheme: "http"}
+	for i := range m.Artifacts {
+		if m.Artifacts[i].Type == ArtifactTypeRuntime {
+			m.Artifacts[i].Target = "packages/" + m.Artifacts[0].Target
+		}
+	}
 	_, err := Verify(t.Context(), m, VerifyOptions{Arch: ArchAll, Config: pkg, ImageConfig: img})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "same destination")
-	_, err = Sync(t.Context(), m, &SyncOptions{Registry: prefix, Config: pkg, ImageConfig: img,
+	_, err = Sync(t.Context(), m, &SyncOptions{Registry: pkg.Registry, Config: pkg, ImageConfig: img,
 		SourceOptions: []crane.Option{crane.WithTransport(forbiddenSourceTransport{t})}})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "same destination")

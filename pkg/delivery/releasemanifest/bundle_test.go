@@ -327,8 +327,15 @@ func TestBundleMultiArchRoundTrip(t *testing.T) {
 		t.Fatal("Registry bundle unexpectedly contains KubeClipper")
 	}
 	for _, arch := range []string{ArchAMD64, ArchARM64} {
+		fullImage, err := bundle.RegistryImage(arch)
+		require.NoError(t, err)
 		image, imageErr := small.RegistryImage(arch)
 		require.NoError(t, imageErr)
+		fullDigest, err := fullImage.Digest()
+		require.NoError(t, err)
+		smallDigest, err := image.Digest()
+		require.NoError(t, err)
+		require.Equal(t, fullDigest, smallDigest)
 		config, configErr := image.ConfigFile()
 		require.NoError(t, configErr)
 		if config.Architecture != arch {
@@ -594,4 +601,19 @@ func TestSameTagPlatformSync(t *testing.T) {
 			require.Equal(t, child.Digest, got.Digest)
 		}
 	}
+}
+
+func TestRegistryBundleRejectsWrongVersion(t *testing.T) {
+	path, err := layout.Write(t.TempDir(), empty.Index)
+	require.NoError(t, err)
+	img := imagetest.Bootstrap(t, "registry", "3.1.1", ArchAMD64, "", []byte("binary"))
+	require.NoError(t, appendBundleContent(path, "package-registry:9.9.9", img))
+	archive := filepath.Join(t.TempDir(), "registry-9.9.9.tar.gz")
+	require.NoError(t, writeBundleArchive(t.Context(), string(path), archive))
+	b, err := OpenBundle(t.Context(), archive)
+	require.NoError(t, err)
+	defer b.Close()
+	_, err = b.RegistryImage(ArchAMD64)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "identity mismatch")
 }

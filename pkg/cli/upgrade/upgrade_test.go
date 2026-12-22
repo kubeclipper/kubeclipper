@@ -146,7 +146,7 @@ func TestNormalizeUnameArch(t *testing.T) {
 
 func TestBootstrapConsoleArtifact(t *testing.T) {
 	manifest := parseTestManifest(t)
-	artifact := manifest.BootstrapConsoleArtifact()
+	artifact := manifest.BootstrapArtifact("console")
 	if artifact == nil {
 		t.Fatal("bootstrap/console artifact not found")
 	}
@@ -230,7 +230,7 @@ func parseBareManifest(t *testing.T) *releasemanifest.Manifest {
 
 func TestBootstrapKubeClipperArtifact(t *testing.T) {
 	manifest := parseTestManifest(t)
-	artifact := manifest.BootstrapKubeClipperArtifact()
+	artifact := manifest.BootstrapArtifact("kubeclipper")
 	if artifact == nil {
 		t.Fatal("bootstrap/kubeclipper artifact not found")
 	}
@@ -247,7 +247,7 @@ func TestManifestArtifactKeepsTargetPathAndTag(t *testing.T) {
 	// synced bundle keeps its repository path and pinned tag: the registry
 	// prefix is only mapped, never re-resolved to a different tag.
 	manifest := parseTestManifest(t)
-	artifact := manifest.BootstrapKubeClipperArtifact()
+	artifact := manifest.BootstrapArtifact("kubeclipper")
 	wantRef := manifest.Registries.Package + "/" + artifact.Target
 	if wantRef != "registry.internal:5000/package-kubeclipper:v2.0.3-rc.4" {
 		t.Fatalf("target reference %q does not keep the manifest repository path and tag", wantRef)
