@@ -67,6 +67,13 @@ output="$(PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manife
   --tool skopeo)"
 grep -Fq 'verified 3 artifact(s); failures: 0' <<< "$output"
 
+if PATH="$workdir/bin:$PATH" FAKE_CHART_MANIFEST="$workdir/runtime.json" "$ROOT/scripts/release/verify-release-manifest.sh" \
+  --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then
+  echo 'verification accepted an image index as a Helm chart' >&2
+  exit 1
+fi
+grep -Fq 'helm-chart requires a platform-independent manifest' "$workdir/failure.log"
+
 printf '{"schemaVersion":2,"manifests":[{"digest":"%s","platform":{"os":"linux","architecture":"amd64"}}]}' "$amd64_digest" > "$workdir/package.json"
 if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" \
   --manifest "$workdir/release.yaml" --registry registry.example.com/project --tool skopeo > "$workdir/failure.log" 2>&1; then

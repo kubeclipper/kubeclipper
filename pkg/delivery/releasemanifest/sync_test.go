@@ -209,6 +209,32 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 	}
 }
 
+func TestChartRejectsImageIndex(t *testing.T) {
+	m, opts, stop := bundleSourceFixture(t)
+	defer stop()
+	const target = "charts/example:1.0.0"
+	require.NoError(t, crane.Copy(m.Registry+"/pause:3.10", m.Registry+"/"+target, opts...))
+	m.Artifacts = append(m.Artifacts, Artifact{Type: ArtifactTypeChart, Target: target,
+		Component: Component{Kind: "addon", Name: "example", Version: "1.0.0"}})
+	server := httptest.NewServer(quietRegistry())
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	cfg := &registryconfig.Config{Registry: host, Scheme: "http"}
+	for _, arch := range []string{ArchAll, ArchAMD64} {
+		result, err := Sync(t.Context(), m, &SyncOptions{Registry: host, Config: cfg, Arch: arch, SourceOptions: opts})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "platform-independent manifest")
+		require.Zero(t, result.Copied)
+	}
+	_, err := Export(t.Context(), m, ExportOptions{Output: t.TempDir(), SourceOptions: opts})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "platform-independent manifest")
+	m.Artifacts[len(m.Artifacts)-1].Platforms = []string{PlatformAMD64}
+	err = m.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "helm-chart")
+}
+
 func TestTagSourcesRejectWrongOrMissingPlatforms(t *testing.T) {
 	for _, artifactType := range []string{ArtifactTypePackage, ArtifactTypeRuntime} {
 		t.Run(artifactType, func(t *testing.T) {

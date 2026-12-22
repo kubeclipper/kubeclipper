@@ -113,7 +113,15 @@ func Parse(data []byte) (*Manifest, error) {
 	return &manifest, nil
 }
 
-func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentionally reports each malformed release field precisely.
+func (m *Manifest) Validate() error {
+	return m.ValidateSources("")
+}
+
+// ValidateSources checks the manifest with the optional runtime image prefix applied.
+func (m *Manifest) ValidateSources(images string) error { //nolint:gocyclo // Validation intentionally reports each malformed release field precisely.
+	if m == nil {
+		return fmt.Errorf("release manifest is required")
+	}
 	if m.APIVersion != APIVersion {
 		return fmt.Errorf("release manifest apiVersion must be %s", APIVersion)
 	}
@@ -140,7 +148,10 @@ func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentional
 		if err := artifact.validate(i); err != nil {
 			return err
 		}
-		if _, err := name.NewTag(m.Registry+"/"+artifact.Target, name.StrictValidation); err != nil {
+		if _, err := name.NewTag(artifact.Destination(m.Registry, images), name.StrictValidation); err != nil {
+			if images != "" && artifact.Type == ArtifactTypeRuntime {
+				return fmt.Errorf("invalid --image-registry for %s: %w", artifact.Target, err)
+			}
 			return fmt.Errorf("invalid release registry or artifact[%d].target: %w", i, err)
 		}
 		if seen[artifact.Target] {
@@ -167,7 +178,11 @@ func (m *Manifest) Validate() error { //nolint:gocyclo // Validation intentional
 
 func (a *Artifact) validate(index int) error { //nolint:gocyclo // Artifact validation keeps field-specific errors for release diagnostics.
 	switch a.Type {
-	case ArtifactTypePackage, ArtifactTypeChart, ArtifactTypeRuntime:
+	case ArtifactTypeChart:
+		if len(a.Platforms) != 0 {
+			return fmt.Errorf("artifact[%d] helm-chart must not specify platforms", index)
+		}
+	case ArtifactTypePackage, ArtifactTypeRuntime:
 	default:
 		return fmt.Errorf("artifact[%d].type is unsupported: %q", index, a.Type)
 	}

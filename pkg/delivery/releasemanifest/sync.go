@@ -138,9 +138,6 @@ func (t *syncTarget) resolve(options *SyncOptions, sourceOpts []crane.Option) er
 
 func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResult, error) {
 	var result SyncResult
-	if manifest == nil {
-		return result, fmt.Errorf("release manifest is required")
-	}
 	if opts == nil {
 		return result, fmt.Errorf("sync options are required")
 	}
@@ -148,7 +145,7 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 	if options.Jobs < 0 {
 		return result, fmt.Errorf("jobs cannot be negative")
 	}
-	if err := manifest.Validate(); err != nil {
+	if err := manifest.ValidateSources(options.ImageRegistry); err != nil {
 		return result, err
 	}
 	options.Registry = strings.TrimRight(strings.TrimSpace(options.Registry), "/")
@@ -342,6 +339,9 @@ func (a Artifact) selectedPlatforms(arch string) []string {
 }
 
 func validateSource(source *artifactSource, a Artifact, arch string) (string, any, error) {
+	if a.Type == ArtifactTypeChart && source.MediaType.IsIndex() {
+		return "", nil, fmt.Errorf("helm-chart requires a platform-independent manifest")
+	}
 	if arch != ArchAll && len(a.Platforms) > 0 {
 		return source.validatedImage(&a, "linux/"+arch)
 	}

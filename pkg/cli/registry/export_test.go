@@ -131,6 +131,33 @@ func TestRegistryRoutes(t *testing.T) {
 	}
 }
 
+func TestInvalidRuntimeSourceRejectedBeforeAccess(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	for _, args := range [][]string{
+		{"sync", "--dry-run", "--target", host + "/mirror"},
+		{"sync", "--target", host + "/mirror"},
+		{"export", "--output", t.TempDir()},
+	} {
+		var output strings.Builder
+		cmd := NewCmdRegistry(options.IOStreams{Out: &output, ErrOut: io.Discard})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(append(args, "--package-registry", host+"/kc", "--source-scheme", "http",
+			"--image-registry", host+"/bad path"))
+		err := cmd.Execute()
+		require.Error(t, err, args)
+		require.Contains(t, err.Error(), "--image-registry")
+		require.Contains(t, err.Error(), "bad path")
+		require.Empty(t, output.String())
+		require.Zero(t, requests.Load())
+	}
+}
+
 func TestSourceSelectionAndPrivateCA(t *testing.T) {
 	o := &ImportOptions{ManifestPath: filepath.Join(t.TempDir(), "manifest.yaml")}
 	require.NoError(t, os.WriteFile(o.ManifestPath, []byte(importTestManifest), 0600))

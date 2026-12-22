@@ -116,7 +116,9 @@ def verify(reference, platforms):
     image = json.loads(raw)
     descriptors = image.get("manifests")
     indexed = isinstance(descriptors, list)
-    if platforms and not indexed and len(platforms) > 1:
+    if indexed and not platforms:
+        raise ValueError("helm-chart requires a platform-independent manifest")
+    if not indexed and len(platforms) > 1:
         raise ValueError("single image does not contain all requested platforms")
     for platform in platforms:
         if indexed:

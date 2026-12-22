@@ -99,9 +99,13 @@ func checkHelmRoundTrip(t *testing.T, version string) {
 	defer mirror.Close()
 	prefix := strings.TrimPrefix(mirror.URL, "http://") + "/offline"
 	cfg := &registry.Config{Registry: prefix, Scheme: "http"}
-	_, err = Sync(t.Context(), b.Manifest, &SyncOptions{Registry: prefix, Config: cfg, Bundle: b,
-		SourceOptions: []crane.Option{crane.WithTransport(forbiddenSourceTransport{t})}})
+	syncOpts := &SyncOptions{Registry: prefix, Config: cfg, Bundle: b,
+		SourceOptions: []crane.Option{crane.WithTransport(forbiddenSourceTransport{t})}}
+	_, err = Sync(t.Context(), b.Manifest, syncOpts)
 	require.NoError(t, err)
+	repeated, err := Sync(t.Context(), b.Manifest, syncOpts)
+	require.NoError(t, err)
+	require.Equal(t, SyncResult{Skipped: len(b.Manifest.Artifacts)}, repeated)
 	inv, err := indexer.NewRegistryPackageInventoryIndexerWithConfig(cfg).IndexRepositories(t.Context(), prefix, []string{repo})
 	require.NoError(t, err)
 	require.Len(t, inv.Spec.Packages, 2)

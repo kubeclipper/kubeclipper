@@ -81,9 +81,6 @@ func (item *VerifyItem) readError(kind, digest string, err error) {
 // Content problems are returned in the report, not as incomplete command output.
 func Verify(ctx context.Context, manifest *Manifest, opts VerifyOptions) (VerifyReport, error) {
 	var report VerifyReport
-	if manifest == nil {
-		return report, fmt.Errorf("release manifest is required")
-	}
 	if err := manifest.Validate(); err != nil {
 		return report, err
 	}

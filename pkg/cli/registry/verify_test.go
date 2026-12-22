@@ -63,9 +63,9 @@ func TestVerifyCommandAndSplitPreview(t *testing.T) {
 	flags := []string{"--manifest", path, "--target", host + "/pkg", "--image-target", host + "/img",
 		"--target-scheme", "http", "--image-target-scheme", "http"}
 	cmd := NewCmdRegistry(streams)
-	cmd.SetArgs(append([]string{"sync", "--dry-run"}, flags...))
+	cmd.SetArgs(append([]string{"sync", "--dry-run", "--image-registry", host + "/runtime"}, flags...))
 	require.NoError(t, cmd.Execute())
-	require.Contains(t, out.String(), "-> "+host+"/img/pause:3.10")
+	require.Contains(t, out.String(), host+"/runtime/pause:3.10 -> "+host+"/img/pause:3.10")
 	require.Contains(t, out.String(), "-> "+host+"/pkg/package-k8s:")
 	out.Reset()
 	cmd = NewCmdRegistry(streams)

@@ -63,6 +63,9 @@ type ExportResult struct {
 // Export preserves every source index, manifest and compressed blob. Registry
 // bootstrap is a separate small archive using the same OCI layout reader.
 func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (ExportResult, error) {
+	if err := manifest.ValidateSources(opts.ImageRegistry); err != nil {
+		return ExportResult{}, err
+	}
 	result, registryTarget, err := exportPaths(manifest, opts.Output)
 	if err != nil {
 		return result, err
@@ -135,12 +138,6 @@ func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, s
 
 func exportPaths(manifest *Manifest, output string) (ExportResult, string, error) {
 	var result ExportResult
-	if manifest == nil {
-		return result, "", fmt.Errorf("release manifest is required")
-	}
-	if checkErr := manifest.Validate(); checkErr != nil {
-		return result, "", checkErr
-	}
 	registry := manifest.BootstrapArtifact("registry")
 	if registry == nil {
 		return result, "", fmt.Errorf("bootstrap/registry artifact is required")

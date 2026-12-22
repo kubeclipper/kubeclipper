@@ -215,6 +215,9 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 	}
 
 	if o.DryRun {
+		if err = manifest.ValidateSources(o.ImageRegistry); err != nil {
+			return err
+		}
 		if err = manifest.ValidateDestinations(o.Target, o.ImageTarget); err != nil {
 			return err
 		}
@@ -275,7 +278,7 @@ func (o *ImportOptions) loadSource() (*releasemanifest.Manifest, error) {
 	if o.ImageRegistry != "" {
 		cfg := deliveryregistry.Config{Registry: o.ImageRegistry}
 		if err := cfg.Validate(); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid --image-registry: %w", err)
 		}
 		o.ImageRegistry = cfg.Registry
 	}

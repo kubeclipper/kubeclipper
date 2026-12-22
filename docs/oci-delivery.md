@@ -434,7 +434,9 @@ entries read from the local archive.
 
 Sync, import and verify select artifacts for the requested architecture and
 include platform-independent charts. An empty selection fails, including
-during a dry run.
+during a dry run. Omit `platforms` for a `helm-chart` entry. Its tag must
+resolve to a single OCI manifest. Sync, import, export and release checks
+reject a chart tag that points to an image index.
 
 ### 5.2 Parallel import and restart
 
