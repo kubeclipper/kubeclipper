@@ -122,6 +122,22 @@ func TestImportDryRunUsesZoneAndExplicitRegistry(t *testing.T) {
 	}
 }
 
+func TestSyncRejectsSplitSourceCredentialsBeforeCopy(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		var out bytes.Buffer
+		o := &ImportOptions{
+			IOStreams:       options.IOStreams{Out: &out},
+			PackageRegistry: "packages.example.com/kc", ImageRegistry: "images.example.com/kc",
+			SourceUser: "user", SourcePassword: "test", Target: "mirror.example.com/kc",
+			Arch: "all", DryRun: dryRun,
+		}
+		err := o.Run(nil)
+		if err == nil || !strings.Contains(err.Error(), "shared package and runtime registry host") || out.Len() != 0 {
+			t.Fatalf("dryRun=%t: output=%q err=%v", dryRun, out.String(), err)
+		}
+	}
+}
+
 func TestImportDryRunPlan(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "manifest.yaml")

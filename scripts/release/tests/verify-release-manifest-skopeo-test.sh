@@ -106,6 +106,6 @@ if PATH="$workdir/bin:$PATH" "$ROOT/scripts/release/verify-release-manifest.sh" 
   echo 'verification accepted a legacy source field' >&2
   exit 1
 fi
-grep -Fq 'unknown field "source"' "$workdir/legacy.log"
+grep -Fq 'field source not found' "$workdir/legacy.log"
 
 echo "release manifest skopeo verification test passed"

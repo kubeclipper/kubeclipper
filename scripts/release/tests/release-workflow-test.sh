@@ -320,14 +320,17 @@ with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp)
     inventory = dest / "kc-build-manifest/release-manifest.yaml"
     inventory.parent.mkdir(parents=True)
-    inventory.write_text("registry: ghcr.io/fixture\n")
+    embedded = root / "pkg/delivery/releasemanifest/embedded/release-manifest.yaml"
+    manifest = yaml.safe_load(embedded.read_text())
+    manifest["registry"] = "ghcr.io/fixture"
+    inventory.write_text(json.dumps(manifest))
     log = dest / "build-flags"
     make = dest / "make"
     make.write_text('#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$GOLDFLAGS" "$KUBE_BUILD_PLATFORMS" > "$BUILD_LOG"\n')
     make.chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", BUILD_LOG=str(log),
                GITHUB_REPOSITORY="fixture/repo", OSS_DOWNLOAD_URL="https://downloads.example.com/kc/", RUNNER_TEMP=str(dest))
-    subprocess.run(["bash", "-eu", "-c", build_release], cwd=dest, env=env, check=True)
+    subprocess.run(["bash", "-eu", "-c", build_release], cwd=root, env=env, check=True)
     flags, platforms = log.read_text().splitlines()
     for assignment in (
         "GlobalPackageRegistry=ghcr.io/fixture",
@@ -336,6 +339,11 @@ with tempfile.TemporaryDirectory() as tmp:
     ):
         assert "github.com/kubeclipper/kubeclipper/pkg/delivery/source." + assignment in shlex.split(flags)
     assert platforms == "linux/amd64 linux/arm64"
+
+    inventory.write_text(yaml.safe_dump(manifest) + "registry: other.example/kc\n")
+    invalid = subprocess.run(["bash", "-eu", "-c", build_release], cwd=root, env=env,
+                             capture_output=True, text=True)
+    assert invalid.returncode != 0 and "field registry already set" in invalid.stderr, invalid.stderr
 
 cn = jobs["cn-registry"]
 assert cn["needs"] == ["build-cli", "manifest"]

@@ -18,7 +18,6 @@ package releasemanifest
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +26,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	"sigs.k8s.io/yaml"
+	"gopkg.in/yaml.v2"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 )
@@ -51,7 +50,7 @@ const (
 var stableVersionPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 type Manifest struct {
-	APIVersion string     `json:"apiVersion"`
+	APIVersion string     `json:"apiVersion" yaml:"apiVersion"`
 	Kind       string     `json:"kind"`
 	Metadata   Metadata   `json:"metadata"`
 	Registry   string     `json:"registry"`
@@ -61,7 +60,7 @@ type Manifest struct {
 type Metadata struct {
 	Name           string `json:"name"`
 	Version        string `json:"version"`
-	SourceRevision string `json:"sourceRevision,omitempty"`
+	SourceRevision string `json:"sourceRevision,omitempty" yaml:"sourceRevision,omitempty"`
 }
 
 type Artifact struct {
@@ -70,7 +69,7 @@ type Artifact struct {
 	Target    string    `json:"target"`
 	Platforms []string  `json:"platforms,omitempty"`
 
-	SourceRevision string `json:"sourceRevision,omitempty"`
+	SourceRevision string `json:"sourceRevision,omitempty" yaml:"sourceRevision,omitempty"`
 }
 
 type Component struct {
@@ -95,18 +94,14 @@ func (m *Manifest) BootstrapArtifact(name string) *Artifact {
 }
 
 func Parse(data []byte) (*Manifest, error) {
-	jsonData, err := yaml.YAMLToJSON(data)
-	if err != nil {
-		return nil, fmt.Errorf("parse release manifest YAML: %w", err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(jsonData))
-	decoder.DisallowUnknownFields()
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.SetStrict(true)
 	var manifest Manifest
-	if err = decoder.Decode(&manifest); err != nil {
+	if err := decoder.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("decode release manifest: %w", err)
 	}
 	var extra any
-	if err = decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
 			return nil, fmt.Errorf("decode release manifest: multiple documents are not supported")
 		}

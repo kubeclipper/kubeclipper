@@ -181,7 +181,7 @@ jobs:
       - name: Build kcctl
         run: |
           set -euo pipefail
-          package_registry="$(awk '$1 == "registry:" {print $2; exit}' "$RUNNER_TEMP/kc-build-manifest/release-manifest.yaml")"
+          package_registry="$(go run ./tools/release-manifest --registry "$RUNNER_TEMP/kc-build-manifest/release-manifest.yaml")"
           test -n "$package_registry"
           source_package=github.com/kubeclipper/kubeclipper/pkg/delivery/source
           export GOLDFLAGS="-s -w -buildid= -X $source_package.GlobalPackageRegistry=$package_registry -X $source_package.GlobalReleaseBaseURL=https://github.com/${GITHUB_REPOSITORY}/releases/download -X $source_package.CNReleaseBaseURL=${OSS_DOWNLOAD_URL%/}"

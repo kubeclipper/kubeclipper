@@ -44,6 +44,10 @@ image directly. [kubeclipper/packages](https://github.com/kubeclipper/packages)
 publishes the remaining dependencies. Each repository writes its own flat
 names under `ghcr.io/<owner>`. The release manifest lists tags and platforms.
 
+Each manifest must contain a single YAML document with unique keys in each
+mapping. Both kcctl and the release build reject duplicate keys and extra
+documents.
+
 The manifest uses one `registry` prefix for packages, charts and runtime
 images. Each `target` includes its tag and appears once with all supported
 platforms. For example, this excerpt resolves to
@@ -422,7 +426,8 @@ content in the archive. With `--manifest release-manifest.yaml`, it checks
 target tags, package identities, platforms and blob availability. The expected
 digest is empty because a tag can move. Neither mode contacts the source
 registry. Add `--deep` to read and hash the blobs. Use immutable release tags when
-repeatable exports are required. Dry runs do not access registries.
+repeatable exports are required. Dry runs validate local source and
+destination settings, including credential files, without contacting registries.
 A sync preview shows the source tag that will be read, including the candidate
 tag in qualification builds. An import preview shows `bundle:<target>` for
 entries read from the local archive.

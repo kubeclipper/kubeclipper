@@ -205,6 +205,15 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 			return err
 		}
 	}
+	targetConfig, imageConfig, err := o.resolveTargets()
+	if err != nil {
+		return err
+	}
+	sourceOptions, err := o.sourceCraneOptions(ctx, manifest)
+	if err != nil {
+		return err
+	}
+
 	if o.DryRun {
 		if err = manifest.ValidateDestinations(o.Target, o.ImageTarget); err != nil {
 			return err
@@ -217,15 +226,6 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.SourceRef(manifest.Registry, o.ImageRegistry, bundle), artifact.Destination(o.Target, o.ImageTarget))
 		}
 		return nil
-	}
-
-	targetConfig, imageConfig, err := o.resolveTargets()
-	if err != nil {
-		return err
-	}
-	sourceOptions, err := o.sourceCraneOptions(ctx, manifest)
-	if err != nil {
-		return err
 	}
 
 	result, err := releasemanifest.Sync(ctx, manifest, &releasemanifest.SyncOptions{

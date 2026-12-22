@@ -48,20 +48,22 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 		new  string
 		want string
 	}{
-		"unknown field":       {"  sourceRevision: abc123\n", "  sourceRevision: abc123\n  unexpected: true\n", "unknown field"},
-		"development version": {"  version: v2.0.0", "  version: v2.0.0-dirty", "stable"},
-		"legacy source":       {"  target:", "  source: ghcr.io/kubeclipper/old:v1\n  target:", "unknown field"},
-		"legacy upstream":     {"  target:", "  upstream: docker.io/old:v1\n  target:", "unknown field"},
-		"missing registry":    {"registry: ghcr.io/kubeclipper", "registry: ''", "registry"},
-		"scheme":              {"registry: ghcr.io/kubeclipper", "registry: https://ghcr.io/kubeclipper", "registry"},
-		"old target":          {"target: package-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
-		"parent target":       {"  target: package-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
-		"digest reference":    {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper@sha256:abcd", "must include a tag"},
-		"wrong repository":    {"target: package-kubeclipper:v2.0.0", "target: package-other:v2.0.0", "target repository"},
-		"nested repository":   {"target: package-kubeclipper:v2.0.0", "target: sub/package-kubeclipper:v2.0.0", "target repository"},
-		"wrong package tag":   {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper:v9.9.9", "does not match component version"},
-		"missing tag":         {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper", "must include a tag"},
-		"revision mismatch":   {"  sourceRevision: abc123\nregistry:", "  sourceRevision: other\nregistry:", "does not match"},
+		"unknown field":        {"  sourceRevision: abc123\n", "  sourceRevision: abc123\n  unexpected: true\n", "field unexpected not found"},
+		"development version":  {"  version: v2.0.0", "  version: v2.0.0-dirty", "stable"},
+		"legacy source":        {"  target:", "  source: ghcr.io/kubeclipper/old:v1\n  target:", "field source not found"},
+		"legacy upstream":      {"  target:", "  upstream: docker.io/old:v1\n  target:", "field upstream not found"},
+		"duplicate registry":   {"registry: ghcr.io/kubeclipper", "registry: ghcr.io/kubeclipper\nregistry: other.example/kc", "field registry already set"},
+		"duplicate target key": {"  target:", "  target: package-kubeclipper:v9.0.0\n  target:", "field target already set"},
+		"missing registry":     {"registry: ghcr.io/kubeclipper", "registry: ''", "registry"},
+		"scheme":               {"registry: ghcr.io/kubeclipper", "registry: https://ghcr.io/kubeclipper", "registry"},
+		"old target":           {"target: package-kubeclipper", "target: package-bootstrap-kubeclipper", "legacy package repository"},
+		"parent target":        {"  target: package-kubeclipper:v2.0.0", "  target: ../kubeclipper:v2.0.0", "clean relative"},
+		"digest reference":     {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper@sha256:abcd", "must include a tag"},
+		"wrong repository":     {"target: package-kubeclipper:v2.0.0", "target: package-other:v2.0.0", "target repository"},
+		"nested repository":    {"target: package-kubeclipper:v2.0.0", "target: sub/package-kubeclipper:v2.0.0", "target repository"},
+		"wrong package tag":    {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper:v9.9.9", "does not match component version"},
+		"missing tag":          {"target: package-kubeclipper:v2.0.0", "target: package-kubeclipper", "must include a tag"},
+		"revision mismatch":    {"  sourceRevision: abc123\nregistry:", "  sourceRevision: other\nregistry:", "does not match"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -70,6 +72,13 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 				t.Fatalf("Parse() error = %v, want containing %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestParseRejectsMultipleDocuments(t *testing.T) {
+	_, err := Parse([]byte(validManifestYAML() + "---\n" + validManifestYAML()))
+	if err == nil || !strings.Contains(err.Error(), "multiple documents") {
+		t.Fatalf("Parse() error = %v", err)
 	}
 }
 
