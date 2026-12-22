@@ -236,6 +236,7 @@ jobs:
             if length == 1 then .[0].metadata.name else error("expected one AIO Agent") end
           ')"
           export KC_E2E_MASTERS
+          KC_E2E_DEPENDENCY_SHA256=$(sha256sum pkg/delivery/releasemanifest/embedded/release-manifest.yaml | cut -d " " -f1)
           printf 'backend=%s\nconsole=%s\ndependencyManifestSha256=%s\narchitecture=%s\n' \
             "$KC_E2E_BACKEND_REVISION" "$CONSOLE_REVISION" "$KC_E2E_DEPENDENCY_SHA256" "$(uname -m)" \
             > dist/oci-evidence/candidate.txt
