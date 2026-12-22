@@ -388,9 +388,9 @@ pass `--manifest release-manifest.yaml` to sync or export.
    Copies are digest-preserving and idempotent (a second run reports `0`
    copied). `--dry-run` prints the copy plan. HTTP/private-CA targets are
    supported via `--target-scheme/--target-ca-file/--target-skip-tls-verify`.
-2. **`kcctl registry export`** — read a complete release directly from GHCR
-   (`KCZONE=global`), ACR (`KCZONE=cn`) or an explicit mirror. No prior sync
-   is needed. For a local HTTP source:
+2. **`kcctl registry export`** — export a complete release from GHCR by default.
+   Use `KCZONE=cn` for ACR or specify a mirror. No prior sync is needed.
+   For a local HTTP source:
    ```bash
    kcctl registry export --package-registry 10.0.0.10:5000/kc --source-scheme http \
      --output ./offline
