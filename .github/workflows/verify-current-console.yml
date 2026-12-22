@@ -115,8 +115,9 @@ jobs:
           mkdir -p dist/oci-evidence
           python3 test/e2e/oci/dependencies.py pkg/delivery/releasemanifest/embedded/release-manifest.yaml 127.0.0.1:5000 "$RUNNER_TEMP/aio.tsv"
           xargs -P 4 -n 2 bash -ec '
-            digest=$(crane digest "$1")
-            crane copy "${1%:*}@$digest" "$2"
+            digest=$(crane digest --platform linux/amd64 "$1")
+            skopeo --override-os linux --override-arch amd64 copy --preserve-digests \
+              --dest-tls-verify=false "docker://${1%:*}@$digest" "docker://$2"
             [[ "$(crane digest "$2")" == "$digest" ]]
           ' mirror < "$RUNNER_TEMP/aio.tsv"
           bash test/e2e/oci/registry-contracts.sh ./dist/kcctl 127.0.0.1:5000 v1.37.4 | tee dist/oci-evidence/registry-contracts.log
