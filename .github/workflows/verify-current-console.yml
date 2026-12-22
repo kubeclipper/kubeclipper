@@ -1,0 +1,273 @@
+name: Verify published Console with KC master
+on:
+  push:
+    branches: [verify/console-e3534ae]
+    paths: ['.github/workflows/verify-current-console.yml', 'test/e2e/oci/verify-current-console.sh']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      KC_CANDIDATE: 3a77b628cbae7edcabcc5fd83c02328e99629963
+      CONSOLE_CANDIDATE: e3534ae1c384ff0696127fee39a63c60cffc70f0
+      CONSOLE_IMAGE: ghcr.io/kubeclipper/package-console@sha256:26701180c89458a837558bcc3dcf1728e11c0e95abc6c819136a4762ae7a08e4
+      CONSOLE_VERSION: v2.0.0-test.e3534ae
+      KC_E2E_DEPENDENCY_URL: locked-in-master
+      GOPROXY: 'https://proxy.golang.org|direct'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve the verification script and select exact KC source
+        run: |
+          cp test/e2e/oci/verify-current-console.sh "$RUNNER_TEMP/verify-current-console.sh"
+          git checkout --detach "$KC_CANDIDATE"
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install packaging dependencies
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml skopeo zsh
+
+      - name: Scope the AIO inventory to locally published amd64 packages
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, yaml
+          path = pathlib.Path("pkg/delivery/releasemanifest/embedded/release-manifest.yaml").resolve()
+          inventory = yaml.safe_load(path.read_text())
+          registry = "127.0.0.1:5000"
+          inventory["registry"] = registry
+          dependencies = set()
+          if os.environ.get("KC_E2E_DEPENDENCY_URL"):
+              dependencies = {("k8s", "v1.37.4"), ("k8s", "v1.38.0"), ("containerd", "2.3.8"),
+                              ("calico", "v3.33.1"), ("k8s-extension", "v2")}
+          selected = []
+          for artifact in inventory["artifacts"]:
+              c = artifact["component"]
+              if artifact["type"] != "package-image" or (c["kind"] != "bootstrap" and (c["name"], c["version"]) not in dependencies):
+                  continue
+              if c["name"] == "console":
+                  c["version"] = os.environ["CONSOLE_VERSION"]
+                  artifact["target"] = "package-console:" + c["version"]
+              artifact["platforms"] = ["linux/amd64"]
+              selected.append(artifact)
+          inventory["artifacts"] = selected
+          # Build the CLI and Server with the same test inventory, without
+          # dirtying the checkout used for bootstrap binary provenance checks.
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          fixture = tmp / "aio-manifest.yaml"
+          fixture.write_text(yaml.safe_dump(inventory))
+          overlay = tmp / "aio-overlay.json"
+          overlay.write_text(json.dumps({"Replace": {str(path): str(fixture)}}))
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"GOFLAGS=-overlay={overlay}", file=env)
+          PY
+      - name: Build
+        run: |
+          version="$(python3 -c 'import yaml; print(yaml.safe_load(open("packaging/resources.yaml"))["bootstrap"]["kubeclipperVersion"])')"
+          echo "KUBE_GIT_VERSION=$version" >> "$GITHUB_ENV"
+          KUBE_BUILD_PLATFORMS="linux/amd64" KUBE_GIT_VERSION="$version" make build
+
+      - name: Check candidate CLI contracts
+        run: bash test/e2e/oci/cli-contracts.sh ./dist/kcctl "$KC_CANDIDATE" "$KUBE_GIT_VERSION" linux/amd64
+
+      - uses: imjasonh/setup-crane@v0.7
+
+      - name: Start local OCI Registry
+        run: |
+          set -euo pipefail
+          # Keep the Registry available when the AIO install replaces containerd.
+          registry_container="$(docker create registry:2)"
+          trap 'docker rm "$registry_container" >/dev/null' EXIT
+          docker cp "$registry_container:/bin/registry" "$RUNNER_TEMP/kc-e2e-registry"
+          cat > "$RUNNER_TEMP/kc-registry.yaml" <<EOF
+          version: 0.1
+          storage:
+            filesystem:
+              rootdirectory: $RUNNER_TEMP/kc-registry-data
+          http:
+            addr: 127.0.0.1:5000
+          EOF
+          nohup "$RUNNER_TEMP/kc-e2e-registry" serve "$RUNNER_TEMP/kc-registry.yaml" < /dev/null > "$RUNNER_TEMP/kc-registry.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/kc-registry.pid"
+          for _ in $(seq 1 30); do
+            curl --fail --silent http://127.0.0.1:5000/v2/ && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/kc-registry.log"
+          exit 1
+
+      - name: Configure local Package Registry client
+        run: |
+          umask 077
+          printf '%s\n' '{"registry":"127.0.0.1:5000","scheme":"http"}' > "$RUNNER_TEMP/package-registry.json"
+          echo "KC_PACKAGE_REGISTRY_CONFIG=$RUNNER_TEMP/package-registry.json" >> "$GITHUB_ENV"
+
+      - name: Publish exact KC and import the verified Console into the local Registry
+        run: bash "$RUNNER_TEMP/verify-current-console.sh" stage
+      - name: Mirror current Kubernetes packages into the local Registry
+        run: |
+          set -euo pipefail
+          mkdir -p dist/oci-evidence
+          python3 test/e2e/oci/dependencies.py pkg/delivery/releasemanifest/embedded/release-manifest.yaml 127.0.0.1:5000 "$RUNNER_TEMP/aio.tsv"
+          xargs -P 4 -n 2 bash -ec '
+            digest=$(crane digest "$1")
+            crane copy "${1%:*}@$digest" "$2"
+            [[ "$(crane digest "$2")" == "$digest" ]]
+          ' mirror < "$RUNNER_TEMP/aio.tsv"
+          bash test/e2e/oci/registry-contracts.sh ./dist/kcctl 127.0.0.1:5000 v1.37.4 | tee dist/oci-evidence/registry-contracts.log
+
+      - name: Deploy KubeClipper from OCI
+        run: |
+          set -euo pipefail
+          interface_pattern="$(python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+
+          routes = json.loads(subprocess.check_output(
+              ['ip', '-j', '-4', 'route', 'get', '1.1.1.1'], text=True,
+          ))
+          if not routes or not routes[0].get('dev'):
+              raise SystemExit('no IPv4 route interface is available for AIO deployment')
+          print('^' + re.escape(routes[0]['dev']) + '$')
+          PY
+          )"
+          sudo cp ./dist/kcctl /usr/local/bin/kcctl
+          sudo kcctl deploy \
+            --package-registry 127.0.0.1:5000 \
+            --package-registry-scheme http \
+            --ip-detect "interface=$interface_pattern" \
+            --node-ip-detect "interface=$interface_pattern" \
+            --assumeyes
+          sudo rm -rf /tmp/kc
+
+      - name: Check the installed KC etcd service and tools
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import yaml; print(yaml.safe_load(open("packaging/resources.yaml"))["bootstrap"]["etcdVersion"])')"
+          sudo systemctl is-active kc-etcd
+          for tool in etcdctl etcdutl; do
+            "/usr/local/bin/$tool" version | grep -Fx "$tool version: $version"
+          done
+          sudo /usr/local/bin/etcdctl --endpoints=https://127.0.0.1:12379 \
+            --cacert=/etc/kubeclipper-server/pki/ca.crt \
+            --cert=/etc/kubeclipper-server/pki/etcd/kube-etcd-healthcheck-client.crt \
+            --key=/etc/kubeclipper-server/pki/etcd/kube-etcd-healthcheck-client.key \
+            --write-out=json endpoint status --cluster | jq -e --arg v "$version" 'length > 0 and all(.[]; .Status.version == $v)'
+
+      - name: Verify the installed Console and login through Caddy
+        run: bash "$RUNNER_TEMP/verify-current-console.sh" installed
+
+      - uses: actions/checkout@v7
+        with:
+          repository: kubeclipper/console
+          ref: ${{ env.CONSOLE_CANDIDATE }}
+          path: dist/.console-source
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Run the real Console login browser cases
+        working-directory: dist/.console-source
+        env:
+          CYPRESS_BASE_URL: http://localhost:80
+          CYPRESS_username: admin
+          CYPRESS_password: Thinkbig1
+          CYPRESS_ociBackendRevision: ${{ env.KC_CANDIDATE }}
+          CYPRESS_ociConsoleRevision: ${{ env.CONSOLE_CANDIDATE }}
+          CYPRESS_ociNodeID: fixture-unused-for-login
+        run: |
+          corepack enable
+          yarn install --frozen-lockfile
+          yarn cypress run --config specPattern=cypress/e2e/oci/login.cy.js
+
+      - name: Login and run fast E2E
+        run: |
+          set -euo pipefail
+          export KC_E2E_SSH_USER=root
+          KC_E2E_SSH_PASSWORD="$(openssl rand -hex 20)"
+          echo "::add-mask::$KC_E2E_SSH_PASSWORD"
+          export KC_E2E_SSH_PASSWORD
+          printf '%s:%s\n' "$KC_E2E_SSH_USER" "$KC_E2E_SSH_PASSWORD" | sudo chpasswd
+          sudo mkdir -p /etc/ssh/sshd_config.d
+          printf 'PasswordAuthentication yes\nPermitRootLogin yes\n' | sudo tee /etc/ssh/sshd_config.d/00-kubeclipper-e2e.conf >/dev/null
+          sudo systemctl restart ssh
+          sshd_config="$(sudo sshd -T)"
+          printf '%s\n' "$sshd_config" | grep -E '^(passwordauthentication|permitrootlogin) '
+          grep -qx 'passwordauthentication yes' <<<"$sshd_config"
+          grep -qx 'permitrootlogin yes' <<<"$sshd_config"
+          make build-e2e
+          kcctl login -H http://localhost:80  -u admin -p Thinkbig1
+          ./dist/e2e.test -cluster-install-short-timeout=10m -ginkgo.focus="\[Fast\]"
+
+      - name: Run the OCI access contracts
+        if: env.KC_E2E_DEPENDENCY_URL != ''
+        env:
+          KC_E2E_BACKEND_REVISION: ${{ env.KC_CANDIDATE }}
+          KC_E2E_JUNIT: ${{ github.workspace }}/dist/oci-evidence/access.xml
+        run: |
+          set -euo pipefail
+          ./dist/e2e.test -ginkgo.noColor -ginkgo.focus="\[OCI-Access\]" \
+            | tee dist/oci-evidence/access.log
+          grep -Eq '1 Passed.*0 Failed' dist/oci-evidence/access.log
+
+      - name: Run the OCI AIO lifecycle
+        id: lifecycle
+        if: env.KC_E2E_DEPENDENCY_URL != ''
+        env:
+          KC_E2E_BACKEND_REVISION: ${{ env.KC_CANDIDATE }}
+          KC_E2E_KUBERNETES_VERSION: v1.37.4
+          KC_E2E_UPGRADE_VERSION: v1.38.0
+          KC_E2E_PROBE_IMAGE: docker.io/library/busybox:1.36.1
+          KC_E2E_IMAGE_REGISTRY: kc-package-registry
+          KC_E2E_FS_BACKUP: '1'
+          KC_E2E_JUNIT: ${{ github.workspace }}/dist/oci-evidence/ginkgo.xml
+          CONSOLE_REVISION: ${{ env.CONSOLE_CANDIDATE }}
+        run: |
+          set -euo pipefail
+          KC_E2E_MASTERS="$(kcctl get node -o json | jq -er '
+            (if .items then .items else [.] end) |
+            if length == 1 then .[0].metadata.name else error("expected one AIO Agent") end
+          ')"
+          export KC_E2E_MASTERS
+          printf 'backend=%s\nconsole=%s\ndependencyManifestSha256=%s\narchitecture=%s\n' \
+            "$KC_E2E_BACKEND_REVISION" "$CONSOLE_REVISION" "$KC_E2E_DEPENDENCY_SHA256" "$(uname -m)" \
+            > dist/oci-evidence/candidate.txt
+          echo "CYPRESS_ociNodeID=$KC_E2E_MASTERS" >> "$GITHUB_ENV"
+          sudo --preserve-env=KC_E2E_BACKEND_REVISION,KC_E2E_MASTERS,KC_E2E_KUBERNETES_VERSION,KC_E2E_UPGRADE_VERSION,KC_E2E_PROBE_IMAGE,KC_E2E_IMAGE_REGISTRY,KC_E2E_FS_BACKUP,KC_E2E_JUNIT \
+            env HOME="$HOME" ./dist/e2e.test -ginkgo.noColor -ginkgo.focus="\[OCI-Lifecycle\]" \
+            | tee dist/oci-evidence/ginkgo.log
+          grep -Eq '1 Passed.*0 Failed' dist/oci-evidence/ginkgo.log
+
+      - name: Upload OCI lifecycle evidence
+        if: always() && env.KC_E2E_DEPENDENCY_URL != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: oci-aio-evidence
+          path: |
+            dist/oci-evidence/
+            dist/.console-source/cypress/results/
+            dist/.console-source/cypress/screenshots/
+
+      - name: Clean test environment
+        if: always()
+        run: |
+          if sudo test -f /root/.kc/deploy-config.yaml; then
+            sudo kcctl clean --all --force --assumeyes
+          fi
+
+      - name: Remove local OCI Registry
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -s "$RUNNER_TEMP/kc-registry.pid" ]]; then
+            registry_pid="$(cat "$RUNNER_TEMP/kc-registry.pid")"
+            if ps -p "$registry_pid" -o args= | grep -Fq "$RUNNER_TEMP/kc-e2e-registry"; then
+              kill "$registry_pid"
+            fi
+          fi
