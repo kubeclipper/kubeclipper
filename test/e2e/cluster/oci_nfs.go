@@ -407,7 +407,8 @@ func checkOCINFSImages(ctx context.Context, kube *kubernetes.Clientset, hosts []
 			for _, status := range pod.Status.ContainerStatuses {
 				platform := platforms[pod.Spec.NodeName]
 				if !expectedImages[status.Image][platform] || status.ImageID == "" {
-					return fmt.Errorf("NFS CSI Pod %s container %s on %s: unexpected image %s (ID %s)", pod.Name, status.Name, platform, status.Image, status.ImageID)
+					return fmt.Errorf("NFS CSI Pod %s container %s on %s: unexpected image %s (ID %s)",
+						pod.Name, status.Name, platform, status.Image, status.ImageID)
 				}
 			}
 			switch pod.Labels["app"] {

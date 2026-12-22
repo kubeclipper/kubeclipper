@@ -325,14 +325,14 @@ func TestBundleMultiArchRoundTrip(t *testing.T) {
 		t.Fatal("Registry bundle unexpectedly contains KubeClipper")
 	}
 	for _, arch := range []string{ArchAMD64, ArchARM64} {
-		fullImage, err := bundle.RegistryImage(arch)
-		require.NoError(t, err)
+		fullImage, fullErr := bundle.RegistryImage(arch)
+		require.NoError(t, fullErr)
 		image, imageErr := small.RegistryImage(arch)
 		require.NoError(t, imageErr)
-		fullDigest, err := fullImage.Digest()
-		require.NoError(t, err)
-		smallDigest, err := image.Digest()
-		require.NoError(t, err)
+		fullDigest, fullErr := fullImage.Digest()
+		require.NoError(t, fullErr)
+		smallDigest, imageErr := image.Digest()
+		require.NoError(t, imageErr)
 		require.Equal(t, fullDigest, smallDigest)
 		config, configErr := image.ConfigFile()
 		require.NoError(t, configErr)
@@ -354,7 +354,7 @@ func TestBundleMultiArchRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 3, copied.Copied)
 		for _, artifact := range manifest.Artifacts {
-			_, content, validateErr := validateSource(mustBundleSource(t, bundle, artifact.Target), artifact, arch)
+			_, content, validateErr := validateSource(mustBundleSource(t, bundle, artifact.Target), &artifact, arch)
 			require.NoError(t, validateErr)
 			var expected v1.Hash
 			var digestErr error

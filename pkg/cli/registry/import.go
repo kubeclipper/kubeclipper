@@ -215,20 +215,7 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 	}
 
 	if o.DryRun {
-		if err = manifest.ValidateSources(o.ImageRegistry); err != nil {
-			return err
-		}
-		if err = manifest.ValidateDestinations(o.Target, o.ImageTarget); err != nil {
-			return err
-		}
-		selected, err := manifest.SelectedArtifacts(o.Arch)
-		if err != nil {
-			return err
-		}
-		for _, artifact := range selected {
-			fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.SourceRef(manifest.Registry, o.ImageRegistry, bundle), artifact.Destination(o.Target, o.ImageTarget))
-		}
-		return nil
+		return o.preview(manifest, bundle)
 	}
 
 	result, err := releasemanifest.Sync(ctx, manifest, &releasemanifest.SyncOptions{
@@ -251,6 +238,24 @@ func (o *ImportOptions) Run(_ *cobra.Command) error {
 	}
 	fmt.Fprintf(o.Out, "%s complete: %d copied, %d skipped (already present with matching digest)\n", operation,
 		result.Copied, result.Skipped)
+	return nil
+}
+
+func (o *ImportOptions) preview(manifest *releasemanifest.Manifest, bundle *releasemanifest.Bundle) error {
+	if err := manifest.ValidateSources(o.ImageRegistry); err != nil {
+		return err
+	}
+	if err := manifest.ValidateDestinations(o.Target, o.ImageTarget); err != nil {
+		return err
+	}
+	selected, err := manifest.SelectedArtifacts(o.Arch)
+	if err != nil {
+		return err
+	}
+	for _, artifact := range selected {
+		fmt.Fprintf(o.Out, "would copy %s -> %s\n", artifact.SourceRef(manifest.Registry, o.ImageRegistry, bundle),
+			artifact.Destination(o.Target, o.ImageTarget))
+	}
 	return nil
 }
 

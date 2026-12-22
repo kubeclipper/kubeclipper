@@ -75,6 +75,14 @@ func TestParseRejectsUnsafeAndUnknownValues(t *testing.T) {
 	}
 }
 
+func TestParseRejectsOversizedManifest(t *testing.T) {
+	data := make([]byte, maxManifestBytes+1)
+	copy(data, validManifestYAML())
+	if _, err := Parse(data); err == nil || !strings.Contains(err.Error(), "exceeds 16 MiB") {
+		t.Fatalf("Parse() error = %v", err)
+	}
+}
+
 func TestParseRejectsMultipleDocuments(t *testing.T) {
 	_, err := Parse([]byte(validManifestYAML() + "---\n" + validManifestYAML()))
 	if err == nil || !strings.Contains(err.Error(), "multiple documents") {

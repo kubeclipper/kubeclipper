@@ -39,23 +39,8 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/source"
 )
 
-func TestRegistryRoutes(t *testing.T) {
-	t.Setenv("KCZONE", "cn")
-	t.Setenv("KC_DOWNLOAD_URL", "invalid")
-	start := func() (string, func()) {
-		server := httptest.NewServer(registryserver.New())
-		t.Cleanup(server.Close)
-		return strings.TrimPrefix(server.URL, "http://") + "/kc", server.Close
-	}
-	var output strings.Builder
-	run := func(args ...string) error {
-		output.Reset()
-		cmd := NewCmdRegistry(options.IOStreams{Out: &output, ErrOut: io.Discard})
-		cmd.SilenceErrors, cmd.SilenceUsage = true, true
-		cmd.SetArgs(args)
-		return cmd.Execute()
-	}
-	src, stopSource := start()
+func publishRouteFixture(t *testing.T, src string) (manifestPath, version string) {
+	t.Helper()
 	m := &releasemanifest.Manifest{
 		APIVersion: releasemanifest.APIVersion, Kind: releasemanifest.Kind,
 		Metadata: releasemanifest.Metadata{Name: "routes", Version: "v2.0.13"},
@@ -77,14 +62,45 @@ func TestRegistryRoutes(t *testing.T) {
 		require.NoError(t, remote.WriteIndex(ref, index))
 		m.Artifacts = append(m.Artifacts, a)
 	}
-	write := func(name string, doc any) string {
-		b, err := yaml.Marshal(doc)
+	data, err := yaml.Marshal(m)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "manifest.yaml")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	return path, m.Metadata.Version
+}
+
+func checkRegistryBootstrap(t *testing.T, bootstrap string) {
+	t.Helper()
+	for _, arch := range []string{"amd64", "arm64"} {
+		o := &RegistryOptions{BundlePath: bootstrap, Arch: arch}
+		path, cleanup, err := o.obtainRegistryBinary()
 		require.NoError(t, err)
-		path := filepath.Join(t.TempDir(), name)
-		require.NoError(t, os.WriteFile(path, b, 0600))
-		return path
+		require.Equal(t, "registry", filepath.Base(path))
+		got, err := os.ReadFile(path)
+		cleanup()
+		require.NoError(t, err)
+		require.Equal(t, "registry-"+arch, string(got))
 	}
-	manifest := write("manifest.yaml", m)
+}
+
+func TestRegistryRoutes(t *testing.T) {
+	t.Setenv("KCZONE", "cn")
+	t.Setenv("KC_DOWNLOAD_URL", "invalid")
+	start := func() (string, func()) {
+		server := httptest.NewServer(registryserver.New())
+		t.Cleanup(server.Close)
+		return strings.TrimPrefix(server.URL, "http://") + "/kc", server.Close
+	}
+	var output strings.Builder
+	run := func(args ...string) error {
+		output.Reset()
+		cmd := NewCmdRegistry(options.IOStreams{Out: &output, ErrOut: io.Discard})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(args)
+		return cmd.Execute()
+	}
+	src, stopSource := start()
+	manifest, version := publishRouteFixture(t, src)
 	export := func(source string) string {
 		dir := t.TempDir()
 		require.NoError(t, run("export", "--manifest", manifest, "--output", dir,
@@ -99,18 +115,9 @@ func TestRegistryRoutes(t *testing.T) {
 	mirrored := export(local)
 	stopLocal()
 	for _, dir := range []string{direct, mirrored} {
-		bootstrap := filepath.Join(dir, "registry-v2.0.13.tar.gz")
-		bundle := filepath.Join(dir, "kubeclipper-offline-v2.0.13.tar.gz")
-		for _, arch := range []string{"amd64", "arm64"} {
-			o := &RegistryOptions{BundlePath: bootstrap, Arch: arch}
-			path, cleanup, err := o.obtainRegistryBinary()
-			require.NoError(t, err)
-			require.Equal(t, "registry", filepath.Base(path))
-			got, err := os.ReadFile(path)
-			cleanup()
-			require.NoError(t, err)
-			require.Equal(t, "registry-"+arch, string(got))
-		}
+		bootstrap := filepath.Join(dir, "registry-"+version+".tar.gz")
+		bundle := filepath.Join(dir, "kubeclipper-offline-"+version+".tar.gz")
+		checkRegistryBootstrap(t, bootstrap)
 		dst, stop := start()
 		err := run("import", "--target", dst)
 		require.Error(t, err)
@@ -122,7 +129,7 @@ func TestRegistryRoutes(t *testing.T) {
 		require.Contains(t, err.Error(), "bootstrap")
 		args := []string{"--bundle", bundle, "--target", dst, "--target-scheme", "http"}
 		require.NoError(t, run(append([]string{"import", "--dry-run"}, args...)...))
-		require.Contains(t, output.String(), "would copy bundle:package-kubeclipper:"+m.Metadata.Version+" -> "+dst+"/package-kubeclipper:"+m.Metadata.Version)
+		require.Contains(t, output.String(), "would copy bundle:package-kubeclipper:"+version+" -> "+dst+"/package-kubeclipper:"+version)
 		require.NotContains(t, output.String(), src)
 		require.NoError(t, run(append([]string{"import"}, args...)...))
 		require.NoError(t, run(append([]string{"import"}, args...)...))

@@ -145,13 +145,11 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			artifact := manifest.Artifacts[0]
-			targetRegistry := targetRegistry + "/" + test.arch
 			cfg := *config
-			cfg.Registry = targetRegistry
-			config := &cfg
+			cfg.Registry = targetRegistry + "/" + test.arch
 			var output bytes.Buffer
 			result, syncErr := Sync(t.Context(), manifest, &SyncOptions{
-				Registry: targetRegistry, Arch: test.arch, Config: config, Out: &output, SourceOptions: sourceOptions,
+				Registry: cfg.Registry, Arch: test.arch, Config: &cfg, Out: &output, SourceOptions: sourceOptions,
 			})
 			if syncErr != nil {
 				t.Fatalf("Sync() error = %v", syncErr)
@@ -159,20 +157,20 @@ func TestSyncMultiArchAuthenticatedTarget(t *testing.T) { //nolint:gocyclo,funle
 			if result.Copied != 2 || !strings.Contains(output.String(), "copy:") {
 				t.Fatalf("Sync() result=%+v output=%q", result, output.String())
 			}
-			destinationOptions, optionErr := config.CraneOptions(t.Context())
+			destinationOptions, optionErr := cfg.CraneOptions(t.Context())
 			if optionErr != nil {
 				t.Fatal(optionErr)
 			}
-			got, headErr := crane.Head(targetRegistry+"/"+artifact.Target, destinationOptions...)
+			got, headErr := crane.Head(cfg.Registry+"/"+artifact.Target, destinationOptions...)
 			if headErr != nil || got.Digest.String() != test.wantDigest {
 				t.Fatalf("target digest=%v err=%v, want %s", got, headErr, test.wantDigest)
 			}
-			runtimeGot, runtimeHeadErr := crane.Head(targetRegistry+"/"+manifest.Artifacts[1].Target, destinationOptions...)
+			runtimeGot, runtimeHeadErr := crane.Head(cfg.Registry+"/"+manifest.Artifacts[1].Target, destinationOptions...)
 			if runtimeHeadErr != nil || runtimeGot.Digest.String() != test.wantDigest {
 				t.Fatalf("runtime target digest=%v err=%v, want %s", runtimeGot, runtimeHeadErr, test.wantDigest)
 			}
 			result, syncErr = Sync(t.Context(), manifest, &SyncOptions{
-				Registry: targetRegistry, Arch: test.arch, Config: config, SourceOptions: sourceOptions,
+				Registry: cfg.Registry, Arch: test.arch, Config: &cfg, SourceOptions: sourceOptions,
 			})
 			if syncErr != nil || result.Skipped != 2 {
 				t.Fatalf("second Sync() result=%+v error=%v", result, syncErr)
@@ -254,17 +252,17 @@ func TestTagSourcesRejectWrongOrMissingPlatforms(t *testing.T) {
 			artifact := Artifact{Type: artifactType,
 				Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
 				Platforms: []string{PlatformARM64}}
-			_, _, err = validateSource(source, artifact, ArchARM64)
+			_, _, err = validateSource(source, &artifact, ArchARM64)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "platform mismatch")
 			index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: image,
 				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: ArchARM64}}})
 			indexed := &artifactSource{Descriptor: v1.Descriptor{MediaType: types.OCIImageIndex}, index: index}
-			_, _, err = validateSource(indexed, artifact, ArchARM64)
+			_, _, err = validateSource(indexed, &artifact, ArchARM64)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "platform mismatch")
 			artifact.Platforms = []string{PlatformAMD64, PlatformARM64}
-			_, _, err = validateSource(source, artifact, ArchAll)
+			_, _, err = validateSource(source, &artifact, ArchAll)
 			require.Error(t, err)
 		})
 	}
@@ -292,6 +290,6 @@ func TestTagPackageRejectsLegacyPlatformInPayload(t *testing.T) {
 	artifact := Artifact{Type: ArtifactTypePackage,
 		Component: Component{Kind: "bootstrap", Name: "kubeclipper", Version: "v2.0.11"},
 		Platforms: []string{PlatformAMD64, PlatformARM64}}
-	_, _, err = validateSource(source, artifact, ArchARM64)
+	_, _, err = validateSource(source, &artifact, ArchARM64)
 	require.Error(t, err)
 }

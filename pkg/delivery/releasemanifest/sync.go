@@ -128,7 +128,7 @@ func (t *syncTarget) resolve(options *SyncOptions, sourceOpts []crane.Option) er
 		source, err = remoteSource(t.source, sourceOpts)
 	}
 	if err == nil {
-		t.expected, t.content, err = validateSource(source, t.artifact, options.Arch)
+		t.expected, t.content, err = validateSource(source, &t.artifact, options.Arch)
 	}
 	if err != nil {
 		return fmt.Errorf("validate source %s: %w", t.source, err)
@@ -184,7 +184,8 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 	var plan []syncTarget
 	for _, a := range selected {
 		dest, opts := targets.destination(a)
-		item := syncTarget{artifact: a, source: a.SourceRef(manifest.Registry, options.ImageRegistry, options.Bundle), destination: dest, opts: opts, status: "not-run"}
+		item := syncTarget{artifact: a, source: a.SourceRef(manifest.Registry, options.ImageRegistry, options.Bundle),
+			destination: dest, opts: opts, status: "not-run"}
 		plan = append(plan, item)
 	}
 
@@ -199,12 +200,12 @@ func Sync(ctx context.Context, manifest *Manifest, opts *SyncOptions) (SyncResul
 			if err := workCtx.Err(); err != nil {
 				return err
 			}
-			err := item.run(workCtx, &options, sourceOptions)
+			runErr := item.run(workCtx, &options, sourceOptions)
 			item.content = nil
 			if options.Jobs <= 1 {
 				writeStatus(options.Out, item.status, item.destination, item.expected)
 			}
-			return err
+			return runErr
 		})
 	}
 	err = workers.Wait()
@@ -328,7 +329,7 @@ func (m *Manifest) SelectedArtifacts(arch string) ([]Artifact, error) {
 	return result, nil
 }
 
-func (a Artifact) selectedPlatforms(arch string) []string {
+func (a *Artifact) selectedPlatforms(arch string) []string {
 	if len(a.Platforms) == 0 {
 		return []string{""}
 	}
@@ -338,18 +339,18 @@ func (a Artifact) selectedPlatforms(arch string) []string {
 	return a.Platforms
 }
 
-func validateSource(source *artifactSource, a Artifact, arch string) (string, any, error) {
+func validateSource(source *artifactSource, a *Artifact, arch string) (digest string, content any, validationErr error) {
 	if a.Type == ArtifactTypeChart && source.MediaType.IsIndex() {
 		return "", nil, fmt.Errorf("helm-chart requires a platform-independent manifest")
 	}
 	if arch != ArchAll && len(a.Platforms) > 0 {
-		return source.validatedImage(&a, "linux/"+arch)
+		return source.validatedImage(a, "linux/"+arch)
 	}
 	if !source.MediaType.IsIndex() && len(a.Platforms) > 1 {
 		return "", nil, fmt.Errorf("single image does not contain all requested platforms")
 	}
 	for _, platform := range a.Platforms {
-		if _, _, err := source.validatedImage(&a, platform); err != nil {
+		if _, _, err := source.validatedImage(a, platform); err != nil {
 			return "", nil, err
 		}
 	}
@@ -404,10 +405,10 @@ func validateImageIdentity(image v1.Image, artifact *Artifact, platform string) 
 	if err != nil {
 		return fmt.Errorf("read package identity for %s: %w", platform, err)
 	}
-	return artifact.validatePackageIdentity(pkg, platform)
+	return artifact.validatePackageIdentity(&pkg, platform)
 }
 
-func (artifact *Artifact) validatePackageIdentity(pkg apis.PackageManifest, platform string) error {
+func (artifact *Artifact) validatePackageIdentity(pkg *apis.PackageManifest, platform string) error {
 	if artifact.SourceRevision != "" && pkg.SourceRevision != artifact.SourceRevision {
 		return fmt.Errorf("package sourceRevision mismatch for %s: expected=%s actual=%s",
 			platform, artifact.SourceRevision, pkg.SourceRevision)

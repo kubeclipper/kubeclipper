@@ -141,7 +141,8 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 
 		ginkgo.By("Rejecting a source package whose version differs from the declared tag")
 		broken.Artifacts[0].Target = "package-kubeclipper:" + broken.Artifacts[0].Component.Version
-		Expect(crane.Copy(sourceAddress+"/"+manifest.Artifacts[0].Target, sourceAddress+"/"+broken.Artifacts[0].Target, crane.Insecure, crane.WithContext(ctx))).To(Succeed())
+		Expect(crane.Copy(sourceAddress+"/"+manifest.Artifacts[0].Target,
+			sourceAddress+"/"+broken.Artifacts[0].Target, crane.Insecure, crane.WithContext(ctx))).To(Succeed())
 		brokenPath = writeManifest("wrong-identity.json", broken)
 		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))

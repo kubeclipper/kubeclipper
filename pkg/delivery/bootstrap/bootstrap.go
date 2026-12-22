@@ -128,7 +128,10 @@ func InstallBootstrapAssetsFromRegistry(ctx context.Context, opts BootstrapInsta
 	return nil
 }
 
-func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *deliveryregistry.Config, assets []bootstrapAsset, arch, serverVersion string) ([]deliveryapis.ResolvedComponent, error) {
+func resolveBootstrapAssetComponents(
+	ctx context.Context, registry string, cfg *deliveryregistry.Config,
+	assets []bootstrapAsset, arch, serverVersion string,
+) ([]deliveryapis.ResolvedComponent, error) {
 	manifest, err := releasemanifest.Load("")
 	if err != nil {
 		return nil, err
@@ -161,7 +164,8 @@ func resolveBootstrapAssetComponents(ctx context.Context, registry string, cfg *
 			return nil, fmt.Errorf("release manifest is missing bootstrap/%s", packageName)
 		}
 		if packageName == bootstrapPackageKubeClipper && serverVersion != "" && artifact.Component.Version != strings.TrimSpace(serverVersion) {
-			return nil, fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s", artifact.Component.Version, serverVersion)
+			return nil, fmt.Errorf("release manifest bootstrap/kubeclipper tag %s does not match server version %s",
+				artifact.Component.Version, serverVersion)
 		}
 		pkg, err := artifact.ResolvePackage(ctx, cfg, arch)
 		if err != nil {
@@ -250,7 +254,8 @@ func selectedBootstrapContents(contents []deliveryapis.ArtifactContent, assets [
 func FetchRegistryBinary(
 	ctx context.Context, registry, arch string, cfg *deliveryregistry.Config,
 ) (binaryPath string, release func(), err error) {
-	components, err := resolveBootstrapAssetComponents(ctx, registry, cfg, []bootstrapAsset{{PackageName: "registry", Name: "registry"}}, arch, "")
+	assets := []bootstrapAsset{{PackageName: "registry", Name: "registry"}}
+	components, err := resolveBootstrapAssetComponents(ctx, registry, cfg, assets, arch, "")
 	if err != nil {
 		return "", nil, err
 	}

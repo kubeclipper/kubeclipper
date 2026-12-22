@@ -110,7 +110,8 @@ func checkHelmRoundTrip(t *testing.T, version string) {
 	require.NoError(t, err)
 	require.Len(t, inv.Spec.Packages, 2)
 	var arches []string
-	for _, entry := range inv.Spec.Packages {
+	for i := range inv.Spec.Packages {
+		entry := &inv.Spec.Packages[i]
 		arches = append(arches, entry.Arch)
 		require.Equal(t, version, entry.Version)
 		require.Equal(t, prefix+"/"+target, entry.Transport.Ref)

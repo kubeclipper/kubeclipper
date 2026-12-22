@@ -82,13 +82,11 @@ func TestSyncReplacesSameVersion(t *testing.T) {
 		result, err = Sync(t.Context(), m, syncOpts)
 		require.NoError(t, err)
 		require.Equal(t, SyncResult{Skipped: 2}, result)
-
 	}
 }
 
 func TestOfflinePackageCompression(t *testing.T) {
 	const repo = "package-kubeclipper"
-	magicBytes := []byte{0x1f, 0x8b, 0x08}
 	t.Setenv(downloader.CacheDirEnv, t.TempDir())
 	src := httptest.NewServer(quietRegistry())
 	defer src.Close()
@@ -127,11 +125,11 @@ func TestOfflinePackageCompression(t *testing.T) {
 		require.NoError(t, err)
 		reader, err := layer.Compressed()
 		require.NoError(t, err)
-		magic := make([]byte, len(magicBytes))
+		magic := make([]byte, 3)
 		_, err = io.ReadFull(reader, magic)
 		require.NoError(t, reader.Close())
 		require.NoError(t, err)
-		require.Equal(t, magicBytes, magic)
+		require.Equal(t, []byte{0x1f, 0x8b, 0x08}, magic)
 		c := apis.ResolvedComponent{Kind: p.Kind, Name: p.Name, Version: p.Version, Transport: p.Transport, Contents: p.Contents}
 		result, err := client.Fetch(t.Context(), &apis.ResolvedArtifactPlan{OS: p.OS, Arch: p.Arch, Components: []apis.ResolvedComponent{c}})
 		require.NoError(t, err)

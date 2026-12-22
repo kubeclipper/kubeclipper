@@ -70,11 +70,11 @@ func (s *artifactSource) content() any {
 var candidateCoreRef string
 
 // SourceRef identifies the bundle entry or remote tag used to read this artifact.
-func (a Artifact) SourceRef(registry, images string, bundle *Bundle) string {
+func (a *Artifact) SourceRef(prefix, images string, bundle *Bundle) string {
 	if bundle != nil {
 		return "bundle:" + a.Target
 	}
-	ref := a.Destination(registry, images)
+	ref := a.Destination(prefix, images)
 	repo, _, staged := strings.Cut(candidateCoreRef, ":candidate-")
 	if staged && strings.HasPrefix(ref, repo+":") && strings.HasPrefix(a.Target, "package-kubeclipper:") {
 		return candidateCoreRef
@@ -108,7 +108,7 @@ func (a *Artifact) ResolvePackage(ctx context.Context, cfg *registry.Config, arc
 	if err != nil {
 		return apis.PackageEntry{}, fmt.Errorf("read %s: %w", ref, err)
 	}
-	if err := a.validatePackageIdentity(pkg, platform); err != nil {
+	if err = a.validatePackageIdentity(&pkg, platform); err != nil {
 		return apis.PackageEntry{}, fmt.Errorf("%s: %w", ref, err)
 	}
 	digest, err := img.Digest()
@@ -116,6 +116,7 @@ func (a *Artifact) ResolvePackage(ctx context.Context, cfg *registry.Config, arc
 		return apis.PackageEntry{}, err
 	}
 	return apis.DerivePackageEntryFromManifest(apis.PackageRef{
-		Registry: cfg.Registry, Repository: apis.PackageRepository(a.Component.Kind, a.Component.Name), Tag: a.Component.Version, Digest: digest.String(),
+		Registry: cfg.Registry, Repository: apis.PackageRepository(a.Component.Kind, a.Component.Name),
+		Tag: a.Component.Version, Digest: digest.String(),
 	}, pkg)
 }

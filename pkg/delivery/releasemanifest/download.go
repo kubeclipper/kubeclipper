@@ -104,11 +104,11 @@ func downloadAttempt(ctx context.Context, client *http.Client, url string) ([]by
 		}
 		return nil, backoff.Permanent(statusError)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", url, err)
 	}
-	if len(data) > 16<<20 {
+	if len(data) > maxManifestBytes {
 		return nil, backoff.Permanent(fmt.Errorf("download %s: response exceeds 16 MiB", url))
 	}
 	return data, nil

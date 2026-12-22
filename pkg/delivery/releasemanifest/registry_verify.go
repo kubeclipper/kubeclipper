@@ -135,7 +135,7 @@ func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) 
 		if err != nil {
 			return nil, err
 		}
-		evidence, err := localEvidence(a, opts.Bundle)
+		evidence, err := localEvidence(&a, opts.Bundle)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target, err)
 		}
@@ -143,7 +143,8 @@ func (manifest *Manifest) verifyPlan(targets mirrorTargets, opts VerifyOptions) 
 		if err != nil {
 			return nil, err
 		}
-		plan = append(plan, verifyTarget{ref: ref, target: target, artifact: a, puller: puller, evidence: evidence, platforms: a.selectedPlatforms(opts.Arch)})
+		plan = append(plan, verifyTarget{ref: ref, target: target, artifact: a, puller: puller,
+			evidence: evidence, platforms: a.selectedPlatforms(opts.Arch)})
 	}
 	return plan, nil
 }
@@ -187,7 +188,7 @@ type expectedContent struct {
 	multiPlatform bool
 }
 
-func localEvidence(a Artifact, bundle *Bundle) (expectedContent, error) {
+func localEvidence(a *Artifact, bundle *Bundle) (expectedContent, error) {
 	e := expectedContent{children: map[string]string{}, multiPlatform: len(a.Platforms) > 1}
 	if bundle != nil {
 		local, err := bundle.source(a.Target)

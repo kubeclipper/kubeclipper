@@ -25,13 +25,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/google/go-containerregistry/pkg/name"
+	imagename "github.com/google/go-containerregistry/pkg/name"
 	"gopkg.in/yaml.v2"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 )
 
 const (
+	maxManifestBytes     = 16 << 20
 	APIVersion           = "delivery.kubeclipper.io/v1alpha1"
 	Kind                 = "ReleaseManifest"
 	OfficialSourcePrefix = "ghcr.io/kubeclipper"
@@ -94,7 +95,10 @@ func (m *Manifest) BootstrapArtifact(name string) *Artifact {
 }
 
 func Parse(data []byte) (*Manifest, error) {
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if len(data) > maxManifestBytes {
+		return nil, fmt.Errorf("release manifest exceeds 16 MiB")
+	}
+	decoder := yaml.NewDecoder(io.LimitReader(bytes.NewReader(data), maxManifestBytes))
 	decoder.SetStrict(true)
 	var manifest Manifest
 	if err := decoder.Decode(&manifest); err != nil {
@@ -118,7 +122,7 @@ func (m *Manifest) Validate() error {
 }
 
 // ValidateSources checks the manifest with the optional runtime image prefix applied.
-func (m *Manifest) ValidateSources(images string) error { //nolint:gocyclo // Validation intentionally reports each malformed release field precisely.
+func (m *Manifest) ValidateSources(images string) error { //nolint:gocyclo // Report each invalid field separately.
 	if m == nil {
 		return fmt.Errorf("release manifest is required")
 	}
@@ -148,7 +152,7 @@ func (m *Manifest) ValidateSources(images string) error { //nolint:gocyclo // Va
 		if err := artifact.validate(i); err != nil {
 			return err
 		}
-		if _, err := name.NewTag(artifact.Destination(m.Registry, images), name.StrictValidation); err != nil {
+		if _, err := imagename.NewTag(artifact.Destination(m.Registry, images), imagename.StrictValidation); err != nil {
 			if images != "" && artifact.Type == ArtifactTypeRuntime {
 				return fmt.Errorf("invalid --image-registry for %s: %w", artifact.Target, err)
 			}

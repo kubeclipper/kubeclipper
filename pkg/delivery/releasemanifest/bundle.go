@@ -112,7 +112,9 @@ func Export(ctx context.Context, manifest *Manifest, opts ExportOptions) (Export
 	return result, nil
 }
 
-func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, sourceOptions []crane.Option, images string, out io.Writer) error {
+func exportContents(
+	ctx context.Context, manifest *Manifest, full layout.Path, sourceOptions []crane.Option, images string, out io.Writer,
+) error {
 	for _, a := range manifest.Artifacts {
 		if checkErr := ctx.Err(); checkErr != nil {
 			return checkErr
@@ -122,7 +124,7 @@ func exportContents(ctx context.Context, manifest *Manifest, full layout.Path, s
 		if err != nil {
 			return fmt.Errorf("read %s: %w", a.Target, err)
 		}
-		_, content, err := validateSource(root, a, ArchAll)
+		_, content, err := validateSource(root, &a, ArchAll)
 		if err != nil {
 			return fmt.Errorf("validate source %s: %w", ref, err)
 		}
