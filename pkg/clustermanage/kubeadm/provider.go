@@ -426,7 +426,7 @@ func (r *Kubeadm) deployKCAgent(ctx context.Context, node *v1.WorkerNode, region
 	if err := bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
 		Registry:       deployConfig.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
-		Version:        k8sversion.Get().GitVersion,
+		ServerVersion:  k8sversion.Get().GitVersion,
 		SSH:            r.ssh(),
 		Hosts:          []string{ip},
 		NeedAgent:      false,

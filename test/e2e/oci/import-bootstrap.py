@@ -33,7 +33,8 @@ def verify(name, version, fixture):
 
 def main(manifest):
     fixtures = yaml.safe_load(Path(__file__).with_name("bootstrap-fixtures.yaml").read_text())
-    for artifact in yaml.safe_load(Path(manifest).read_text())["artifacts"]:
+    inventory = yaml.safe_load(Path(manifest).read_text())
+    for artifact in inventory["artifacts"]:
         component = artifact["component"]
         name, version = component["name"], component["version"]
         if component["kind"] != "bootstrap" or name == "kubeclipper":
@@ -41,7 +42,7 @@ def main(manifest):
         fixture = fixtures.pop(name)
         verify(name, version, fixture)
         target = f"127.0.0.1:5000/package-{name}:{version}"
-        if artifact["source"] != target:
+        if inventory["registry"] + "/" + artifact["target"] != target:
             raise ValueError(f"unexpected AIO target for {name}")
         subprocess.run(["crane", "copy", fixture["image"], target], check=True)
         if crane("digest", target) != fixture["image"].split("@")[1]:

@@ -49,9 +49,9 @@ func (o *ImportOptions) verify(ctx context.Context, deep bool, output string) er
 	opts := releasemanifest.VerifyOptions{Config: config, ImageConfig: images, Deep: deep, Arch: o.Arch}
 	var manifest *releasemanifest.Manifest
 	if o.BundlePath != "" {
-		bundle, err := releasemanifest.OpenBundleWithLock(ctx, o.BundlePath, o.lockPath)
-		if err != nil {
-			return err
+		bundle, openErr := releasemanifest.OpenBundle(ctx, o.BundlePath)
+		if openErr != nil {
+			return openErr
 		}
 		defer bundle.Close()
 		if bundle.Manifest == nil {
@@ -61,9 +61,6 @@ func (o *ImportOptions) verify(ctx context.Context, deep bool, output string) er
 	} else {
 		manifest, err = releasemanifest.Load(o.ManifestPath)
 		if err != nil {
-			return err
-		}
-		if err = manifest.LoadLock(ctx, o.lockPath, releasemanifest.Downloader{}, false); err != nil {
 			return err
 		}
 	}

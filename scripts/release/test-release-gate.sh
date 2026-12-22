@@ -27,16 +27,13 @@ kind: ReleaseManifest
 metadata:
   name: kubeclipper-resources
   version: $version
-registries:
-  package: ghcr.io/example/kubeclipper
-  image: ghcr.io/example/kubeclipper
+registry: ghcr.io/example/kubeclipper
 artifacts:
 - component:
     kind: bootstrap
     name: kubeclipper
     version: $version
   target: package-kubeclipper:$version
-  source: ghcr.io/example/kubeclipper/qualification-abc123/kubeclipper:kubeclipper
 - component:
     kind: k8s
     name: kubernetes

@@ -48,7 +48,6 @@ import (
 )
 
 func TestClusterCreateRechecksOCIPlanBeforeWriting(t *testing.T) {
-	useUnlockedInventory(t)
 	const registryHost, kubeVersion, criVersion = "registry.example.invalid", "v1.36.4", "2.2.4"
 	node := checkNodeFixture("node-a", "192.168.4.11")
 	node.UID = "node-uid"

@@ -104,23 +104,23 @@ jobs:
             --name "oci-release-manifest-$RUN_ID" --dir "$RUNNER_TEMP/cn-manifest"
           echo "QUALIFICATION_SHA=$sha" >> "$GITHUB_ENV"
 
-      - name: Prepare locked sync
+      - name: Prepare registry sync
         env:
           STABLE: ${{ inputs.stable || false }}
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/cn-manifest"
+          test -s "$RUNNER_TEMP/cn-manifest/release-manifest.yaml"
           if [[ "$STABLE" == true ]]; then
             (cd "$RUNNER_TEMP/cn-cli" && sha256sum --check kcctl-checksums.txt)
             chmod +x "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
+            echo "CORE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
           else
-            mv "$dir/qualification-lock.yaml" "$dir/release-lock.yaml"
+            echo "CORE_TAG=candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" >> "$GITHUB_ENV"
             go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/package-kubeclipper:candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
           fi
-          go run ./tools/release-lock --manifest "$dir/release-manifest.yaml" --verify-lock "$dir/release-lock.yaml"
           echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
 
-      - name: Probe ACR with the locked core package before syncing release tags
+      - name: Probe ACR with the core package before syncing release tags
         env:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
@@ -129,17 +129,6 @@ jobs:
           set -euo pipefail
           repo="$CN_PACKAGE_REGISTRY/qualification-kubeclipper"
           ref="$repo:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          root="$(python3 - "$RUNNER_TEMP/cn-manifest/release-lock.yaml" <<'PY'
-          import sys, yaml
-          with open(sys.argv[1]) as stream:
-              lock = yaml.safe_load(stream)
-          target = "package-kubeclipper:" + lock["release"]
-          entry, = [a for a in lock["artifacts"] if a["target"] == target and a["type"] == "package-image"]
-          if sorted(p["platform"] for p in entry["platforms"]) != ["linux/amd64", "linux/arm64"]:
-              raise SystemExit("core package requires both locked platforms")
-          print(entry["rootDigest"])
-          PY
-          )"
           source="$GHCR_PREFIX/package-kubeclipper"
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/probe.XXXXXXXX")"
           export DOCKER_CONFIG
@@ -149,8 +138,11 @@ jobs:
             trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
             printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             printf '%s' "$ACR_PASSWORD" | crane auth login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+            root="$(crane digest "$source:$CORE_TAG")"
             crane copy "$source@$root" "$ref"
+            echo "$root" > "$RUNNER_TEMP/probe-digest"
           )
+          root="$(cat "$RUNNER_TEMP/probe-digest")"
           [[ "$(crane digest "$ref")" == "$root" ]]
           for arch in amd64 arm64; do
             docker pull --platform "linux/$arch" "$ref"
@@ -162,7 +154,7 @@ jobs:
             printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/agent-$arch" | sha256sum --check
           done
 
-      - name: Sync locked inventory to ACR
+      - name: Sync release inventory to ACR
         env:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
@@ -176,7 +168,6 @@ jobs:
           "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" registry sync \
             --package-registry "$GHCR_PREFIX" \
             --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
-            --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml" \
             --source-username "$GITHUB_ACTOR" --source-password "$GITHUB_TOKEN" \
             --target "$CN_PACKAGE_REGISTRY" --arch all \
             --target-username "$ACR_USERNAME" --target-password-file "$credentials/password"
@@ -188,7 +179,6 @@ jobs:
           export DOCKER_CONFIG
           scripts/release/verify-release-manifest.sh \
             --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
-            --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml" \
             --registry "$CN_PACKAGE_REGISTRY"
 
       - name: Verify offline recovery from ACR and its local mirror
@@ -196,7 +186,6 @@ jobs:
           set -euo pipefail
           cli="$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
           args=(--manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml"
-                --release-lock "$RUNNER_TEMP/cn-manifest/release-lock.yaml"
                 --package-registry "$CN_PACKAGE_REGISTRY")
           "$cli" registry export "${args[@]}" --output "$RUNNER_TEMP/direct"
           docker run -d --name kc-acr-mirror -p 127.0.0.1:5000:5000 registry:2
@@ -204,4 +193,4 @@ jobs:
           "$cli" registry sync "${args[@]}" --target 127.0.0.1:5000/kc --target-scheme http --arch all
           bash test/e2e/oci/registry-roundtrip.sh "$cli" \
             "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
-            "$RUNNER_TEMP/cn-manifest/release-lock.yaml" kc-acr-mirror 127.0.0.1:5000/kc "$RUNNER_TEMP/direct"
+            kc-acr-mirror 127.0.0.1:5000/kc "$RUNNER_TEMP/direct"

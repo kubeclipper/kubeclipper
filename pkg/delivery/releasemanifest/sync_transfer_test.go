@@ -36,20 +36,18 @@ func transferBundle(t *testing.T, seed int64) *Bundle {
 	path, err := layout.Write(t.TempDir(), empty.Index)
 	require.NoError(t, err)
 	m := &Manifest{APIVersion: APIVersion, Kind: Kind,
-		Metadata:   Metadata{Name: "transfer", Version: "v2.0.11"},
-		Registries: Registries{Package: OfficialSourcePrefix, Image: OfficialSourcePrefix}}
+		Metadata: Metadata{Name: "transfer", Version: "v2.0.11"},
+		Registry: OfficialSourcePrefix}
 	for i, name := range []string{"kubeclipper", "registry", "runtime-a", "runtime-b"} {
 		data := make([]byte, 1<<20)
 		_, err := rand.New(rand.NewSource(seed + int64(i))).Read(data)
 		require.NoError(t, err)
 		image := imagetest.Bootstrap(t, name, "v2.0.11", ArchAMD64, "", data)
-		digest, err := image.Digest()
-		require.NoError(t, err)
 		target := "package-" + name + ":v2.0.11"
 		require.NoError(t, appendBundleContent(path, target, image))
 		m.Artifacts = append(m.Artifacts, Artifact{
 			Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: name, Version: "v2.0.11"},
-			Target: target, Source: OfficialSourcePrefix + "/" + target, Digest: digest.String(),
+			Target:    target,
 			Platforms: []string{PlatformAMD64},
 		})
 	}
@@ -112,7 +110,9 @@ func TestSyncTargetLimitAndReportOrder(t *testing.T) {
 			require.Equal(t, SyncResult{Copied: 4}, result)
 			var want bytes.Buffer
 			for _, a := range b.Manifest.Artifacts {
-				fmt.Fprintf(&want, "copy: %s/%s@%s\n", opts.Registry, a.Target, a.Digest)
+				source, err := b.source(a.Target)
+				require.NoError(t, err)
+				fmt.Fprintf(&want, "copy: %s/%s@%s\n", opts.Registry, a.Target, source.Digest)
 			}
 			require.Equal(t, want.String(), report.String())
 		})

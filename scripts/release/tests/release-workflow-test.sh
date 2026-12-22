@@ -65,6 +65,48 @@ manifest_download = next(
 assert manifest_download["pattern"] == "oci-release-manifest-*"
 assert manifest_download["run-id"] == "${{ needs.release-gate.outputs.qualification_run_id }}"
 
+# A mismatched child must stop promotion before the stable tag is written.
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    promote = Path(sys.argv[1]).resolve().parents[2] / "scripts/release/promote-core-tag.sh"
+    crane = work / "crane"
+    crane.write_text("""#!/usr/bin/env bash
+set -eu
+case "$1" in
+  digest) printf 'sha256:%064d' 0 ;;
+  config) cat "$3.json" ;;
+  tag) echo "$3" > promoted ;;
+  *) exit 1 ;;
+esac
+""")
+    crane.chmod(0o755)
+    (work / "linux").mkdir()
+    revision = "a" * 40
+    version = "v2.0.0"
+    for field, value, reason in (("name", "console", "identity mismatch"),
+                                 ("version", "v1.0.0", "version mismatch"),
+                                 ("sourceRevision", "b" * 40, "revision mismatch"),
+                                 ("version", version, "")):
+        for arch in ("amd64", "arm64"):
+            pkg = dict(kind="bootstrap", name="kubeclipper", version=version, sourceRevision=revision)
+            if arch == "arm64":
+                pkg[field] = value
+            labels = {"io.kubeclipper.package.manifest": json.dumps(pkg),
+                      "org.opencontainers.image.title": "bootstrap/" + pkg["name"],
+                      "org.opencontainers.image.version": pkg["version"],
+                      "org.opencontainers.image.revision": pkg["sourceRevision"]}
+            (work / "linux" / (arch + ".json")).write_text(json.dumps(
+                {"os": "linux", "architecture": arch, "config": {"Labels": labels}}))
+        result = subprocess.run([promote, "test.invalid/kc", version, revision], cwd=work,
+                                env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"]),
+                                text=True, capture_output=True)
+        if reason:
+            assert result.returncode and reason in result.stderr, result
+            assert not (work / "promoted").exists()
+        else:
+            assert result.returncode == 0, result
+            assert (work / "promoted").read_text().strip() == version
+
 cli = jobs["build-cli"]
 assert cli["needs"] == "manifest"
 embedded = next(step["with"] for step in cli["steps"]
@@ -76,7 +118,8 @@ prefix = manifest["env"]["REGISTRY_PREFIX"]
 assert qualification["jobs"]["publish"]["with"]["registry_prefix"] == prefix
 for job in ("manifest", "sync-roundtrip"):
     assert qualification["jobs"][job]["env"]["REGISTRY_PREFIX"] == prefix
-    assert "candidateCoreRef=" in str(qualification["jobs"][job])
+assert "KC_CANDIDATE_SHA=" in str(qualification["jobs"]["manifest"])
+assert "candidateCoreRef=" in str(qualification["jobs"]["sync-roundtrip"])
 component_workflow = yaml.safe_load((Path(sys.argv[1]).parent / "_publish-oci-component.yml").read_text())
 component_steps = component_workflow["jobs"]["publish"]["steps"]
 component_publish = next(step for step in component_steps if step.get("name") == "Build and publish component")
@@ -277,14 +320,17 @@ with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp)
     inventory = dest / "kc-build-manifest/release-manifest.yaml"
     inventory.parent.mkdir(parents=True)
-    inventory.write_text("registries:\n  package: ghcr.io/fixture\n")
+    embedded = root / "pkg/delivery/releasemanifest/embedded/release-manifest.yaml"
+    manifest = yaml.safe_load(embedded.read_text())
+    manifest["registry"] = "ghcr.io/fixture"
+    inventory.write_text(json.dumps(manifest))
     log = dest / "build-flags"
     make = dest / "make"
     make.write_text('#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$GOLDFLAGS" "$KUBE_BUILD_PLATFORMS" > "$BUILD_LOG"\n')
     make.chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", BUILD_LOG=str(log),
                GITHUB_REPOSITORY="fixture/repo", OSS_DOWNLOAD_URL="https://downloads.example.com/kc/", RUNNER_TEMP=str(dest))
-    subprocess.run(["bash", "-eu", "-c", build_release], cwd=dest, env=env, check=True)
+    subprocess.run(["bash", "-eu", "-c", build_release], cwd=root, env=env, check=True)
     flags, platforms = log.read_text().splitlines()
     for assignment in (
         "GlobalPackageRegistry=ghcr.io/fixture",
@@ -294,8 +340,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "github.com/kubeclipper/kubeclipper/pkg/delivery/source." + assignment in shlex.split(flags)
     assert platforms == "linux/amd64 linux/arm64"
 
+    inventory.write_text(yaml.safe_dump(manifest) + "registry: other.example/kc\n")
+    invalid = subprocess.run(["bash", "-eu", "-c", build_release], cwd=root, env=env,
+                             capture_output=True, text=True)
+    assert invalid.returncode != 0 and "field registry already set" in invalid.stderr, invalid.stderr
+
 cn = jobs["cn-registry"]
-assert "release-lock.yaml" in str(manifest)
 assert cn["needs"] == ["build-cli", "manifest"]
 assert release["needs"] == ["build-cli", "manifest", "cn-registry"]
 assert cn["with"]["stable"] is True
@@ -365,7 +415,7 @@ fi
 
 # Recording clients exercise workflow wiring and failure propagation without a registry.
 probe = next(cmd for name, cmd in steps.items() if name.startswith("Probe ACR"))
-cn_sync = steps["Sync locked inventory to ACR"]
+cn_sync = steps["Sync release inventory to ACR"]
 cn_verify = steps["Verify anonymous ACR reads"]
 commands = list(steps.values())
 assert commands.index(probe) < commands.index(cn_sync) < commands.index(cn_verify)
@@ -375,16 +425,14 @@ with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp)
     (dest / "cn-manifest").mkdir()
     digest = "sha256:" + "a" * 64
-    entry = dict(target="package-kubeclipper:v9.8.7", type="package-image", rootDigest=digest,
-                 platforms=[{"platform": "linux/" + a} for a in ("amd64", "arm64")])
-    (dest / "cn-manifest/release-lock.yaml").write_text(yaml.safe_dump({"release": "v9.8.7", "artifacts": [entry]}))
+    (dest / "cn-manifest/release-manifest.yaml").write_text("kind: ReleaseManifest")
     for name in ("crane", "docker"):
         tool = dest / name
         tool.write_text('''#!/usr/bin/env python3
 import hashlib, json, os, pathlib, sys
 cmd, *args = sys.argv[1:]
 config = pathlib.Path(os.environ["DOCKER_CONFIG"])
-if cmd in ("auth", "copy"):
+if cmd in ("auth", "copy") or (cmd == "digest" and args[0].startswith("ghcr.io/")):
     assert config.name == "writer"
 else:
     assert config.name != "writer"
@@ -393,8 +441,11 @@ if cmd == "auth":
 elif cmd == "copy":
     assert args == ["ghcr.io/fixture/package-kubeclipper@" + os.environ["ROOT_DIGEST"], os.environ["PROBE_REF"]]
 elif cmd == "digest":
-    assert args == [os.environ["PROBE_REF"]]
-    print(os.environ["ACTUAL_ROOT"])
+    if args == ["ghcr.io/fixture/package-kubeclipper:v9.8.7"]:
+        print(os.environ["ROOT_DIGEST"])
+    else:
+        assert args == [os.environ["PROBE_REF"]]
+        print(os.environ["ACTUAL_ROOT"])
 elif cmd in ("pull", "create"):
     assert args[2] == os.environ["PROBE_REF"]
     print(args[1].split("/")[1])
@@ -410,7 +461,7 @@ else:
 ''')
         tool.chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp,
-               GITHUB_ACTOR="fixture", GITHUB_TOKEN="fixture", GITHUB_SHA="rev", GITHUB_REF_NAME="v9.8.7",
+               GITHUB_ACTOR="fixture", GITHUB_TOKEN="fixture", GITHUB_SHA="rev", CORE_TAG="v9.8.7", GITHUB_REF_NAME="v9.8.7",
                GITHUB_REPOSITORY="fixture/kubeclipper", GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="2",
                ACR_USERNAME="fixture", ACR_PASSWORD="fixture", ACR_REGISTRY="registry.example.org",
                CN_PACKAGE_REGISTRY=cn_registry, GHCR_PREFIX=ghcr,
@@ -432,7 +483,6 @@ args = sys.argv[1:]
 assert args[:2] == ["registry", "sync"]
 assert args[args.index("--arch") + 1] == "all"
 assert args[args.index("--package-registry") + 1] == os.environ["GHCR_PREFIX"]
-assert args[args.index("--release-lock") + 1] == os.environ["RUNNER_TEMP"] + "/cn-manifest/release-lock.yaml"
 password = pathlib.Path(args[args.index("--target-password-file") + 1])
 assert password.read_text() == "fixture-acr-password"
 assert stat.S_IMODE(password.stat().st_mode) == 0o600
@@ -450,22 +500,19 @@ if [[ "$1" == build ]]; then
   [[ "$*" == "build -ldflags -X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/fixture/package-kubeclipper:candidate-rev -o $RUNNER_TEMP/cn-cli/kcctl-linux-amd64 ./cmd/kcctl" ]]
   exit
 fi
-[[ "$*" == "run ./tools/release-lock --manifest $RUNNER_TEMP/cn-manifest/release-manifest.yaml --verify-lock $RUNNER_TEMP/cn-manifest/release-lock.yaml" ]]
 ''')
     go.chmod(0o755)
     env_file = dest / "env"
     env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_ACTOR="fixture-actor", GITHUB_TOKEN="fixture-token",
-               PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_REPOSITORY_OWNER="Fixture", GITHUB_SHA="rev",
+               PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_REPOSITORY_OWNER="Fixture", GITHUB_SHA="rev", GITHUB_REF_NAME="v9.8.7",
                STABLE="true", GITHUB_ENV=str(env_file), CN_PACKAGE_REGISTRY=cn_registry,
                CLI_LOG=str(dest / "cli-log"), VERIFY_LOG=str(dest / "verify-log"))
-    subprocess.run(["bash", "-c", steps["Prepare locked sync"]], cwd=tmp, env=env, check=True, capture_output=True)
-    assert env_file.read_text() == f"GHCR_PREFIX={ghcr}\n"
+    subprocess.run(["bash", "-c", steps["Prepare registry sync"]], cwd=tmp, env=env, check=True, capture_output=True)
+    assert env_file.read_text() == f"CORE_TAG=v9.8.7\nGHCR_PREFIX={ghcr}\n"
     env_file.write_text("")
-    (dest / "cn-manifest/qualification-lock.yaml").write_text("original lock")
-    subprocess.run(["bash", "-c", steps["Prepare locked sync"]], cwd=tmp, check=True,
+    subprocess.run(["bash", "-c", steps["Prepare registry sync"]], cwd=tmp, check=True,
                    env=dict(env, STABLE="false", GITHUB_SHA="dispatch", QUALIFICATION_SHA="rev"))
-    assert env_file.read_text() == f"GHCR_PREFIX={ghcr}\n"
-    assert (dest / "cn-manifest/release-lock.yaml").read_text() == "original lock"
+    assert env_file.read_text() == f"CORE_TAG=candidate-rev\nGHCR_PREFIX={ghcr}\n"
     env["GHCR_PREFIX"] = ghcr
     validator = dest / "scripts/release/verify-release-manifest.sh"
     validator.parent.mkdir(parents=True)
@@ -488,7 +535,6 @@ printf '%s\\n' "$@" > "$VERIFY_LOG"
             assert (result.returncode == 0) == (fail_verify == 0), result.stderr
             verify_args = (dest / "verify-log").read_text().splitlines()
             assert verify_args[verify_args.index("--registry") + 1] == cn_registry
-            assert verify_args[verify_args.index("--release-lock") + 1] == f"{tmp}/cn-manifest/release-lock.yaml"
         args = json.loads((dest / "cli-log").read_text())
         assert args[args.index("--target") + 1] == cn_registry
         assert args[args.index("--source-username") + 1] == "fixture-actor"
@@ -566,8 +612,8 @@ with tempfile.TemporaryDirectory() as tmp:
     commands = log.read_text().splitlines()
     assets = {"kcctl-linux-amd64", "kcctl-linux-arm64", "kcctl-checksums.txt",
               "release-manifest-v9.8.7.yaml", "release-manifest-v9.8.7.yaml.sha256",
-              "release-lock-v9.8.7.yaml", "release-lock-v9.8.7.yaml.sha256", "get-kubeclipper.sh"}
-    assert len(commands) == 8
+              "get-kubeclipper.sh"}
+    assert len(commands) == 6
     assert set(commands) == {
         f"cp -f {asset} oss://fixture-bucket/kc/v9.8.7/{asset}" for asset in assets
     }
@@ -610,7 +656,7 @@ set -eu
 printf '%s\\n' "$*" >> "$CLI_LOG"
 case "$*" in
   'version -o json') printf 'kcctl version:\\n{"gitVersion":"%s"}\\n' "${REPORTED_VERSION:-v9.8.7}" ;;
-  'registry sync --target verification.invalid/kubeclipper --release-lock release-lock-v9.8.7.yaml --dry-run') ;;
+  'registry sync --target verification.invalid/kubeclipper --dry-run') ;;
   *) exit 1 ;;
 esac
 '''
@@ -621,9 +667,6 @@ esac
         for name in ("kcctl-linux-amd64", "kcctl-linux-arm64")).encode()
     documents["release-manifest-v9.8.7.yaml.sha256"] = (
         f'{hashlib.sha256(documents["release-manifest-v9.8.7.yaml"]).hexdigest()}  release-manifest-v9.8.7.yaml\n'.encode())
-    lock = "release-lock-v9.8.7.yaml"
-    documents[lock] = b"lock fixture"
-    documents[lock + ".sha256"] = f"{hashlib.sha256(documents[lock]).hexdigest()}  {lock}\n".encode()
     fault = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -652,7 +695,7 @@ esac
         for name, body in documents.items():
             (original / name).write_bytes(body)
         for failure in ({}, {"missing": "kcctl-linux-arm64"}, {"corrupt": "kcctl-linux-amd64"},
-                        {"corrupt": "release-manifest-v9.8.7.yaml"}, {"corrupt": lock}, {"corrupt": "get-kubeclipper.sh"},
+                        {"corrupt": "release-manifest-v9.8.7.yaml"}, {"corrupt": "get-kubeclipper.sh"},
                         {"reported_version": "v0.0.0"}):
             fault.clear()
             fault.update(failure)
@@ -665,7 +708,7 @@ esac
             assert (root_upload in (dest / "uploads").read_text().splitlines()) == (not failure)
             if not failure:
                 assert (dest / "cli-log").read_text().splitlines() == [
-                    "version -o json", "registry sync --target verification.invalid/kubeclipper --release-lock release-lock-v9.8.7.yaml --dry-run"] * 2
+                    "version -o json", "registry sync --target verification.invalid/kubeclipper --dry-run"] * 2
             assert not list(dest.glob("oss-check.*")), "download workspace must be cleaned on success and failure"
     finally:
         server.shutdown()
@@ -680,8 +723,6 @@ with tempfile.TemporaryDirectory() as tmp:
     (dest / "kcctl-linux-amd64").write_bytes(binary)
     (dest / "kcctl-checksums.txt").write_text(
         f"{hashlib.sha256(binary).hexdigest()}  kcctl-linux-amd64\n")
-    (dest / lock).write_bytes(documents[lock])
-    (dest / (lock + ".sha256")).write_bytes(documents[lock + ".sha256"])
     manifest = dest / "release-manifest-v9.8.7.yaml"
     manifest.write_bytes(b"release manifest fixture")
     checksum = dest / (manifest.name + ".sha256")

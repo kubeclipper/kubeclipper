@@ -228,7 +228,7 @@ func describeOCILifecycle(label, description, calicoMode string, scenario ociSce
 			Expect(os.Getenv("KC_E2E_NFS_EXPORT_SERVER")).NotTo(BeEmpty(), "set the NFS address reachable from both nodes")
 			Expect(os.Getenv("KC_E2E_NFS_EXPORT_SSH")).NotTo(BeEmpty(), "assign access to the isolated export server")
 			Expect(os.Getenv("KC_E2E_NFS_EXPORT_ROOT")).To(MatchRegexp(`^(/[a-zA-Z0-9_-]+)+$`), "assign a dedicated writable export path")
-			Expect(os.Getenv("KC_E2E_NFS_RELEASE_MANIFEST")).To(BeAnExistingFile(), "supply the qualified release dependency manifest with platform digests")
+			Expect(os.Getenv("KC_E2E_NFS_RELEASE_MANIFEST")).To(BeAnExistingFile(), "supply the qualified release dependency manifest")
 		}
 		if label == "[OCI-UpgradeAdmission]" {
 			Expect(masterIDs).To(HaveLen(1))

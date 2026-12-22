@@ -36,6 +36,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/packageimage/imagetest"
 	registryconfig "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
@@ -104,8 +105,8 @@ func bundleSourceFixture(t *testing.T) (*Manifest, []crane.Option, func()) {
 	), types.DockerManifestList)
 	manifest := &Manifest{
 		APIVersion: APIVersion, Kind: Kind,
-		Metadata:   Metadata{Name: "kubeclipper-resources", Version: "v2.0.11"},
-		Registries: Registries{Package: OfficialSourcePrefix, Image: OfficialSourcePrefix},
+		Metadata: Metadata{Name: "kubeclipper-resources", Version: "v2.0.11"},
+		Registry: OfficialSourcePrefix,
 	}
 	for _, component := range []string{"kubeclipper", "registry"} {
 		version := "v2.0.11"
@@ -115,19 +116,17 @@ func bundleSourceFixture(t *testing.T) (*Manifest, []crane.Option, func()) {
 		target := "package-" + component + ":" + version
 		manifest.Artifacts = append(manifest.Artifacts, Artifact{
 			Type: ArtifactTypePackage, Component: Component{Kind: "bootstrap", Name: component, Version: version},
-			Source: OfficialSourcePrefix + "/" + target, Target: target,
+			Target:    target,
 			Platforms: []string{PlatformAMD64, PlatformARM64},
 		})
 	}
-	for _, arch := range []string{ArchAMD64, ArchARM64} {
-		manifest.Artifacts = append(manifest.Artifacts, Artifact{
-			Type: ArtifactTypeRuntime, Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.37.0"},
-			Source: OfficialSourcePrefix + "/pause:3.10", Target: "pause:3.10", Platforms: []string{"linux/" + arch},
-		})
-	}
-	for _, group := range groupArtifacts(manifest.Artifacts) {
+	manifest.Artifacts = append(manifest.Artifacts, Artifact{
+		Type: ArtifactTypeRuntime, Component: Component{Kind: "k8s", Name: "k8s", Version: "v1.37.0"},
+		Target: "pause:3.10", Platforms: []string{PlatformAMD64, PlatformARM64},
+	})
+	for _, artifact := range manifest.Artifacts {
 		published := index
-		if artifact := group.Artifacts[0]; artifact.Type == ArtifactTypePackage {
+		if artifact.Type == ArtifactTypePackage {
 			var labeled v1.ImageIndex = empty.Index
 			for _, arch := range []string{ArchAMD64, ArchARM64} {
 				image := imagetest.Bootstrap(t, artifact.Component.Name, artifact.Component.Version, arch, "bundle-revision", []byte("payload for "+arch))
@@ -136,7 +135,7 @@ func bundleSourceFixture(t *testing.T) (*Manifest, []crane.Option, func()) {
 			}
 			published = mutate.IndexMediaType(labeled, types.OCIImageIndex)
 		}
-		ref, parseErr := name.ParseReference(group.Source)
+		ref, parseErr := name.ParseReference(artifact.Destination(manifest.Registry, ""))
 		require.NoError(t, parseErr)
 		require.NoError(t, remote.WriteIndex(ref, published, remote.WithAuth(authn.Anonymous), remote.WithTransport(transport), remote.WithNondistributable))
 	}
@@ -326,8 +325,15 @@ func TestBundleMultiArchRoundTrip(t *testing.T) {
 		t.Fatal("Registry bundle unexpectedly contains KubeClipper")
 	}
 	for _, arch := range []string{ArchAMD64, ArchARM64} {
+		fullImage, fullErr := bundle.RegistryImage(arch)
+		require.NoError(t, fullErr)
 		image, imageErr := small.RegistryImage(arch)
 		require.NoError(t, imageErr)
+		fullDigest, fullErr := fullImage.Digest()
+		require.NoError(t, fullErr)
+		smallDigest, imageErr := image.Digest()
+		require.NoError(t, imageErr)
+		require.Equal(t, fullDigest, smallDigest)
 		config, configErr := image.ConfigFile()
 		require.NoError(t, configErr)
 		if config.Architecture != arch {
@@ -347,8 +353,8 @@ func TestBundleMultiArchRoundTrip(t *testing.T) {
 		copied, err := Sync(t.Context(), bundle.Manifest, opts)
 		require.NoError(t, err)
 		require.Equal(t, 3, copied.Copied)
-		for _, group := range groupArtifacts(manifest.Artifacts) {
-			_, content, validateErr := validateSource(mustBundleSource(t, bundle, group.Target), selectedArtifacts(group.Artifacts, arch), arch)
+		for _, artifact := range manifest.Artifacts {
+			_, content, validateErr := validateSource(mustBundleSource(t, bundle, artifact.Target), &artifact, arch)
 			require.NoError(t, validateErr)
 			var expected v1.Hash
 			var digestErr error
@@ -360,11 +366,11 @@ func TestBundleMultiArchRoundTrip(t *testing.T) {
 				expected, digestErr = expectedIndex.Digest()
 			}
 			require.NoError(t, digestErr)
-			actual, getErr := crane.Get(prefix+"/"+group.Target, crane.Insecure)
+			actual, getErr := crane.Get(prefix+"/"+artifact.Target, crane.Insecure)
 			require.NoError(t, getErr)
 			require.Equal(t, expected, actual.Digest)
 			if arch == ArchAll {
-				checkBundleLayers(t, actual, group.Artifacts[0].Type)
+				checkBundleLayers(t, actual, artifact.Type)
 			}
 		}
 		skipped, err := Sync(t.Context(), bundle.Manifest, opts)
@@ -412,6 +418,23 @@ func mustBundleSource(t *testing.T, bundle *Bundle, ref string) *artifactSource 
 	source, err := bundle.source(ref)
 	require.NoError(t, err)
 	return source
+}
+
+func TestBundleChecksManifestTargets(t *testing.T) {
+	_, result := exportFixture(t)
+	bundle, err := OpenBundle(t.Context(), result.Bundle)
+	require.NoError(t, err)
+	defer bundle.Close()
+	bundle.Manifest.Artifacts[0].Component.Version = "missing"
+	bundle.Manifest.Artifacts[0].Target = "package-kubeclipper:missing"
+	data, err := yaml.Marshal(bundle.Manifest)
+	require.NoError(t, err)
+	require.NoError(t, bundle.path.WriteFile(bundleManifestFile, data, bundlePrivateMode))
+	archive := filepath.Join(t.TempDir(), "mismatch.tar.gz")
+	require.NoError(t, writeBundleArchive(t.Context(), string(bundle.path), archive))
+	_, err = OpenBundle(t.Context(), archive)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "missing target package-kubeclipper:missing")
 }
 
 func TestBundleRejectsDamagedContent(t *testing.T) {
@@ -531,7 +554,7 @@ func TestSameTagPlatformSync(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 3, result.Skipped)
 			require.Equal(t, before, writes.Load())
-			for _, g := range groupArtifacts(m.Artifacts) {
+			for _, g := range m.Artifacts {
 				root, err := b.source(g.Target)
 				require.NoError(t, err)
 				got, err := crane.Head(prefix+"/"+g.Target, crane.Insecure)
@@ -550,7 +573,7 @@ func TestSameTagPlatformSync(t *testing.T) {
 		full, err := Sync(t.Context(), m, &reverse)
 		require.NoError(t, err)
 		require.Equal(t, SyncResult{Copied: 3}, full)
-		for _, g := range groupArtifacts(m.Artifacts) {
+		for _, g := range m.Artifacts {
 			root, err := b.source(g.Target)
 			require.NoError(t, err)
 			got, err := crane.Head(single+"/"+g.Target, crane.Insecure)
@@ -576,4 +599,19 @@ func TestSameTagPlatformSync(t *testing.T) {
 			require.Equal(t, child.Digest, got.Digest)
 		}
 	}
+}
+
+func TestRegistryBundleRejectsWrongVersion(t *testing.T) {
+	path, err := layout.Write(t.TempDir(), empty.Index)
+	require.NoError(t, err)
+	img := imagetest.Bootstrap(t, "registry", "3.1.1", ArchAMD64, "", []byte("binary"))
+	require.NoError(t, appendBundleContent(path, "package-registry:9.9.9", img))
+	archive := filepath.Join(t.TempDir(), "registry-9.9.9.tar.gz")
+	require.NoError(t, writeBundleArchive(t.Context(), string(path), archive))
+	b, err := OpenBundle(t.Context(), archive)
+	require.NoError(t, err)
+	defer b.Close()
+	_, err = b.RegistryImage(ArchAMD64)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "identity mismatch")
 }

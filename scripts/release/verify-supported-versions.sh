@@ -33,6 +33,9 @@ import sys
 
 import yaml
 
+sys.path.insert(0, "scripts/release")
+from image_repository import target_image
+
 build = yaml.safe_load(Path("packaging/resources.yaml").read_text())
 inventory = yaml.safe_load(Path(sys.argv[1]).read_text())["artifacts"]
 calico = build["resources"]["cni"]["calico"]["versions"][0]
@@ -52,7 +55,8 @@ for arch in build["architectures"]:
             raise SystemExit(f"expected kubeadm {version}, got {actual}")
         images = subprocess.check_output([exe, "config", "images", "list", "--kubernetes-version", version], text=True)
         expected.update(images.splitlines())
-    recorded = {a["upstream"] for a in inventory if a["type"] == "runtime-image"
+    expected = {target_image(image, build["registry"]) for image in expected}
+    recorded = {build["registry"] + "/" + a["target"] for a in inventory if a["type"] == "runtime-image"
                 and a["component"]["name"] in {"calico", "k8s"} and f"linux/{arch}" in a["platforms"]}
     if expected != recorded:
         raise SystemExit(f"{arch}: missing {expected - recorded}, stale {recorded - expected}")
