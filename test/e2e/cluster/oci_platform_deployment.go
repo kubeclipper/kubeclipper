@@ -14,6 +14,7 @@ import (
 
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
+
 	kubev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -63,8 +64,8 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	Expect(err).NotTo(HaveOccurred())
 	data, err := os.ReadFile(configPath)
 	Expect(err).NotTo(HaveOccurred())
-	var input options.DeployConfig
-	Expect(yaml.Unmarshal(data, &input)).To(Succeed())
+	input := options.DeployConfig{Config: configPath}
+	Expect(input.Complete()).To(Succeed())
 	Expect(input.ServerIPs).To(HaveLen(1))
 	Expect(input.PackageRegistry).NotTo(BeEmpty())
 	Expect(input.SSHConfig).NotTo(BeNil())
@@ -390,7 +391,7 @@ func checkOCIPlatformPreflight(ctx context.Context, runCLI ociPlatformCLI,
 	sshPath := filepath.Join(home, "unreachable-ssh.yaml")
 	Expect(os.WriteFile(sshPath, unreachable, 0600)).To(Succeed())
 	reject(nil, []string{"deploy", "--deploy-config", sshPath, "-y"},
-		"get remote hostname failed", net.JoinHostPort(server, freePort))
+		"check sudo", net.JoinHostPort(server, freePort))
 
 	ginkgo.By("Reporting a busy platform port and releasing it before deployment")
 	busyPath := filepath.Join(home, "busy-port.yaml")

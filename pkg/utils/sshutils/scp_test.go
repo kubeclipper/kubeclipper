@@ -1,25 +1,40 @@
 package sshutils
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// The non-root transit path must stay flat under the temp dir: a middle path
-// mirroring the target path would mkdir into a root-owned directory (e.g.
-// /tmp/etc from an earlier root join) and fail the whole join (R21).
-func TestMiddleFileNameIsFlatAndCollisionFree(t *testing.T) {
-	remote := "/etc/kubeclipper-agent/delivery/package-registry.json"
-	name := middleFileName(remote)
-	if strings.HasPrefix(name, "/") || strings.Contains(name, "/etc") {
-		t.Fatalf("middle file name %q must stay relative and flat", name)
+func TestInstallStreamAtomic(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "service ' && key")
+	s := NewSSH()
+	if err := InstallConfig(s, "localhost", dest, "original"); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasSuffix(name, filepath.Base(remote)) {
-		t.Fatalf("middle file name %q lost the base name", name)
+	if err := s.installStream("localhost", dest, "0600", strings.NewReader("partial"), 100, "", true); err == nil {
+		t.Fatal("accepted truncated input")
 	}
-	other := middleFileName("/etc/kubeclipper-agent/other.json")
-	if name == other {
-		t.Fatalf("different remote paths share one middle name: %q", name)
+	if b, err := os.ReadFile(dest); err != nil || string(b) != "original" {
+		t.Fatalf("previous file lost: %q %v", b, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal("staged file left behind")
+	}
+	data := "test\x00\n\xff$HOME ' &&"
+	src := filepath.Join(dir, "src")
+	if err := os.WriteFile(src, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CopySudoWithTempDir("localhost", src, dest, "/nonexistent/unused"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DownloadSudo("localhost", filepath.Join(dir, "readback"), dest); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "readback")); err != nil || string(got) != data {
+		t.Fatal("binary contents changed")
 	}
 }

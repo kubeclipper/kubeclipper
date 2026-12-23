@@ -22,22 +22,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
@@ -67,16 +65,7 @@ const (
 
   Please read 'kcctl clean -h' get more clean flags`
 
-	unitDir            = "/usr/lib/systemd/system"
-	stopAndDisableUnit = `load=$(systemctl show --no-pager --property=LoadState --value "$1") || exit $?
-active=$(systemctl show --no-pager --property=ActiveState --value "$1") || exit $?
-if [ "$load" != not-found ] || [ "$active" != inactive ]; then
-	systemctl stop "$1" || exit $?
-fi
-if [ -e "$2" ]; then
-	systemctl disable --no-reload "$1" || exit $?
-	printf 'installed\n'
-fi`
+	unitDir = "/usr/lib/systemd/system"
 
 	// Use the staged copy when present. A completed deployment removes staging,
 	// but leaves a unit and kubeclipper-server on every node that got the bundle.
@@ -113,6 +102,8 @@ type CleanOptions struct {
 	explicitDeployConfig bool
 	allNodes             []string
 	runCommand           sshutils.SSHRunCmd
+	sshFlags             options.SSHFlags
+	access               map[string]*sshutils.SSH
 }
 
 func NewCleanOptions(streams options.IOStreams) *CleanOptions {
@@ -127,12 +118,15 @@ func NewCleanOptions(streams options.IOStreams) *CleanOptions {
 func NewCmdClean(streams options.IOStreams) *cobra.Command {
 	o := NewCleanOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "clean [flags]",
+		Use: "clean [flags]", Args: cobra.NoArgs,
 		DisableFlagsInUseLine: true,
 		Short:                 "Uninstall kubeclipper platform",
 		Long:                  longDescription,
 		Example:               cleanExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("deploy-config") && !o.force {
+				return fmt.Errorf("--deploy-config requires --force")
+			}
 			o.explicitDeployConfig = o.force && cmd.Flags().Changed("deploy-config")
 			if err := o.Complete(); err != nil {
 				return err
@@ -141,6 +135,7 @@ func NewCmdClean(streams options.IOStreams) *cobra.Command {
 		},
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
+	o.sshFlags.AddFlags(cmd.Flags())
 	cmd.Flags().BoolVarP(&o.cleanAll, "all", "A", o.cleanAll, "clean all components for kubeclipper")
 	cmd.Flags().BoolVarP(&o.force, "force", "f", o.force, "use the local deploy config without contacting kc-server")
 	cmd.Flags().StringVar(&o.deployConfig.Config, "deploy-config", options.DefaultDeployConfigPath,
@@ -182,16 +177,14 @@ func (c *CleanOptions) validateTargets() error {
 		return fmt.Errorf("deploy config has no target nodes")
 	}
 	cfg := c.deployConfig
-	if cfg.SSHConfig == nil || cfg.SSHConfig.User == "" {
-		return fmt.Errorf("deploy config has no SSH user")
+	access, err := c.sshFlags.Targets(c.allNodes, nil, false)
+	if err != nil {
+		return err
 	}
+	c.access = access
 	for _, host := range c.allNodes {
-		if strings.TrimSpace(host) == "" {
-			return fmt.Errorf("deploy config contains an empty target node")
-		}
-		// The SSH helper runs locally when no SSH credentials are configured.
-		if sshutils.SSHToCmd(cfg.SSHConfig, host) && (len(c.allNodes) != 1 || !isLocalNode(host)) {
-			return fmt.Errorf("node %s requires SSH credentials", host)
+		if err := c.access[host].ValidateTarget(host); err != nil {
+			return err
 		}
 	}
 	if !c.cleanAll {
@@ -204,14 +197,14 @@ func validateCleanupPaths(cfg *options.DeployConfig) error {
 	if cfg.TempDir == "" {
 		cfg.TempDir = config.DefaultPkgPath
 	}
-	if !validAbsolutePath(cfg.TempDir) || path.Clean(cfg.TempDir) == "/" {
+	if !utils.ValidAbsolutePath(cfg.TempDir) || path.Clean(cfg.TempDir) == "/" {
 		return fmt.Errorf("unsafe tempDir %q", cfg.TempDir)
 	}
 	if len(cfg.ServerIPs) > 0 {
 		if cfg.EtcdConfig == nil {
 			return fmt.Errorf("deploy config has no etcd configuration")
 		}
-		if err := validateRemoveDir("etcd.dataDir", cfg.EtcdConfig.DataDir); err != nil {
+		if err := utils.ValidateRemoveDir("etcd.dataDir", cfg.EtcdConfig.DataDir); err != nil {
 			return err
 		}
 	}
@@ -219,100 +212,34 @@ func validateCleanupPaths(cfg *options.DeployConfig) error {
 		if cfg.OpLog == nil {
 			return fmt.Errorf("deploy config has no agent log configuration")
 		}
-		if err := validateRemoveDir("opLog.dir", cfg.OpLog.Dir); err != nil {
+		if err := utils.ValidateRemoveDir("opLog.dir", cfg.OpLog.Dir); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func isLocalNode(host string) bool {
-	ip := net.ParseIP(host)
-	if host == "localhost" || ip.IsLoopback() {
-		return true
-	}
-	if ip == nil {
-		return false
-	}
-	addresses, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, address := range addresses {
-		if address, ok := address.(*net.IPNet); ok && ip.Equal(address.IP) {
-			return true
-		}
-	}
-	return false
-}
-
-func validAbsolutePath(dir string) bool {
-	return path.IsAbs(dir) && !strings.ContainsAny(dir, "\x00\n\r") && !strings.Contains("/"+dir+"/", "/../")
-}
-
-func validateRemoveDir(field, dir string) error {
-	unsafe := fmt.Errorf("unsafe %s cleanup directory %q", field, dir)
-	if !validAbsolutePath(dir) {
-		return unsafe
-	}
-	dir = path.Clean(dir)
-	switch dir {
-	case "/", "/etc", "/home", "/opt", "/root", "/run", "/srv", "/tmp", "/usr", "/usr/local",
-		"/var", "/var/lib", "/var/log", "/var/tmp":
-		return unsafe
-	}
-	for _, systemDir := range []string{"/bin", "/boot", "/dev", "/lib", "/lib64", "/proc", "/sbin", "/sys",
-		"/usr/bin", "/usr/lib", "/usr/lib64", "/usr/local/bin", "/usr/local/lib", "/usr/local/sbin", "/usr/sbin", "/etc/systemd"} {
-		if dir == systemDir || strings.HasPrefix(dir, systemDir+"/") {
-			return unsafe
-		}
-	}
-	return nil
-}
-
 func (c *CleanOptions) RunClean() error {
-	// Keep password-based sudo available for interactive SSH key users. A
-	// non-interactive invocation can use saved credentials or passwordless sudo.
-	sshConfig := c.deployConfig.SSHConfig
-	if sshConfig.User != "root" && sshConfig.Password == "" && term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintf(c.Out, "Sudo password for %s (press Enter for passwordless sudo): ", sshConfig.User)
-		password, err := utils.WaitInputPasswd()
-		fmt.Fprintln(c.Out)
-		if err != nil {
-			return fmt.Errorf("read sudo password: %w", err)
-		}
-		sshConfig.Password = password
-	}
-
-	if c.cleanAll {
-		if !c.force {
-			// Save the online configuration in case cleanup stops kc-server
-			// before another node can be cleaned.
-			if err := c.deployConfig.Write(); err != nil {
-				return fmt.Errorf("save deployment recovery config: %w", err)
-			}
-		}
-		servers := sets.NewString(c.deployConfig.ServerIPs...).List()
-		agents := sets.NewString(c.deployConfig.Agents.ListIP()...).List()
-		logger.Infof("cleaning KubeClipper servers %v and agents %v", servers, agents)
-	}
-
-	results := make([]error, len(c.allNodes))
-	var wg sync.WaitGroup
-	for i, host := range c.allNodes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i] = c.cleanNode(host)
-		}()
-	}
-	wg.Wait()
-	if err := errors.Join(results...); err != nil {
+	if err := sudo.CheckHosts(c.allNodes, c.access, c.IOStreams, c.runCommand); err != nil {
 		return err
 	}
 	if !c.cleanAll {
 		logger.Info("clean precheck successful")
 		return nil
+	}
+	if !c.force {
+		// Save the online configuration in case cleanup stops kc-server
+		// before another node can be cleaned.
+		if err := c.deployConfig.Write(); err != nil {
+			return fmt.Errorf("save deployment recovery config: %w", err)
+		}
+	}
+	servers := sets.NewString(c.deployConfig.ServerIPs...).List()
+	agents := sets.NewString(c.deployConfig.Agents.ListIP()...).List()
+	logger.Infof("cleaning KubeClipper servers %v and agents %v", servers, agents)
+
+	if err := errors.Join(sshutils.HostErrors(c.allNodes, c.cleanNode)...); err != nil {
+		return err
 	}
 	if !c.explicitDeployConfig {
 		if err := removeLocalDeploymentFiles(); err != nil {
@@ -325,25 +252,14 @@ func (c *CleanOptions) RunClean() error {
 
 func (c *CleanOptions) cleanNode(host string) error {
 	cfg := c.deployConfig
-	sshConfig := *cfg.SSHConfig
+	sshConfig := c.access[host]
 	run := func(step, command string) (sshutils.Result, error) {
-		result, err := c.runCommand(&sshConfig, host, command)
+		result, err := c.runCommand(sshConfig, host, command)
 		if err = sshutils.DefaultWalk(result, err); err != nil {
 			return result, fmt.Errorf("node %s, %s: %w", host, step, err)
 		}
 		return result, nil
 	}
-	result, err := run("check sudo", "id -u")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(result.Stdout) != "0" {
-		return fmt.Errorf("node %s, check sudo: cleanup requires root privileges", host)
-	}
-	if !c.cleanAll {
-		return nil
-	}
-
 	type service struct {
 		unit    string
 		dataDir string
@@ -368,7 +284,7 @@ func (c *CleanOptions) cleanNode(host string) error {
 	for _, service := range services {
 		unit := service.unit
 		unitPath := path.Join(unitDir, unit)
-		command := "sh -c " + shellArg(stopAndDisableUnit) + " sh " + unit + " " + unitPath
+		command := "sh -c " + sshutils.ShellArg(utils.StopAndDisableUnit) + " sh " + unit + " " + unitPath
 		result, err := run("stop and disable "+unit, command)
 		if err != nil {
 			return err
@@ -384,7 +300,7 @@ func (c *CleanOptions) cleanNode(host string) error {
 
 	// Keep the units and staging available for a retry if removing data or
 	// shared binaries fails.
-	binCommand := "sh -c " + shellArg(removePackageBinaries) + " sh " + shellArg(cfg.TempDir) +
+	binCommand := "sh -c " + sshutils.ShellArg(removePackageBinaries) + " sh " + sshutils.ShellArg(cfg.TempDir) +
 		" /usr/local/bin " + installed + " etcd etcdctl etcdutl caddy"
 	if _, err := run("remove package binaries", binCommand); err != nil {
 		return err
@@ -402,14 +318,9 @@ func (c *CleanOptions) cleanNode(host string) error {
 func removeFilesCommand(paths []string) string {
 	quoted := make([]string, len(paths))
 	for i, target := range paths {
-		quoted[i] = shellArg(path.Clean(target))
+		quoted[i] = sshutils.ShellArg(path.Clean(target))
 	}
 	return "rm -rf -- " + strings.Join(quoted, " ")
-}
-
-func shellArg(value string) string {
-	// Keep literal ampersands separate from the sudo helper's && separator.
-	return "'" + strings.NewReplacer("'", `'\''`, "&", `'\&'`).Replace(value) + "'"
 }
 
 func removeLocalDeploymentFiles() error {

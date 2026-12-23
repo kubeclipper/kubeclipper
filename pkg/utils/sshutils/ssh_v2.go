@@ -19,16 +19,18 @@
 package sshutils
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/olekukonko/tablewriter"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -99,23 +101,7 @@ func SSHCmdWithSudo(sshConfig *SSH, host, cmd string) (Result, error) {
 
 // SSHCmdWithSudoContext runs a command with sudo and cancels the SSH session with the context.
 func SSHCmdWithSudoContext(ctx context.Context, sshConfig *SSH, host, cmd string) (Result, error) {
-	var (
-		sudoCmd = cmd
-		err     error
-	)
-	// add sudo prefix if we need
-	if !SSHToCmd(sshConfig, host) {
-		result := Result{
-			User: sshConfig.User,
-			Host: host,
-			Cmd:  cmd,
-		}
-		sudoCmd, err = fillCmd(sshConfig, cmd)
-		if err != nil {
-			return result, err
-		}
-	}
-	return SSHCmdContext(ctx, sshConfig, host, sudoCmd)
+	return runCommand(ctx, sshConfig, host, cmd, true)
 }
 
 // SSHCmd synchronously SSHs to a node running on provider and runs cmd. If there
@@ -127,84 +113,170 @@ func SSHCmd(sshConfig *SSH, host, cmd string) (Result, error) {
 
 // SSHCmdContext synchronously runs a remote command and closes the SSH connection on cancellation.
 func SSHCmdContext(ctx context.Context, sshConfig *SSH, host, cmd string) (Result, error) {
-	// if caller don't provide enough config for run ssh cmd，change to run cmd by os.exec on localhost.
-	// only for aio deploy now.
-	if SSHToCmd(sshConfig, host) {
-		return RunCmdAsSSHContext(ctx, cmd)
-	}
-	stdout, stderr, code, err := runSSHCommandContext(ctx, sshConfig, host, cmd)
-	result := Result{
-		User:     sshConfig.User,
-		Host:     host,
-		Cmd:      cmd,
-		PrintCmd: printCmd(sshConfig.Password, cmd),
-		Stdout:   stdout,
-		Stderr:   stderr,
-		ExitCode: code,
-	}
-	logger.V(5).Infof(result.Table())
+	return runCommand(ctx, sshConfig, host, cmd, false)
+}
 
-	if err != nil {
-		return result, err
+func runCommand(ctx context.Context, sshConfig *SSH, host, cmd string, sudo bool) (Result, error) {
+	sshConfig = sshConfig.ForHost(host)
+	if SSHToCmd(sshConfig, host) {
+		result, err := RunCmdAsSSHContext(ctx, cmd)
+		if err != nil {
+			return result, err
+		}
+		return result, result.error()
 	}
-	// check exit code again when run cmd success
+	if err := sshConfig.ValidateTarget(host); err != nil {
+		return Result{Host: host}, err
+	}
+	var out bytes.Buffer
+	stderr, code, err := runRemote(ctx, sshConfig, host, cmd, sudo, nil, &out)
+	result := Result{User: sshConfig.User, Host: host, Cmd: cmd, PrintCmd: cmd, Stdout: out.String(), Stderr: stderr, ExitCode: code}
+	if err != nil {
+		return result, fmt.Errorf("SSH %s@%s: %w", sshConfig.User, host, err)
+	}
 	return result, result.error()
 }
 
-// runSSHCommandContext returns the stdout, stderr, and exit code from running cmd on
-// host as specific user, along with any SSH-level error.
-func runSSHCommandContext(
-	ctx context.Context,
-	sshConfig *SSH,
-	host, cmd string,
-) (stdout, stderr string, exitcode int, err error) {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return "", "", 0, ctxErr
+const (
+	sudoPrompt = "kcctl-sudo-password"
+	sudoReady  = "kcctl-sudo-ready"
+)
+
+// runRemote owns the connection and session for commands and file streams.
+// stdout is supplied by the caller so downloads never enter command logs.
+func runRemote(ctx context.Context, s *SSH, host, cmd string, privileged bool,
+	input io.Reader, output io.Writer) (diagnostics string, exitCode int, runErr error) {
+	timeout := 10 * time.Minute
+	if input != nil {
+		timeout = transferTimeout
 	}
-	pCmd := printCmd(sshConfig.Password, cmd)
-	client, err := sshConfig.NewClient(host)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd, password, err := remoteCommand(s, cmd, privileged, input)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", "", 0, ctxErr
+		return "", -1, err
+	}
+	client, err := s.connectContext(ctx, host)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", -1, ctx.Err()
 		}
-		return "", "", 0, err
+		return "", -1, err
 	}
 	defer client.Close()
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = client.Close()
-	})
-	defer stopCancel()
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stop()
 	session, err := client.NewSession()
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", "", 0, ctxErr
+		if ctx.Err() != nil {
+			return "", -1, ctx.Err()
 		}
-		return "", "", 0, err
+		return "", -1, err
 	}
 	defer session.Close()
-
-	// Run the command.
-	var bout, berr bytes.Buffer
-	session.Stdout, session.Stderr = &bout, &berr
-	if err = session.Run(cmd); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return bout.String(), berr.String(), exitcode, ctxErr
+	var stderr bytes.Buffer
+	session.Stdout = output
+	if password != "" {
+		if input == nil {
+			input = strings.NewReader("")
 		}
-		// Check whether the command failed to run or didn't complete.
-		if exiterr, ok := err.(*ssh.ExitError); ok {
-			// If we got an ExitError and the exit code is nonzero, we'll
-			// consider the SSH itself successful (just that the command run
-			// errored on the host).
-			if exitcode = exiterr.ExitStatus(); exitcode != 0 {
-				err = nil
+		// A custom sudo policy can suppress the prompt. Bound this exchange
+		// separately from the much longer command or upload deadline.
+		authCtx, authCancel := context.WithCancelCause(ctx)
+		defer authCancel(nil)
+		timer := time.AfterFunc(time.Minute, func() { authCancel(errors.New("timed out waiting for sudo authorization")); _ = client.Close() })
+		defer timer.Stop()
+		err = runWithPassword(session, cmd, password, input, &stderr, timer)
+		if cause := context.Cause(authCtx); cause != nil {
+			return "", -1, cause
+		}
+	} else {
+		session.Stderr = &stderr
+		session.Stdin = input
+		err = session.Run(cmd)
+	}
+	if ctx.Err() != nil {
+		return stderr.String(), -1, ctx.Err()
+	}
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		return stderr.String(), exit.ExitStatus(), nil
+	}
+	if err != nil {
+		return stderr.String(), -1, err
+	}
+	return stderr.String(), 0, nil
+}
+
+func remoteCommand(s *SSH, cmd string, privileged bool, input io.Reader) (command, password string, err error) {
+	if privileged && s.User != "root" {
+		password, err = s.sudoPassword()
+		if err != nil {
+			return "", "", err
+		}
+		if password != "" {
+			cmd = "printf '%s\\n' " + ShellArg(sudoReady) + " >&2\n" + cmd
+		}
+		if input == nil {
+			cmd = "exec </dev/null\n" + cmd
+		}
+		cmd = sudoCommand(cmd, password != "")
+	}
+	return cmd, password, nil
+}
+
+// sudo may consume zero or one password lines. Send a password only on its
+// prompt and start the binary stream only once the privileged shell is ready.
+// A second prompt closes stdin, so a failed authentication never consumes data.
+func runWithPassword(session *ssh.Session, cmd, password string, src io.Reader, diagnostics *bytes.Buffer, timer *time.Timer) error {
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if startErr := session.Start(cmd); startErr != nil {
+		return startErr
+	}
+	reader := bufio.NewReader(stderr)
+	for {
+		line, readErr := reader.ReadString('\n')
+		if line == sudoReady+"\n" {
+			timer.Stop()
+			break
+		}
+		if line == sudoPrompt+"\n" && password != "" {
+			_, err = io.WriteString(stdin, password+"\n")
+			if err != nil {
+				return err
 			}
-		} else {
-			// Some other kind of error happened (e.g. an IOError); consider the
-			// SSH unsuccessful.
-			err = fmt.Errorf("failed running `%s` on %s@%s: '%v'", pCmd, sshConfig.User, host, err)
+			password = ""
+			continue
+		}
+		diagnostics.WriteString(line)
+		if readErr != nil || line == sudoPrompt+"\n" {
+			_ = stdin.Close()
+			_, drainErr := diagnostics.ReadFrom(reader)
+			if err := session.Wait(); err != nil {
+				return err
+			}
+			if drainErr != nil {
+				return drainErr
+			}
+			return fmt.Errorf("sudo did not authorize command")
 		}
 	}
-	return bout.String(), berr.String(), exitcode, err
+	drained := make(chan error, 1)
+	go func() { _, drainErr := diagnostics.ReadFrom(reader); drained <- drainErr }()
+	_, copyErr := io.Copy(stdin, src)
+	_ = stdin.Close()
+	drainErr := <-drained
+	if err := session.Wait(); err != nil {
+		return err
+	}
+	return errors.Join(copyErr, drainErr)
 }
 
 type Walk func(result Result, err error) error
@@ -227,35 +299,42 @@ func CmdBatchWithSudo(sshConfig *SSH, hosts []string, cmd string, walk Walk) err
 }
 
 func doCmdBatch(sshConfig *SSH, hosts []string, cmd string, walk Walk, fn SSHRunCmd) error {
-	var (
-		errCh  = make(chan error, len(hosts))
-		stopCh = make(chan struct{})
-		wg     sync.WaitGroup
-	)
-	wg.Add(len(hosts))
-	for _, host := range hosts {
-		go func(host string) {
+	return RunOnHosts("command", hosts, func(host string) error {
+		return walk(fn(sshConfig, host, cmd))
+	})
+}
+
+// HostErrors limits concurrent connections and returns one result per host in input order.
+func HostErrors(hosts []string, fn func(string) error) []error {
+	return HostErrorsIndexed(hosts, func(_ int, host string) error { return fn(host) })
+}
+
+// HostErrorsIndexed lets workers populate independent slots in a result slice.
+func HostErrorsIndexed(hosts []string, fn func(int, string) error) []error {
+	errs := make([]error, len(hosts))
+	var wg sync.WaitGroup
+	const maxParallelNodes = 8
+	slots := make(chan struct{}, maxParallelNodes)
+	for i, host := range hosts {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
 			defer wg.Done()
-			err := walk(fn(sshConfig, host, cmd))
-			if err != nil {
-				errCh <- err
-			}
-		}(host)
-	}
-	// new goroutine to wait all host finish
-	go func() {
-		defer func() {
-			close(errCh)
-			close(stopCh)
+			defer func() { <-slots }()
+			errs[i] = fn(i, host)
 		}()
-		wg.Wait()
-		stopCh <- struct{}{}
-	}()
-	// return when omit at lease one error or all host finished
-	select {
-	case <-stopCh:
-		return nil
-	case err := <-errCh:
-		return err
 	}
+	wg.Wait()
+	return errs
+}
+
+// RunOnHosts waits for every host and attributes failures to their stage and target.
+func RunOnHosts(stage string, hosts []string, fn func(string) error) error {
+	errs := HostErrors(hosts, fn)
+	for i, err := range errs {
+		if err != nil {
+			errs[i] = fmt.Errorf("%s [%s]: %w", stage, hosts[i], err)
+		}
+	}
+	return errors.Join(errs...)
 }

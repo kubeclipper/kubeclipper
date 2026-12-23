@@ -21,7 +21,6 @@ package drain
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -29,6 +28,7 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
 
+	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
@@ -68,8 +68,9 @@ type DrainOptions struct {
 	cliOpts      *options.CliOptions
 	deployConfig *options.DeployConfig
 
-	agents []string
-	force  bool
+	sshFlags options.SSHFlags
+	agents   []string
+	force    bool
 }
 
 func NewDrainOptions(streams options.IOStreams) *DrainOptions {
@@ -83,22 +84,28 @@ func NewDrainOptions(streams options.IOStreams) *DrainOptions {
 func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 	o := NewDrainOptions(streams)
 	cmd := &cobra.Command{
+		Args:                  cobra.NoArgs,
 		Use:                   "drain (--agent <agentIDs>) [flags]",
 		DisableFlagsInUseLine: true,
 		Short:                 "Drain kubeclipper agent node",
 		Long:                  longDescription,
 		Example:               drainExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateArgs(cmd))
-			if !o.preCheck() {
-				return
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.Complete(); err != nil {
+				return err
 			}
-			utils.CheckErr(o.RunDrainFunc())
+			if err := o.ValidateArgs(cmd); err != nil {
+				return err
+			}
+			if !o.preCheck() {
+				return fmt.Errorf("drain canceled")
+			}
+			return o.RunDrainFunc()
 		},
 	}
 
 	o.cliOpts.AddFlags(cmd.Flags())
+	o.sshFlags.AddFlags(cmd.Flags())
 	cmd.Flags().StringSliceVar(&o.agents, "agent", o.agents, "drain agent node ID.")
 	cmd.Flags().BoolVarP(&o.force, "force", "F", o.force, "force delete in used node.")
 
@@ -144,7 +151,7 @@ func (c *DrainOptions) Complete() error {
 	}
 
 	// deploy config Complete
-	c.deployConfig, err = deploy.GetDeployConfig(context.Background(), c.client, true)
+	c.deployConfig, err = deploy.GetDeployConfig(context.Background(), c.client, false)
 	if err != nil {
 		return errors.WithMessage(err, "get online deploy-config failed")
 	}
@@ -152,9 +159,6 @@ func (c *DrainOptions) Complete() error {
 }
 
 func (c *DrainOptions) ValidateArgs(cmd *cobra.Command) error {
-	if c.deployConfig.SSHConfig.PkFile == "" && c.deployConfig.SSHConfig.Password == "" {
-		return utils.UsageErrorf(cmd, "one of pkfile or password must be specified, please config it in %s", c.deployConfig.Config)
-	}
 	if c.cliOpts.Config == "" {
 		return utils.UsageErrorf(cmd, "config path cannot be empty")
 	}
@@ -248,18 +252,41 @@ func (c *DrainOptions) RunDrainNode() error {
 }
 
 func (c *DrainOptions) runDrainAgentNode() error {
+	targets := make([]*v1.Node, 0, len(c.agents))
+	hosts := make([]string, 0, len(c.agents))
+	seen := sets.NewString()
+
 	for _, node := range c.agents {
 		nodeInfo, err := c.checkAgentNode(node)
 		if err != nil {
 			return err
 		}
-		if err = c.removeAgentData(nodeInfo); err != nil {
+		host := c.agentHost(nodeInfo)
+		if host == "" {
+			return fmt.Errorf("agent %s has no management address", node)
+		}
+		if seen.Has(host) {
+			return fmt.Errorf("multiple agents use management address %s", host)
+		}
+		seen.Insert(host)
+		hosts = append(hosts, host)
+
+		targets = append(targets, nodeInfo)
+	}
+	access, err := c.sshFlags.Targets(hosts, nil, false)
+	if err != nil {
+		return err
+	}
+	if err := sudo.CheckHosts(hosts, access, c.IOStreams, sshutils.SSHCmdWithSudo); err != nil {
+		return err
+	}
+	for i, nodeInfo := range targets {
+		if err := c.removeAgentData(nodeInfo, access[hosts[i]]); err != nil {
 			return err
 		}
-	}
-
-	if err := deploy.UpdateDeployConfig(context.Background(), c.client, c.deployConfig, true); err != nil {
-		logger.Warn("drain agent node success,but update online deploy-config failed, you can update manual,err:", err)
+		if err := deploy.UpdateDeployConfig(context.Background(), c.client, c.deployConfig, true); err != nil {
+			return fmt.Errorf("agent %s removed, but updating deploy-config failed: %w", hosts[i], err)
+		}
 	}
 	logger.Info("agent node drain completed. show command: 'kcctl get node'")
 	return nil
@@ -281,20 +308,27 @@ func (c *DrainOptions) checkAgentNode(id string) (*v1.Node, error) {
 	return nil, fmt.Errorf("the node could not be drained. reason: %s is used by the cluster %s", id, clusterName)
 }
 
-func (c *DrainOptions) removeAgentData(node *v1.Node) error {
+func (c *DrainOptions) agentHost(node *v1.Node) string {
+	if host := c.deployConfig.Agents.IPForID(node.Name); host != "" {
+		return host
+	}
+	return node.Status.Ipv4DefaultIP
+}
+
+func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
 	// 1. remove agent
 	cmdList := []string{
-		"systemctl disable kc-agent --now", // 	// disable agent service
-		"rm -rf /usr/local/bin/kubeclipper-agent /etc/kubeclipper-agent /usr/lib/systemd/system/kc-agent.service " + c.checkOplogDir(), // remove agent files
+		"sh -c " + sshutils.ShellArg(utils.StopAndDisableUnit) + " sh kc-agent.service /usr/lib/systemd/system/kc-agent.service",
+		"rm -rf /usr/local/bin/kubeclipper-agent /etc/kubeclipper-agent /usr/lib/systemd/system/kc-agent.service " + c.checkOplogDir(),
+		"systemctl daemon-reload",
 	}
 
+	host := c.agentHost(node)
+
 	for _, v := range cmdList {
-		_, err := sshutils.SSHCmd(c.deployConfig.SSHConfig, node.Status.Ipv4DefaultIP, v)
+		_, err := sshutils.SSHCmdWithSudo(ssh, host, v)
 		if err != nil {
-			if !c.force {
-				return errors.WithMessagef(err, "run cmd %s on %s failed", v, node.Status.Ipv4DefaultIP)
-			}
-			logger.Warnf("force delete node will ignore err: %s", err.Error())
+			return errors.WithMessagef(err, "remove agent on %s failed", host)
 		}
 	}
 
@@ -316,8 +350,8 @@ func (c *DrainOptions) runDrainServerNode() error {
 
 // checkOplogDir return oplog dir, avoid removing illegal folders
 func (c *DrainOptions) checkOplogDir() string {
-	if !filepath.IsAbs(c.deployConfig.OpLog.Dir) || c.deployConfig.OpLog.Dir == "/" {
+	if c.deployConfig.OpLog == nil || utils.ValidateRemoveDir("opLog.dir", c.deployConfig.OpLog.Dir) != nil {
 		return ""
 	}
-	return c.deployConfig.OpLog.Dir
+	return sshutils.ShellArg(c.deployConfig.OpLog.Dir)
 }

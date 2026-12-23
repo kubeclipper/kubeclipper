@@ -31,16 +31,9 @@ import (
 
 const DefaultRegistryConfigFile = "registry-config.yaml"
 
-type RegistrySSH struct {
-	User     string `json:"user" yaml:"user"`
-	PkFile   string `json:"pkFile,omitempty" yaml:"pkFile,omitempty"`
-	PkPasswd string `json:"pkPasswd,omitempty" yaml:"pkPasswd,omitempty"` // maps to sshutils.SSH.PkPassword
-}
-
 type RegistryEntry struct {
-	Node string      `json:"node" yaml:"node"`
-	Port int         `json:"port" yaml:"port"`
-	SSH  RegistrySSH `json:"ssh,omitempty" yaml:"ssh,omitempty"`
+	Node string `json:"node" yaml:"node"`
+	Port int    `json:"port" yaml:"port"`
 }
 
 type RegistryConfig struct {
@@ -125,44 +118,6 @@ func RemoveRegistry(cfg *RegistryConfig, node string) {
 		cfg.Current = ""
 		if len(cfg.Registries) > 0 {
 			cfg.Current = cfg.Registries[0].Node
-		}
-	}
-}
-
-// newEntryFromOptions builds a RegistryEntry from the current RegistryOptions state.
-func newEntryFromOptions(o *RegistryOptions) RegistryEntry {
-	entry := RegistryEntry{
-		Node: o.Node,
-		Port: o.RegistryPort,
-	}
-	if o.SSHConfig != nil {
-		entry.SSH = RegistrySSH{
-			User:     o.SSHConfig.User,
-			PkFile:   o.SSHConfig.PkFile,
-			PkPasswd: o.SSHConfig.PkPassword,
-		}
-	}
-	return entry
-}
-
-// applyEntryToOptions fills RegistryOptions fields from a RegistryEntry for any unset values.
-// CLI-specified flags take precedence; config values only fill in gaps.
-func applyEntryToOptions(o *RegistryOptions, entry *RegistryEntry, nodeChanged, portChanged, sshUserChanged, pkFileChanged, pkPasswdChanged bool) {
-	if !nodeChanged && entry.Node != "" {
-		o.Node = entry.Node
-	}
-	if !portChanged && entry.Port != 0 {
-		o.RegistryPort = entry.Port
-	}
-	if o.SSHConfig != nil {
-		if !sshUserChanged && entry.SSH.User != "" {
-			o.SSHConfig.User = entry.SSH.User
-		}
-		if !pkFileChanged && o.SSHConfig.PkFile == "" && entry.SSH.PkFile != "" {
-			o.SSHConfig.PkFile = entry.SSH.PkFile
-		}
-		if !pkPasswdChanged && o.SSHConfig.PkPassword == "" && entry.SSH.PkPasswd != "" {
-			o.SSHConfig.PkPassword = entry.SSH.PkPasswd
 		}
 	}
 }

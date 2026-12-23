@@ -21,31 +21,17 @@ package sshutils
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
-	"path"
-	"strings"
 	"syscall"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 )
 
 func IsFileExist(filepath string) (bool, error) {
-	// ls -l $dir | grep $name | wc -l
-	fileName := path.Base(filepath)
-	fileDirName := path.Dir(filepath)
-	fileCommand := fmt.Sprintf("ls -l %s | grep %s | wc -l", fileDirName, fileName)
-	ret, err := CmdToString("/bin/sh", "-c", fileCommand)
-	if err != nil {
-		return false, err
+	_, err := os.Stat(filepath)
+	if os.IsNotExist(err) {
+		return false, nil
 	}
-	if err = ret.Error(); err != nil {
-		return false, err
-	}
-	data := strings.ReplaceAll(strings.TrimSpace(ret.Stdout), "\r", "")
-	data = strings.ReplaceAll(data, "\n", "")
-	return data != "0", nil
+	return err == nil, err
 }
 
 func CmdToString(name string, arg ...string) (Result, error) {
@@ -62,7 +48,6 @@ func CmdToString(name string, arg ...string) (Result, error) {
 	ret.Stdout = bout.String()
 	ret.Stderr = berr.String()
 
-	logger.V(5).Info(ret.Table())
 	return ret, ret.error()
 }
 
@@ -112,7 +97,6 @@ func RunCmdAsSSHContext(ctx context.Context, cmdStr string) (Result, error) {
 		ret.ExitCode = exitCode
 		return ret, nil
 	}
-	logger.V(5).Info(ret.Table())
 	return ret, ret.error()
 }
 

@@ -20,6 +20,7 @@ package upgrade
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -428,5 +429,48 @@ func TestPlatformVersionVerificationMatchesUpgradeComponent(t *testing.T) {
 		if got := (&UpgradeOptions{component: test.component}).verifiesPlatform(); got != test.want {
 			t.Errorf("%s platform verification = %v, want %v", test.component, got, test.want)
 		}
+	}
+}
+
+func TestUpgradeChecksOnlySelectedHostsBeforeFetching(t *testing.T) {
+	dir := t.TempDir()
+	old := cmdoptions.DefaultDeployConfigPath
+	cmdoptions.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
+	t.Cleanup(func() { cmdoptions.DefaultDeployConfigPath = old })
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh.yaml"), []byte("hosts: {127.0.0.1: {connection: local}}"), 0600))
+
+	o := NewUpgradeOptions(cmdoptions.IOStreams{})
+	o.deployConfig = &cmdoptions.DeployConfig{ServerIPs: []string{"127.0.0.1"}, Agents: cmdoptions.Agents{"127.0.0.1": {}, "192.0.2.20": {}}}
+	o.manifestPath = filepath.Join(t.TempDir(), "missing.yaml")
+	cmd := NewCmdUpgrade(cmdoptions.IOStreams{})
+	check := func(role, want string) {
+		t.Helper()
+		err := o.Validate(cmd, []string{role})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), want)
+	}
+	check("server", "missing.yaml")
+	check("all", "192.0.2.20 requires SSH credentials")
+	o.sshFlags.AddFlags(cmd.PersistentFlags())
+	require.NoError(t, cmd.PersistentFlags().Set("passwd", "temporary"))
+	check("all", "missing.yaml")
+	require.False(t, o.access("127.0.0.1").HasCredentials())
+	require.Equal(t, "temporary", o.access("192.0.2.20").Password)
+	o.deployConfig.ServerIPs = nil
+	check("all", "servers")
+}
+
+func TestUpgradePreparationFailureDoesNotRunReplacement(t *testing.T) {
+	o := NewUpgradeOptions(cmdoptions.IOStreams{})
+	require.NotEqual(t, o.stagingDir, NewUpgradeOptions(cmdoptions.IOStreams{}).stagingDir)
+	marker := filepath.Join(t.TempDir(), "started")
+	err := o.uploadAndRun("127.0.0.1", nil, []string{"exit 19"}, []string{"touch " + marker})
+	var prep *prepareError
+	require.ErrorAs(t, err, &prep)
+	require.NoFileExists(t, marker)
+	err = o.uploadAndRun("127.0.0.1", nil, nil, []string{"exit 19"})
+	require.Error(t, err)
+	if errors.As(err, &prep) {
+		t.Fatal("execution error classified as preparation failure")
 	}
 }

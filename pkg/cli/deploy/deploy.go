@@ -109,6 +109,9 @@ const (
 type DeployOptions struct {
 	options.IOStreams
 	deployConfig *options.DeployConfig
+	sshFlags     options.SSHFlags
+	targets      map[string]*sshutils.SSH
+	sshConfig    *sshutils.SSH
 	allNodes     []string
 	servers      map[string]string
 	etcdConfigs  map[string]string
@@ -198,6 +201,7 @@ func NewCmdDeploy(streams options.IOStreams) *cobra.Command {
 	// given explicitly.
 	flags.StringVar(&o.initialPasswordFlag, "initial-password", "", "admin user password (default: the built-in admin default password, or authentication.initialPassword from the deploy config)")
 	o.deployConfig.AddFlags(cmd.Flags())
+	o.sshFlags.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&o.packageRegistryFlag, "package-registry", "", "OCI registry for KubeClipper packages and the default cluster image registry")
 	addPackageRegistryClientFlags(cmd, &o.packageRegistryFiles)
 	o.deployConfig.AuditOpts.AddFlags(cmd.Flags())
@@ -386,12 +390,17 @@ func (d *DeployOptions) ValidateArgs() error {
 	if sets.NewString(d.deployConfig.ServerIPs...).Len() != len(d.deployConfig.ServerIPs) {
 		return fmt.Errorf("duplicate server addresses")
 	}
-	if !d.aio && d.deployConfig.SSHConfig.PkFile == "" && d.deployConfig.SSHConfig.Password == "" {
-		return fmt.Errorf("one of --pk-file or --passwd must be specified")
+	targets, err := d.sshFlags.Targets(d.allNodes, d.deployConfig.SSHConfig, d.aio)
+	if err != nil {
+		return err
 	}
-	if d.deployConfig.SSHConfig.Port <= 0 {
-		return fmt.Errorf("ssh connection port must be a positive number")
+	for _, host := range d.allNodes {
+		if err := targets[host].ValidateTarget(host); err != nil {
+			return err
+		}
 	}
+	d.targets = targets
+	d.sshConfig = sshutils.ForHosts(targets)
 	if len(d.deployConfig.ServerIPs) == 0 {
 		return fmt.Errorf("must specify at least one server")
 	}
@@ -401,39 +410,14 @@ func (d *DeployOptions) ValidateArgs() error {
 	return nil
 }
 
-func nodeErrors(hosts []string, fn func(string) error) []error {
-	errs := make([]error, len(hosts))
-	var wg sync.WaitGroup
-	const maxParallelNodes = 8
-	slots := make(chan struct{}, maxParallelNodes)
-	for i, host := range hosts {
-		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-			errs[i] = fn(host)
-		}()
-	}
-	wg.Wait()
-	return errs
-}
-
-func runOnNodes(stage string, hosts []string, fn func(string) error) error {
-	errs := nodeErrors(hosts, fn)
-	for i, err := range errs {
-		if err != nil {
-			errs[i] = fmt.Errorf("%s [%s]: %w", stage, hosts[i], err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
 func (d *DeployOptions) run(host string, commands ...string) error {
-	return sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(d.deployConfig.SSHConfig, host, sshutils.Combine(commands)))
+	return sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(d.sshConfig, host, sshutils.Combine(commands)))
 }
 
 func (d *DeployOptions) preRun() error {
+	if err := sudo.PreCheckError("sudo", d.sshConfig, d.IOStreams, d.allNodes); err != nil {
+		return err
+	}
 	for agent, metadata := range d.deployConfig.Agents {
 		if metadata.AgentID == "" {
 			metadata.AgentID = uuid.New().String()
@@ -441,8 +425,8 @@ func (d *DeployOptions) preRun() error {
 		}
 	}
 	var mu sync.Mutex
-	if err := runOnNodes("hostname", d.deployConfig.ServerIPs, func(host string) error {
-		name, err := sshutils.GetRemoteHostName(d.deployConfig.SSHConfig, host)
+	if err := sshutils.RunOnHosts("hostname", d.deployConfig.ServerIPs, func(host string) error {
+		name, err := sshutils.GetRemoteHostName(d.sshConfig, host)
 		if err != nil {
 			return err
 		}
@@ -454,12 +438,12 @@ func (d *DeployOptions) preRun() error {
 		return err
 	}
 	d.etcdConfigs = make(map[string]string)
-	return runOnNodes("kc-etcd preflight", d.deployConfig.ServerIPs, func(host string) error {
+	return sshutils.RunOnHosts("kc-etcd preflight", d.deployConfig.ServerIPs, func(host string) error {
 		dir := filepath.Join(d.deployConfig.EtcdConfig.DataDir, "member")
 		if err := d.run(host, "test ! -e "+dir); err != nil {
 			return fmt.Errorf("cannot confirm that %s is absent, refusing to bootstrap etcd: %w", dir, err)
 		}
-		floating, err := sshutils.IsFloatIP(d.deployConfig.SSHConfig, host)
+		floating, err := sshutils.IsFloatIP(d.sshConfig, host)
 		if err != nil {
 			return err
 		}
@@ -626,7 +610,7 @@ func parseSystemdUnitState(output string) (systemdUnitState, error) {
 
 func (d *DeployOptions) precheckService(name string, nodes []string, fn precheckFunc) error {
 	logger.Infof("============>%s PRECHECK ...", name)
-	errs := nodeErrors(nodes, func(host string) error { return fn(d.deployConfig.SSHConfig, host) })
+	errs := sshutils.HostErrors(nodes, func(host string) error { return fn(d.sshConfig, host) })
 	hasError := false
 	for _, err := range errs {
 		if err != nil {
@@ -748,11 +732,9 @@ func (d *DeployOptions) preCheck() error {
 	if err := d.precheckService("NTP", d.allNodes, precheckNtpFunc); err != nil {
 		return err
 	}
-	if err := sudo.PreCheckError("sudo", d.deployConfig.SSHConfig, d.IOStreams, d.allNodes); err != nil {
-		return err
-	}
+
 	if err := sudo.MultiNICError(
-		"ipDetect", d.deployConfig.SSHConfig, d.IOStreams,
+		"ipDetect", d.sshConfig, d.IOStreams,
 		d.deployConfig.Agents.ListIP(), d.deployConfig.IPDetect,
 	); err != nil {
 		return err
@@ -778,6 +760,9 @@ func deploymentStage(name, unit string, run func() error) error {
 func (d *DeployOptions) RunDeploy() error {
 	if err := writeLocalDeployConfig(d.deployConfig); err != nil {
 		return fmt.Errorf("save deployment recovery config: %w", err)
+	}
+	if err := options.SaveSSH(d.allNodes, d.targets); err != nil {
+		return fmt.Errorf("save SSH configuration: %w", err)
 	}
 	d.workDir = filepath.Join(d.deployConfig.TempDir, "kc-deploy-"+uuid.New().String())
 	defer d.removeTempFile()
@@ -811,7 +796,7 @@ func (d *DeployOptions) sendPackage() error {
 	return bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
 		Registry:       d.deployConfig.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
-		SSH:            d.deployConfig.SSHConfig,
+		SSH:            d.sshConfig,
 		Hosts:          d.allNodes,
 		NeedAgent:      true,
 		RegistryConfig: d.packageRegistryConfig,
@@ -821,12 +806,12 @@ func (d *DeployOptions) sendPackage() error {
 
 func (d *DeployOptions) sendPackageRegistryConfig() error {
 	if err := InstallPackageRegistryConfig(
-		d.deployConfig.SSHConfig, d.deployConfig.ServerIPs, d.packageRegistryConfig, deliveryregistry.ServerConfigPath, d.deployConfig.TempDir,
+		d.sshConfig, d.deployConfig.ServerIPs, d.packageRegistryConfig, deliveryregistry.ServerConfigPath, d.deployConfig.TempDir,
 	); err != nil {
 		return err
 	}
 	return InstallPackageRegistryConfig(
-		d.deployConfig.SSHConfig, d.deployConfig.Agents.ListIP(), d.packageRegistryConfig,
+		d.sshConfig, d.deployConfig.Agents.ListIP(), d.packageRegistryConfig,
 		deliveryregistry.AgentConfigPath, d.deployConfig.TempDir,
 	)
 }
@@ -864,23 +849,10 @@ func writeTemporaryPackageRegistryConfig(registryConfig *deliveryregistry.Config
 	return localPath, func() { _ = os.RemoveAll(dir) }, nil
 }
 
-func copyPackageRegistryConfig(sshConfig *sshutils.SSH, hosts []string, localPath, remotePath, tempDir string) error {
-	if strings.TrimSpace(tempDir) == "" {
-		tempDir = config.DefaultPkgPath
-	}
-	for _, host := range hosts {
-		if err := sshConfig.CopySudoWithTempDir(host, localPath, remotePath, tempDir); err != nil {
-			return fmt.Errorf("copy package registry config to %s: %w", host, err)
-		}
-		result, err := sshutils.SSHCmdWithSudo(sshConfig, host, fmt.Sprintf("chmod %o %s", deliveryregistry.PrivateFileMode, remotePath))
-		if err != nil {
-			return fmt.Errorf("set package registry config mode on %s: %w", host, err)
-		}
-		if err := result.Error(); err != nil {
-			return fmt.Errorf("set package registry config mode on %s: %w", host, err)
-		}
-	}
-	return nil
+func copyPackageRegistryConfig(ssh *sshutils.SSH, hosts []string, localPath, remotePath, _ string) error {
+	return sshutils.RunOnHosts("install package registry config", hosts, func(host string) error {
+		return ssh.CopySudo(host, localPath, remotePath)
+	})
 }
 
 func (d *DeployOptions) generateAndSendCerts() error {
@@ -980,7 +952,7 @@ func (d *DeployOptions) generateAndSendCerts() error {
 	if err := d.sendCertAndKey(etcdCert, options.DefaultEtcdPKIPath); err != nil {
 		return err
 	}
-	if err := runOnNodes("install agent identity", d.deployConfig.Agents.ListIP(), func(host string) error {
+	if err := sshutils.RunOnHosts("install agent identity", d.deployConfig.Agents.ListIP(), func(host string) error {
 		cert := agentCerts[host]
 		return d.sendAgentIdentity(host, &cert, &cas[0])
 	}); err != nil {
@@ -1002,20 +974,20 @@ func (d *DeployOptions) generateAndSendCerts() error {
 
 func (d *DeployOptions) deployEtcd() error {
 	hosts := d.deployConfig.ServerIPs
-	if err := runOnNodes("prepare kc-etcd", hosts, func(host string) error {
+	if err := sshutils.RunOnHosts("prepare kc-etcd", hosts, func(host string) error {
 		data := d.etcdConfigs[host]
 		if data == "" {
 			return fmt.Errorf("missing etcd configuration")
 		}
-		if err := sshutils.InstallConfig(d.deployConfig.SSHConfig, host, "/etc/kubeclipper-server/etcd.yaml", data); err != nil {
+		if err := sshutils.InstallConfig(d.sshConfig, host, "/etc/kubeclipper-server/etcd.yaml", data); err != nil {
 			return err
 		}
-		return utils.PrepareService(d.deployConfig.SSHConfig, host, etcdUnitName, config.EtcdServiceTmpl, false)
+		return utils.PrepareService(d.sshConfig, host, etcdUnitName, config.EtcdServiceTmpl, false)
 	}); err != nil {
 		return err
 	}
 	// Type=notify waits for quorum. Queue all members before polling their endpoints.
-	return runOnNodes("start kc-etcd", hosts, func(host string) error { return d.run(host, "systemctl --no-block start kc-etcd") })
+	return sshutils.RunOnHosts("start kc-etcd", hosts, func(host string) error { return d.run(host, "systemctl --no-block start kc-etcd") })
 }
 
 type etcdHealthClient interface {
@@ -1214,15 +1186,15 @@ func (d *DeployOptions) getKcConsoleTemplateContent() (string, error) {
 }
 
 func (d *DeployOptions) deployKcServer() error {
-	return runOnNodes(serverUnitName, d.deployConfig.ServerIPs, func(host string) error {
+	return sshutils.RunOnHosts(serverUnitName, d.deployConfig.ServerIPs, func(host string) error {
 		data, err := d.deployConfig.GetKcServerConfigTemplateContent(host)
 		if err != nil {
 			return err
 		}
-		if err := sshutils.InstallConfig(d.deployConfig.SSHConfig, host, "/etc/kubeclipper-server/kubeclipper-server.yaml", data); err != nil {
+		if err := sshutils.InstallConfig(d.sshConfig, host, "/etc/kubeclipper-server/kubeclipper-server.yaml", data); err != nil {
 			return err
 		}
-		if err := utils.PrepareService(d.deployConfig.SSHConfig, host, serverUnitName, config.KcServerService, true); err != nil {
+		if err := utils.PrepareService(d.sshConfig, host, serverUnitName, config.KcServerService, true); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), d.deployConfig.KCServerHealthCheckTimeout)
@@ -1293,14 +1265,14 @@ func (d *DeployOptions) deployKcConsole() error {
 	if err != nil {
 		return err
 	}
-	return runOnNodes(consoleUnitName, d.deployConfig.ServerIPs, func(host string) error {
-		if err := sshutils.InstallConfig(d.deployConfig.SSHConfig, host, "/etc/kc-console/Caddyfile", data+"\n"); err != nil {
+	return sshutils.RunOnHosts(consoleUnitName, d.deployConfig.ServerIPs, func(host string) error {
+		if err := sshutils.InstallConfig(d.sshConfig, host, "/etc/kc-console/Caddyfile", data+"\n"); err != nil {
 			return err
 		}
 		if err := d.run(host, "mkdir -p /etc/kc-console/dist", "cp -rf "+d.workDir+"/kc/kc-console/. /etc/kc-console/dist/"); err != nil {
 			return err
 		}
-		if err := utils.PrepareService(d.deployConfig.SSHConfig, host, consoleUnitName, config.KcConsoleServiceTmpl, true); err != nil {
+		if err := utils.PrepareService(d.sshConfig, host, consoleUnitName, config.KcConsoleServiceTmpl, true); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), d.deployConfig.KCServerHealthCheckTimeout)
@@ -1308,29 +1280,29 @@ func (d *DeployOptions) deployKcConsole() error {
 		return retryFunc(ctx, time.Second, "console HTTP", host, func(host string) error {
 			probe, stop := context.WithTimeout(ctx, serviceHealthCheckTimeout)
 			defer stop()
-			return utils.ConsoleReady(probe, d.deployConfig.SSHConfig, host, d.deployConfig.ConsolePort)
+			return utils.ConsoleReady(probe, d.sshConfig, host, d.deployConfig.ConsolePort)
 		})
 	})
 }
 
 func (d *DeployOptions) deployKcAgent() error {
-	return runOnNodes(agentUnitName, d.deployConfig.Agents.ListIP(), func(host string) error {
+	return sshutils.RunOnHosts(agentUnitName, d.deployConfig.Agents.ListIP(), func(host string) error {
 		data, err := d.deployConfig.GetKcAgentConfigTemplateContent(d.deployConfig.Agents[host])
 		if err != nil {
 			return err
 		}
-		if installErr := sshutils.InstallConfig(d.deployConfig.SSHConfig, host,
+		if installErr := sshutils.InstallConfig(d.sshConfig, host,
 			"/etc/kubeclipper-agent/kubeclipper-agent.yaml", data); installErr != nil {
 			return installErr
 		}
-		if serviceErr := utils.PrepareService(d.deployConfig.SSHConfig, host, agentUnitName, config.KcAgentService, true); serviceErr != nil {
+		if serviceErr := utils.PrepareService(d.sshConfig, host, agentUnitName, config.KcAgentService, true); serviceErr != nil {
 			return serviceErr
 		}
 		port, err := d.deployConfig.Agents[host].LogPort()
 		if err != nil {
 			return err
 		}
-		return utils.WaitAgent(d.deployConfig.SSHConfig, host, port, d.deployConfig.KCServerHealthCheckTimeout)
+		return utils.WaitAgent(d.sshConfig, host, port, d.deployConfig.KCServerHealthCheckTimeout)
 	})
 }
 
@@ -1339,8 +1311,8 @@ func (d *DeployOptions) installFile(hosts []string, source, dest string) error {
 	if err != nil {
 		return err
 	}
-	return runOnNodes("install "+dest, hosts, func(host string) error {
-		return sshutils.InstallConfig(d.deployConfig.SSHConfig, host, dest, string(data))
+	return sshutils.RunOnHosts("install "+dest, hosts, func(host string) error {
+		return sshutils.InstallConfig(d.sshConfig, host, dest, string(data))
 	})
 }
 
@@ -1384,7 +1356,7 @@ func (d *DeployOptions) waitAgentsReady(
 }
 
 func (d *DeployOptions) agentServiceRunning(ctx context.Context, host string) error {
-	result, err := sshutils.SSHCmdWithSudoContext(ctx, d.deployConfig.SSHConfig, host,
+	result, err := sshutils.SSHCmdWithSudoContext(ctx, d.sshConfig, host,
 		"systemctl is-active --quiet kc-agent.service")
 	if err != nil {
 		return err
@@ -1434,7 +1406,7 @@ func (d *DeployOptions) removeTempFile() {
 	if d.workDir == "" {
 		return
 	}
-	if err := runOnNodes("clean staging directory", d.allNodes, func(host string) error {
+	if err := sshutils.RunOnHosts("clean staging directory", d.allNodes, func(host string) error {
 		return d.run(host, "rm -rf -- "+d.workDir)
 	}); err != nil {
 		logger.Warnf("%v", err)

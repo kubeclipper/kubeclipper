@@ -42,13 +42,13 @@ func useTemporaryDeployConfig(t *testing.T, data string) string {
 	if err := os.WriteFile(options.DefaultDeployConfigPath, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(data, "192.0.2.11") {
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(options.DefaultDeployConfigPath), "ssh.yaml"), []byte("defaults: {privateKey: /test/key}\n"), 0600))
+	}
 	return options.DefaultDeployConfigPath
 }
 
-const multiNodeConfig = `ssh:
-  user: root
-  password: test-password
-serverIPs:
+const multiNodeConfig = `serverIPs:
   - 192.0.2.10
 agents:
   192.0.2.10:
@@ -64,6 +64,7 @@ opLog:
 
 func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 	defaultConfig := useTemporaryDeployConfig(t, "other deployment")
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(defaultConfig), "ssh.yaml"), []byte("defaults: {privateKey: /test/key}\n"), 0600))
 	explicitConfig := filepath.Join(t.TempDir(), "explicit.yaml")
 	if err := os.WriteFile(explicitConfig, []byte(multiNodeConfig), 0600); err != nil {
 		t.Fatal(err)
@@ -98,9 +99,9 @@ func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 	require.Equal(t, "systemctl daemon-reload", combined[8])
 	require.Equal(t, "systemctl daemon-reload", agent[5])
 	for _, dir := range []string{"/srv/kc-etcd", "/srv/kc-log"} {
-		require.Contains(t, combined[6], shellArg(dir))
+		require.Contains(t, combined[6], sshutils.ShellArg(dir))
 	}
-	require.Contains(t, combined[7], shellArg("/var/tmp/kc-install/kc"))
+	require.Contains(t, combined[7], sshutils.ShellArg("/var/tmp/kc-install/kc"))
 	require.Contains(t, combined[5], " true etcd etcdctl etcdutl caddy")
 	require.Contains(t, agent[2], " true etcd etcdctl etcdutl caddy")
 	require.Equal(t, "rm -rf -- '/srv/kc-log'", agent[3])
@@ -142,14 +143,14 @@ func TestCleanPartialFailureKeepsRecoveryConfig(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "192.0.2.11, check sudo: connection refused") {
 		t.Fatalf("clean error = %v, want failure for unreachable agent", err)
 	}
-	if !cleaned["192.0.2.10"] || cleaned["192.0.2.11"] {
+	if len(cleaned) != 0 {
 		t.Fatalf("unexpected initial results: %v", cleaned)
 	}
 	if _, err := os.Stat(recovery); err != nil {
 		t.Fatalf("recovery config unavailable after failure: %v", err)
 	}
 	unreachable = false
-	if err := c.RunClean(); err != nil || !cleaned["192.0.2.11"] {
+	if err := c.RunClean(); err != nil || !cleaned["192.0.2.11"] || !cleaned["192.0.2.10"] {
 		t.Fatalf("retry results: %v, %v", cleaned, err)
 	}
 	if _, err := os.Stat(recovery); !os.IsNotExist(err) {
@@ -330,10 +331,8 @@ func TestCleanWithoutAllOnlyChecksSudo(t *testing.T) {
 
 func TestShellArgPreservesLiteralPath(t *testing.T) {
 	const value = "/data/KubeClipper's files && backups"
-	arg := shellArg(value)
-	if strings.Contains(arg, "&&") {
-		t.Fatal("quoted path would be split by sudo")
-	}
+	arg := sshutils.ShellArg(value)
+
 	// #nosec G204 -- printf receives a quoted constant test path.
 	output, err := exec.CommandContext(t.Context(), "sh", "-c", "printf '%s' "+arg).Output()
 	if err != nil || string(output) != value {

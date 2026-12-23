@@ -238,176 +238,38 @@ func TestRemoveRegistry(t *testing.T) {
 	}
 }
 
-func TestNewEntryFromOptions(t *testing.T) {
-	o := &RegistryOptions{
-		Node:         "10.0.0.1",
-		RegistryPort: 6666,
-		SSHConfig: &sshutils.SSH{
-			User:       "root",
-			PkFile:     "/path/to/key",
-			PkPassword: "secret",
-		},
+func TestRegistryUsesLocalSSH(t *testing.T) {
+	dir := t.TempDir()
+	old, oldPath := options.DefaultDeployConfigPath, registryConfigPath
+	options.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
+	registryConfigPath = func() string { return filepath.Join(dir, "registry-config.yaml") }
+	t.Cleanup(func() { options.DefaultDeployConfigPath = old; registryConfigPath = oldPath })
+	o := NewRegistryOptions(options.IOStreams{})
+	o.Node = "192.0.2.1"
+	o.RegistryPort = 6666
+	o.SSHConfig = &sshutils.SSH{User: "ops", Port: 2222, PkFile: "/key", PkPassword: "secret"}
+	if err := o.saveRegistryConfigAfterDeploy(); err != nil {
+		t.Fatal(err)
 	}
-
-	entry := newEntryFromOptions(o)
-	if entry.Node != "10.0.0.1" {
-		t.Fatalf("expected node=10.0.0.1, got %s", entry.Node)
-	}
-	if entry.Port != 6666 {
-		t.Fatalf("expected port=6666, got %d", entry.Port)
-	}
-	if entry.SSH.User != "root" {
-		t.Fatalf("expected ssh.user=root, got %s", entry.SSH.User)
-	}
-	if entry.SSH.PkFile != "/path/to/key" {
-		t.Fatalf("expected ssh.pkFile=/path/to/key, got %s", entry.SSH.PkFile)
-	}
-	if entry.SSH.PkPasswd != "secret" {
-		t.Fatalf("expected ssh.pkPasswd=secret, got %s", entry.SSH.PkPasswd)
-	}
-}
-
-func TestApplyEntryToOptions(t *testing.T) {
-	tests := []struct {
-		name            string
-		o               *RegistryOptions
-		entry           *RegistryEntry
-		nodeChanged     bool
-		portChanged     bool
-		sshUserChanged  bool
-		pkFileChanged   bool
-		pkPasswdChanged bool
-		wantNode        string
-		wantPort        int
-		wantSSHUser     string
-		wantPkFile      string
-		wantPkPasswd    string
-	}{
-		{
-			name: "fill all from entry",
-			o: &RegistryOptions{
-				Node:         "",
-				RegistryPort: 0,
-				SSHConfig:    sshutils.NewSSH(),
-			},
-			entry: &RegistryEntry{
-				Node: "10.0.0.1",
-				Port: 6666,
-				SSH: RegistrySSH{
-					User:     "root",
-					PkFile:   "/key",
-					PkPasswd: "pw",
-				},
-			},
-			nodeChanged:     false,
-			portChanged:     false,
-			sshUserChanged:  false,
-			pkFileChanged:   false,
-			pkPasswdChanged: false,
-			wantNode:        "10.0.0.1",
-			wantPort:        6666,
-			wantSSHUser:     "root",
-			wantPkFile:      "/key",
-			wantPkPasswd:    "pw",
-		},
-		{
-			name: "cli flags override config",
-			o: &RegistryOptions{
-				Node:         "10.0.0.2",
-				RegistryPort: 5000,
-				SSHConfig: &sshutils.SSH{
-					User:       "ubuntu",
-					PkFile:     "/other",
-					PkPassword: "otherpw",
-				},
-			},
-			entry: &RegistryEntry{
-				Node: "10.0.0.1",
-				Port: 6666,
-				SSH: RegistrySSH{
-					User:     "root",
-					PkFile:   "/key",
-					PkPasswd: "pw",
-				},
-			},
-			nodeChanged:     true,
-			portChanged:     true,
-			sshUserChanged:  true,
-			pkFileChanged:   true,
-			pkPasswdChanged: true,
-			wantNode:        "10.0.0.2",
-			wantPort:        5000,
-			wantSSHUser:     "ubuntu",
-			wantPkFile:      "/other",
-			wantPkPasswd:    "otherpw",
-		},
-		{
-			name: "config user overrides default",
-			o: &RegistryOptions{
-				Node:         "",
-				RegistryPort: 0,
-				SSHConfig:    sshutils.NewSSH(), // User defaults to "root"
-			},
-			entry: &RegistryEntry{
-				Node: "10.0.0.1",
-				Port: 6666,
-				SSH: RegistrySSH{
-					User: "admin",
-				},
-			},
-			nodeChanged:     false,
-			portChanged:     false,
-			sshUserChanged:  false,
-			pkFileChanged:   false,
-			pkPasswdChanged: false,
-			wantNode:        "10.0.0.1",
-			wantPort:        6666,
-			wantSSHUser:     "admin",
-			wantPkFile:      "",
-			wantPkPasswd:    "",
-		},
-		{
-			name: "partial override - node from config, port from cli",
-			o: &RegistryOptions{
-				Node:         "",
-				RegistryPort: 5000,
-				SSHConfig:    sshutils.NewSSH(),
-			},
-			entry: &RegistryEntry{
-				Node: "10.0.0.1",
-				Port: 6666,
-			},
-			nodeChanged:  false,
-			portChanged:  true,
-			wantNode:     "10.0.0.1",
-			wantPort:     5000,
-			wantSSHUser:  sshutils.NewSSH().User,
-			wantPkFile:   "",
-			wantPkPasswd: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			applyEntryToOptions(tt.o, tt.entry, tt.nodeChanged, tt.portChanged, tt.sshUserChanged, tt.pkFileChanged, tt.pkPasswdChanged)
-			if tt.o.Node != tt.wantNode {
-				t.Errorf("node: expected %s, got %s", tt.wantNode, tt.o.Node)
+	for _, override := range []bool{false, true} {
+		r := NewRegistryOptions(options.IOStreams{})
+		cmd := NewCmdRegistryClean(r)
+		if override {
+			if err := cmd.Flags().Set("user", "other"); err != nil {
+				t.Fatal(err)
 			}
-			if tt.o.RegistryPort != tt.wantPort {
-				t.Errorf("port: expected %d, got %d", tt.wantPort, tt.o.RegistryPort)
-			}
-			if tt.o.SSHConfig != nil {
-				if tt.o.SSHConfig.User != tt.wantSSHUser {
-					t.Errorf("ssh user: expected %s, got %s", tt.wantSSHUser, tt.o.SSHConfig.User)
-				}
-				if tt.o.SSHConfig.PkFile != tt.wantPkFile {
-					t.Errorf("pkFile: expected %s, got %s", tt.wantPkFile, tt.o.SSHConfig.PkFile)
-				}
-				if tt.o.SSHConfig.PkPassword != tt.wantPkPasswd {
-					t.Errorf("pkPasswd: expected %s, got %s", tt.wantPkPasswd, tt.o.SSHConfig.PkPassword)
-				}
-			}
-		})
+		}
+		r.trackChangedFlags(cmd)
+		if err := r.Complete(cmd); err != nil {
+			t.Fatal(err)
+		}
+		want, phrase := "ops", "secret"
+		if override {
+			want, phrase = "other", ""
+		}
+		if r.Node != o.Node || r.RegistryPort != 6666 || r.SSHConfig.User != want || r.SSHConfig.Port != 2222 || r.SSHConfig.PkFile != "/key" || r.SSHConfig.PkPassword != phrase {
+			t.Fatal("incorrect registry SSH settings")
+		}
 	}
 }
 
@@ -423,10 +285,6 @@ func TestSaveAndLoadRegistryConfig(t *testing.T) {
 			{
 				Node: "10.0.0.1",
 				Port: 5000,
-				SSH: RegistrySSH{
-					User:   "root",
-					PkFile: "/home/user/.ssh/id_rsa",
-				},
 			},
 			{
 				Node: "10.0.0.2",
@@ -463,9 +321,7 @@ func TestSaveAndLoadRegistryConfig(t *testing.T) {
 		if got.Node != want.Node || got.Port != want.Port {
 			t.Fatalf("registry[%d]: expected %+v, got %+v", i, want, got)
 		}
-		if got.SSH.User != want.SSH.User || got.SSH.PkFile != want.SSH.PkFile {
-			t.Fatalf("registry[%d].SSH: expected %+v, got %+v", i, want.SSH, got.SSH)
-		}
+
 	}
 }
 

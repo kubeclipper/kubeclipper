@@ -20,6 +20,7 @@ package upgrade
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,7 @@ import (
 	cmdoptions "github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryfetcher "github.com/kubeclipper/kubeclipper/pkg/delivery/fetcher"
@@ -108,8 +110,6 @@ const (
 	roleConsole = "console"
 	roleKcctl   = "kcctl"
 
-	upgradeStagingDir = "/tmp/kubeclipper-upgrade"
-
 	nodeHealthzTimeout = 3 * time.Second
 	nodeHealthzWait    = 180 * time.Second
 	nodeHealthzTick    = 3 * time.Second
@@ -120,7 +120,8 @@ type UpgradeOptions struct {
 	deployConfig *cmdoptions.DeployConfig
 	CliOpts      *cmdoptions.CliOptions
 	client       *kc.Client
-	SSHConfig    *sshutils.SSH
+	sshFlags     cmdoptions.SSHFlags
+	targets      map[string]*sshutils.SSH
 	cmdoptions.IOStreams
 
 	component       string
@@ -135,15 +136,17 @@ type UpgradeOptions struct {
 	registry          string
 	registryConfig    *deliveryregistry.Config
 
+	stagingDir      string
 	platformVersion string
 	targetVersion   string
 }
 
 func NewUpgradeOptions(stream cmdoptions.IOStreams) *UpgradeOptions {
 	return &UpgradeOptions{
-		CliOpts:      cmdoptions.NewCliOptions(),
-		client:       nil,
-		SSHConfig:    sshutils.NewSSH(),
+		stagingDir: "/var/lib/kubeclipper-upgrade/" + rand.Text(),
+		CliOpts:    cmdoptions.NewCliOptions(),
+		client:     nil,
+
 		IOStreams:    stream,
 		deployConfig: cmdoptions.NewDeployOptions(),
 	}
@@ -158,12 +161,17 @@ func NewCmdUpgrade(stream cmdoptions.IOStreams) *cobra.Command {
 		Long:                  longDescription,
 		Example:               upgradeExample,
 		Args:                  cobra.ExactArgs(1),
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.Validate(cmd, args))
-			utils.CheckErr(o.RunUpgrade())
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.Complete(); err != nil {
+				return err
+			}
+			if err := o.Validate(cmd, args); err != nil {
+				return err
+			}
+			return o.RunUpgrade()
 		},
 	}
+	o.sshFlags.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&o.version, "version", o.version, "Stable release version to upgrade to, e.g. v2.0.4; the release manifest is downloaded and checksum-verified")
 	cmd.Flags().StringVar(&o.releaseBaseURL, "release-base-url", o.releaseBaseURL,
 		"Release download base URL overriding KC_DOWNLOAD_URL and KCZONE")
@@ -193,21 +201,18 @@ func (o *UpgradeOptions) Complete() error {
 		return err
 	}
 
-	o.deployConfig, err = deploy.GetDeployConfig(context.Background(), o.client, true)
+	o.deployConfig, err = deploy.GetDeployConfig(context.Background(), o.client, false)
 	if err != nil {
 		return errors.WithMessage(err, "get online deploy-config failed")
 	}
-	// All node operations go through o.SSHConfig; without this wiring the
-	// empty default config makes sshutils fall back to running every command
-	// locally on the kcctl host while logging the target host names.
-	o.SSHConfig = o.deployConfig.SSHConfig
 	return nil
 }
 
+func (o *UpgradeOptions) access(host string) *sshutils.SSH {
+	return o.targets[host]
+}
+
 func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
-	if o.deployConfig.SSHConfig.PkFile == "" && o.deployConfig.SSHConfig.Password == "" {
-		return utils.UsageErrorf(cmd, "one of pkfile or password must be specified, please config it in %s", o.deployConfig.Config)
-	}
 	o.component = args[0]
 	switch o.component {
 	case cmdoptions.UpgradeServer, cmdoptions.UpgradeAgent, cmdoptions.UpgradeAll, cmdoptions.UpgradeConsole, cmdoptions.UpgradeKcctl:
@@ -222,6 +227,20 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 		return utils.UsageErrorf(cmd, "exactly one of --version or --manifest must be specified")
 	}
 
+	if len(o.deployConfig.ServerIPs)%2 == 0 {
+		return fmt.Errorf("deploy config requires an odd number of servers")
+	}
+	hosts := o.targetHosts()
+	targets, err := o.sshFlags.Targets(hosts, nil, false)
+	if err != nil {
+		return err
+	}
+	o.targets = targets
+	for _, host := range hosts {
+		if targetErr := targets[host].ValidateTarget(host); targetErr != nil {
+			return targetErr
+		}
+	}
 	if err := o.loadManifest(); err != nil {
 		return err
 	}
@@ -252,9 +271,6 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 	}
 	o.registryConfig = registryConfig
 
-	if len(o.deployConfig.ServerIPs)%2 == 0 {
-		return fmt.Errorf("server node must be odd number")
-	}
 	return nil
 }
 
@@ -397,7 +413,18 @@ func (o *UpgradeOptions) needsRole(role string) bool {
 // entrypoint, then the CLI the operator runs from these very nodes.
 var roleOrder = []string{roleServer, roleAgent, roleConsole, roleKcctl}
 
+func (o *UpgradeOptions) targetHosts() []string {
+	hosts := sets.NewString()
+	for _, role := range o.targetRoles() {
+		hosts.Insert(o.hostsForRole(role)...)
+	}
+	return hosts.List()
+}
 func (o *UpgradeOptions) RunUpgrade() error {
+	if err := sudo.CheckHosts(o.targetHosts(), o.targets, o.IOStreams, sshutils.SSHCmdWithSudo); err != nil {
+		return err
+	}
+
 	plan, err := o.buildRolloutPlan()
 	if err != nil {
 		return err
@@ -479,7 +506,7 @@ func (o *UpgradeOptions) appendNode(plan *rolloutPlan, role, host string) error 
 }
 
 func (o *UpgradeOptions) probeNodeArch(host string) (string, error) {
-	result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, "uname -m")
+	result, err := sshutils.SSHCmdWithSudo(o.access(host), host, "uname -m")
 	if err != nil {
 		return "", fmt.Errorf("probe architecture on %s: %w", host, err)
 	}
@@ -501,7 +528,7 @@ func normalizeUnameArch(arch string) (string, error) {
 }
 
 func (o *UpgradeOptions) probeNodeVersion(host, role string) string {
-	result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, fmt.Sprintf("/usr/local/bin/%s version -o json", binaryForRole(role)))
+	result, err := sshutils.SSHCmdWithSudo(o.access(host), host, fmt.Sprintf("/usr/local/bin/%s version -o json", binaryForRole(role)))
 	if err != nil || result.ExitCode != 0 {
 		return ""
 	}
@@ -713,7 +740,7 @@ func (o *UpgradeOptions) fetchPackageFiles(ctx context.Context, artifact *releas
 }
 
 func (o *UpgradeOptions) checkNodeReadiness(node *nodePlan) error {
-	result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, node.host, "df -Pm /usr/local | awk 'NR==2 {print $4}'")
+	result, err := sshutils.SSHCmdWithSudo(o.access(node.host), node.host, "df -Pm /usr/local | awk 'NR==2 {print $4}'")
 	if err != nil {
 		return fmt.Errorf("check disk space on %s: %w", node.host, err)
 	}
@@ -782,11 +809,20 @@ func (o *UpgradeOptions) runRollout(plan *rolloutPlan, fetched map[string]archAr
 			err = fmt.Errorf("unsupported role %q", node.role)
 		}
 		if err != nil {
-			logger.Errorf("upgrade %s on %s failed: %v", node.role, node.host, err)
-			o.restoreNode(node.host, node.role)
+			logger.Errorf("upgrade %s on %s failed: %v (staging directory %s)", node.role, node.host, err, o.stagingDir)
+			var prep *prepareError
+			if errors.As(err, &prep) {
+				return fmt.Errorf("upgrade stopped before replacing %s on %s: %w", node.role, node.host, err)
+			}
+			if rollbackErr := o.restoreNode(node.host, node.role); rollbackErr != nil {
+				return fmt.Errorf("upgrade stopped at %s %s: %w; rollback failed: %w; inspect %s/backup before retrying",
+					node.role, node.host, err, rollbackErr, o.stagingDir)
+			}
 			// Keep the staging dir (and the backup inside it) so the failure
-			// scene stays inspectable; /tmp is cleared on reboot.
-			return fmt.Errorf("upgrade stopped at %s %s: %w; the node was restored to the previous binary, already upgraded nodes were not rolled back", node.role, node.host, err)
+			// scene stays inspectable.
+			return fmt.Errorf("upgrade stopped at %s %s: %w; the node was restored to the previous binary, "+
+				"already upgraded nodes were not rolled back",
+				node.role, node.host, err)
 		}
 		upgraded = append(upgraded, node)
 		logger.Infof("upgraded %s %s to %s", node.role, node.host, o.targetVersion)
@@ -804,22 +840,20 @@ func (o *UpgradeOptions) verifiesPlatform() bool {
 func (o *UpgradeOptions) upgradeNodeBinary(host, role, localPath string) error {
 	binaryName := binaryForRole(role)
 	remoteBin := path.Join("/usr/local/bin", binaryName)
-	backupPath := path.Join(upgradeStagingDir, "backup", binaryName)
-	remotePath := path.Join(upgradeStagingDir, binaryName)
+	backupPath := path.Join(o.stagingDir, "backup", binaryName)
+	remotePath := path.Join(o.stagingDir, binaryName)
 	service := "kc-" + role
 
-	// Keep the first backup taken on this node: a repeated pass (a second
-	// invocation that raced past the skip check) must not replace the
-	// pre-upgrade binary with the already-upgraded one, or restore would
-	// roll forward instead of back.
+	prepare := []string{
+		fmt.Sprintf("mkdir -p %s", path.Join(o.stagingDir, "backup")),
+		fmt.Sprintf("cp -a %s %s", remoteBin, backupPath),
+	}
 	steps := []string{
-		fmt.Sprintf("mkdir -p %s", path.Join(upgradeStagingDir, "backup")),
 		fmt.Sprintf("systemctl stop %s", service),
-		fmt.Sprintf("[ -f %s ] || cp -a %s %s", backupPath, remoteBin, backupPath),
 		fmt.Sprintf("install -m 0755 %s %s", remotePath, remoteBin),
 		fmt.Sprintf("systemctl start %s", service),
 	}
-	return o.uploadAndRun(host, []string{localPath}, steps)
+	return o.uploadAndRun(host, []string{localPath}, prepare, steps)
 }
 
 // upgradeConsoleNode replaces the caddy binary and the kc-console web dist on
@@ -827,122 +861,80 @@ func (o *UpgradeOptions) upgradeNodeBinary(host, role, localPath string) error {
 // whose top-level directory is named kc-console; it is extracted under
 // dist-extract/ to avoid the archive/extracted-dir name clash in staging.
 func (o *UpgradeOptions) upgradeConsoleNode(host string, artifacts archArtifacts) error {
-	backupDir := path.Join(upgradeStagingDir, "backup")
+	backupDir := path.Join(o.stagingDir, "backup")
 	backupCaddy := path.Join(backupDir, consoleBinaryName)
 	backupDist := path.Join(backupDir, "dist.tar")
 	remoteCaddy := path.Join("/usr/local/bin", consoleBinaryName)
-	extractDir := path.Join(upgradeStagingDir, "dist-extract")
-	steps := []string{
+	extractDir := path.Join(o.stagingDir, "dist-extract")
+	prepare := []string{
 		fmt.Sprintf("mkdir -p %s", backupDir),
+		fmt.Sprintf("cp -a %s %s", remoteCaddy, backupCaddy),
+		fmt.Sprintf("tar -cf %s -C /etc/kc-console dist", backupDist),
+	}
+	steps := []string{
 		"systemctl stop kc-console",
-		fmt.Sprintf("[ -f %s ] || cp -a %s %s", backupCaddy, remoteCaddy, backupCaddy),
-		fmt.Sprintf("[ -f %s ] || tar -cf %s -C /etc/kc-console dist", backupDist, backupDist),
-		fmt.Sprintf("install -m 0755 %s %s", path.Join(upgradeStagingDir, consoleBinaryName), remoteCaddy),
-		fmt.Sprintf("rm -rf %s && mkdir -p %s && tar -xf %s -C %s", extractDir, extractDir, path.Join(upgradeStagingDir, consoleDistName), extractDir),
+		fmt.Sprintf("install -m 0755 %s %s", path.Join(o.stagingDir, consoleBinaryName), remoteCaddy),
+		fmt.Sprintf("rm -rf %s && mkdir -p %s && tar -xf %s -C %s", extractDir, extractDir, path.Join(o.stagingDir, consoleDistName), extractDir),
 		fmt.Sprintf("rm -rf /etc/kc-console/dist && cp -a %s/%s /etc/kc-console/dist", extractDir, consoleDistName),
 		"systemctl start kc-console",
 	}
-	return o.uploadAndRun(host, []string{artifacts.caddyPath, artifacts.distPath}, steps)
+	return o.uploadAndRun(host, []string{artifacts.caddyPath, artifacts.distPath}, prepare, steps)
 }
 
 // upgradeKcctlNode swaps /usr/local/bin/kcctl in place; there is no service to
 // restart — the next kcctl invocation picks the binary up.
 func (o *UpgradeOptions) upgradeKcctlNode(host string, artifacts archArtifacts) error {
-	backupPath := path.Join(upgradeStagingDir, "backup", kcctlBinaryName)
+	backupPath := path.Join(o.stagingDir, "backup", kcctlBinaryName)
 	remoteBin := path.Join("/usr/local/bin", kcctlBinaryName)
-	steps := []string{
-		fmt.Sprintf("mkdir -p %s", path.Join(upgradeStagingDir, "backup")),
-		fmt.Sprintf("[ -f %s ] || cp -a %s %s", backupPath, remoteBin, backupPath),
-		fmt.Sprintf("install -m 0755 %s %s", path.Join(upgradeStagingDir, kcctlBinaryName), remoteBin),
+	prepare := []string{
+		fmt.Sprintf("mkdir -p %s", path.Join(o.stagingDir, "backup")),
+		fmt.Sprintf("cp -a %s %s", remoteBin, backupPath),
 	}
-	return o.uploadAndRun(host, []string{artifacts.kcctlPath}, steps)
+	steps := []string{
+		fmt.Sprintf("install -m 0755 %s %s", path.Join(o.stagingDir, kcctlBinaryName), remoteBin),
+	}
+	return o.uploadAndRun(host, []string{artifacts.kcctlPath}, prepare, steps)
 }
 
-// uploadAndRun uploads the fetched files into the staging dir and runs the
-// remote steps, reporting the failing step with its command on error.
-func (o *UpgradeOptions) uploadAndRun(host string, localPaths []string, steps []string) error {
+// Preparation failures leave the running service untouched. In particular,
+// an upload failure must never restore a backup from an earlier invocation.
+type prepareError struct{ error }
+
+func (e *prepareError) Unwrap() error { return e.error }
+
+func (o *UpgradeOptions) uploadAndRun(host string, localPaths, prepare, steps []string) error {
 	for _, localPath := range localPaths {
-		if err := utils.SendPackageV2(o.SSHConfig, localPath, []string{host}, upgradeStagingDir, nil, nil); err != nil {
-			return fmt.Errorf("upload %s to %s: %w", path.Base(localPath), host, err)
+		if err := utils.SendPackageV2(o.access(host), localPath, []string{host}, o.stagingDir, nil, nil); err != nil {
+			return &prepareError{fmt.Errorf("upload %s to %s: %w", path.Base(localPath), host, err)}
 		}
 	}
+	if err := o.runSteps(host, prepare); err != nil {
+		return &prepareError{err}
+	}
+	return o.runSteps(host, steps)
+}
+
+func (o *UpgradeOptions) runSteps(host string, steps []string) error {
 	for i, cmd := range steps {
-		result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, cmd)
-		if err == nil && result.ExitCode != 0 {
-			err = fmt.Errorf("exit %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
-		}
-		if err != nil {
-			return fmt.Errorf("step %d/%d (%s): %w", i+1, len(steps), cmd, err)
+		if _, err := sshutils.SSHCmdWithSudo(o.access(host), host, cmd); err != nil {
+			return fmt.Errorf("step %d/%d: %w", i+1, len(steps), err)
 		}
 	}
 	return nil
 }
 
-func (o *UpgradeOptions) restoreNode(host, role string) {
-	switch role {
-	case roleConsole:
-		o.restoreConsole(host)
-	case roleKcctl:
-		o.restoreKcctl(host)
-	default:
-		o.restoreNodeBinary(host, role)
+func (o *UpgradeOptions) restoreNode(host, role string) error {
+	binary := binaryForRole(role)
+	backupDir := path.Join(o.stagingDir, "backup")
+	steps := []string{fmt.Sprintf("install -m 0755 %s /usr/local/bin/%s", path.Join(backupDir, binary), binary)}
+	if role == roleConsole {
+		dist := path.Join(backupDir, "dist.tar")
+		steps = append(steps, fmt.Sprintf("tar -tf %s >/dev/null && rm -rf /etc/kc-console/dist && tar -xf %s -C /etc/kc-console", dist, dist))
 	}
-}
-
-func (o *UpgradeOptions) restoreNodeBinary(host, role string) {
-	binaryName := binaryForRole(role)
-	backupPath := path.Join(upgradeStagingDir, "backup", binaryName)
-	remoteBin := path.Join("/usr/local/bin", binaryName)
-	service := "kc-" + role
-	for _, cmd := range []string{
-		fmt.Sprintf("install -m 0755 %s %s", backupPath, remoteBin),
-		fmt.Sprintf("systemctl restart %s", service),
-	} {
-		result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, cmd)
-		if err == nil && result.ExitCode != 0 {
-			err = fmt.Errorf("exit %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
-		}
-		if err != nil {
-			logger.Errorf("restore %s on %s failed: %v (backup kept at %s, restore manually)", binaryName, host, err, backupPath)
-			return
-		}
+	if role != roleKcctl {
+		steps = append(steps, "systemctl restart kc-"+role)
 	}
-	logger.Infof("restored previous %s on %s", binaryName, host)
-}
-
-func (o *UpgradeOptions) restoreConsole(host string) {
-	backupCaddy := path.Join(upgradeStagingDir, "backup", consoleBinaryName)
-	backupDist := path.Join(upgradeStagingDir, "backup", "dist.tar")
-	for _, cmd := range []string{
-		// guarded: a failure before the backup steps left nothing to restore
-		fmt.Sprintf("if [ -f %s ]; then install -m 0755 %s /usr/local/bin/%s; fi", backupCaddy, backupCaddy, consoleBinaryName),
-		fmt.Sprintf("if [ -f %s ]; then rm -rf /etc/kc-console/dist && tar -xf %s -C /etc/kc-console; fi", backupDist, backupDist),
-		"systemctl restart kc-console",
-	} {
-		result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, cmd)
-		if err == nil && result.ExitCode != 0 {
-			err = fmt.Errorf("exit %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
-		}
-		if err != nil {
-			logger.Errorf("restore kc-console on %s failed: %v (backups kept at %s and %s, restore manually)", host, err, backupCaddy, backupDist)
-			return
-		}
-	}
-	logger.Infof("restored previous caddy and web dist on %s", host)
-}
-
-func (o *UpgradeOptions) restoreKcctl(host string) {
-	backupPath := path.Join(upgradeStagingDir, "backup", kcctlBinaryName)
-	cmd := fmt.Sprintf("if [ -f %s ]; then install -m 0755 %s /usr/local/bin/%s; fi", backupPath, backupPath, kcctlBinaryName)
-	result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, cmd)
-	if err == nil && result.ExitCode != 0 {
-		err = fmt.Errorf("exit %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
-	}
-	if err != nil {
-		logger.Errorf("restore %s on %s failed: %v (backup kept at %s, restore manually)", kcctlBinaryName, host, err, backupPath)
-		return
-	}
-	logger.Infof("restored previous %s on %s", kcctlBinaryName, host)
+	return o.runSteps(host, steps)
 }
 
 func (o *UpgradeOptions) nodeHealthzOK(host string) bool {
@@ -981,7 +973,7 @@ func (o *UpgradeOptions) waitAgentActive(host string) error {
 	ticker := time.NewTicker(nodeHealthzTick)
 	defer ticker.Stop()
 	for {
-		result, err := sshutils.SSHCmdWithSudo(o.SSHConfig, host, "systemctl is-active kc-agent")
+		result, err := sshutils.SSHCmdWithSudo(o.access(host), host, "systemctl is-active kc-agent")
 		if err == nil && result.ExitCode == 0 && strings.TrimSpace(result.Stdout) == "active" {
 			return nil
 		}
@@ -1044,16 +1036,11 @@ func (o *UpgradeOptions) cleanup(plan *rolloutPlan) error {
 }
 
 func (o *UpgradeOptions) cleanupNodes(nodes []nodePlan) error {
-	hosts := make([]string, 0, len(nodes))
+	hosts := sets.NewString()
 	for _, node := range nodes {
-		hosts = append(hosts, node.host)
+		hosts.Insert(node.host)
 	}
-	if len(hosts) == 0 {
-		return nil
-	}
-	cmd := fmt.Sprintf("rm -rf %s", upgradeStagingDir)
-	if err := sshutils.CmdBatchWithSudo(o.SSHConfig, hosts, cmd, sshutils.DefaultWalk); err != nil {
-		return fmt.Errorf("clean staging dir on upgraded nodes: %w", err)
-	}
-	return nil
+	return sshutils.RunOnHosts("clean upgrade staging", hosts.List(), func(host string) error {
+		return sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(o.access(host), host, "rm -rf "+o.stagingDir))
+	})
 }

@@ -206,18 +206,21 @@ func sendBootstrapAsset(sshConfig *sshutils.SSH, hosts []string, asset bootstrap
 	if strings.TrimSpace(remoteTempDir) == "" {
 		remoteTempDir = config.DefaultPkgPath
 	}
-	remoteFile := filepath.Join(remoteTempDir, filepath.Base(localPath))
+	if !utils.ValidAbsolutePath(remoteTempDir) || filepath.Clean(remoteTempDir) == "/" {
+		return fmt.Errorf("invalid remote package directory %q", remoteTempDir)
+	}
+	remoteFile := sshutils.ShellArg(filepath.Join(remoteTempDir, filepath.Base(localPath)))
 	var hook string
 	if asset.ConsoleArchive {
 		hook = fmt.Sprintf("rm -rf %s && mkdir -p %s && tar -xf %s -C %s && test -d %s",
-			filepath.Join(remoteTempDir, "kc", "kc-console"),
-			filepath.Join(remoteTempDir, "kc"),
+			sshutils.ShellArg(filepath.Join(remoteTempDir, "kc", "kc-console")),
+			sshutils.ShellArg(filepath.Join(remoteTempDir, "kc")),
 			remoteFile,
-			filepath.Join(remoteTempDir, "kc"),
-			filepath.Join(remoteTempDir, "kc", "kc-console"),
+			sshutils.ShellArg(filepath.Join(remoteTempDir, "kc")),
+			sshutils.ShellArg(filepath.Join(remoteTempDir, "kc", "kc-console")),
 		)
 	} else {
-		hook = fmt.Sprintf("mkdir -p /usr/lib/systemd/system && install -m 0755 %s %s", remoteFile, asset.RemotePath)
+		hook = fmt.Sprintf("mkdir -p /usr/lib/systemd/system && install -m 0755 %s %s", remoteFile, sshutils.ShellArg(asset.RemotePath))
 	}
 	if err := utils.SendPackageV2WithTempDir(sshConfig, localPath, hosts, remoteTempDir, nil, &hook, remoteTempDir); err != nil {
 		return fmt.Errorf("send bootstrap asset %s: %w", asset.Name, err)

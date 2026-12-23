@@ -19,17 +19,65 @@
 package sshutils
 
 import (
+	"fmt"
+	"net"
 	"os/exec"
+	"strconv"
+	"strings"
 )
 
-// SSHToCmd if caller don't provide enough config for run ssh cmd，change to run cmd by os.exec on localhost.
-// for aio deploy now.
-func SSHToCmd(sshConfig *SSH, host string) bool {
+func (s *SSH) HasCredentials() bool {
+	return s != nil && (s.Password != "" || s.PkFile != "" || s.PrivateKey != "")
+}
 
-	ret := host == "" ||
-		sshConfig == nil ||
-		sshConfig != nil && sshConfig.User == "" || (sshConfig.Password == "" && sshConfig.PkFile == "" && sshConfig.PrivateKey == "")
-	return ret
+// IsLocalNode only accepts loopback or a literal address assigned to this machine.
+func IsLocalNode(host string) bool {
+	ip := net.ParseIP(host)
+	if host == "localhost" || ip.IsLoopback() {
+		return true
+	}
+	if ip == nil {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if n, ok := addr.(*net.IPNet); ok && ip.Equal(n.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+// SSHToCmd preserves the explicit (nil, "") local command convention.
+// A missing credential alone must never redirect a named remote host to local execution.
+func SSHToCmd(s *SSH, host string) bool {
+	s = s.ForHost(host)
+	return s == nil && host == "" || (s == nil || !s.Remote) && !s.HasCredentials() && IsLocalNode(host)
+}
+
+func (s *SSH) ValidateTarget(host string) error {
+	s = s.ForHost(host)
+	if strings.TrimSpace(host) == "" {
+		return fmt.Errorf("empty target node")
+	}
+	if SSHToCmd(s, host) {
+		return nil
+	}
+	if !s.HasCredentials() {
+		return fmt.Errorf("node %s requires SSH credentials (use --pk-file or --passwd)", host)
+	}
+	_, port, err := net.SplitHostPort(s.addrReformat(host))
+	n, parseErr := strconv.Atoi(port)
+	if err != nil || parseErr != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("invalid SSH address for node %s (port %q)", host, port)
+	}
+	if strings.TrimSpace(s.User) == "" {
+		return fmt.Errorf("node %s requires an SSH user", host)
+	}
+	return nil
 }
 
 func ExtraExitCode(err error) (bool, int) {

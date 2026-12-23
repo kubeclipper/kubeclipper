@@ -19,17 +19,37 @@
 package sshutils
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/pkg/errors"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+var (
+	ErrLoginPassword = errors.New("SSH password authentication failed")
+	ErrKeyPassword   = errors.New("private key passphrase missing or incorrect")
 )
 
 type SSH struct {
+	HostKey string `json:"-" yaml:"-"`
+	// The preflight uses a private copy, then retains the fingerprint for later logins.
+	RememberCredentials bool `json:"-" yaml:"-"`
+	RecordHostKey       bool `json:"-" yaml:"-"`
+	// Batch execution resolves credentials before opening a connection or file stream.
+	targets      map[string]*SSH
+	PasswordFile string `json:"-" yaml:"-"`
+	Remote       bool   `json:"-" yaml:"-"`
+	// SudoPassword is populated by the interactive precheck, never serialized or used for SSH login.
+	SudoPassword     string `json:"-" yaml:"-"`
+	SudoPasswordFile string `json:"-" yaml:"-"`
+
 	User              string         `json:"user" yaml:"user,omitempty"`
 	Password          string         `json:"password" yaml:"password,omitempty"`
 	Port              int            `json:"port" yaml:"port,omitempty"`
@@ -37,6 +57,18 @@ type SSH struct {
 	PrivateKey        string         `json:"privateKey" yaml:"privateKey,omitempty"`
 	PkPassword        string         `json:"pkPassword" yaml:"pkPassword,omitempty"`
 	ConnectionTimeout *time.Duration `json:"connectionTimeout,omitempty" yaml:"connectionTimeout,omitempty"`
+}
+
+func ForHosts(targets map[string]*SSH) *SSH { return &SSH{targets: targets} }
+
+func (s *SSH) ForHost(host string) *SSH {
+	if s != nil && s.targets != nil {
+		if target := s.targets[host]; target != nil {
+			return target
+		}
+		return &SSH{Remote: true}
+	}
+	return s
 }
 
 func NewSSH() *SSH {
@@ -52,61 +84,115 @@ func (ss *SSH) NewClient(host string) (*ssh.Client, error) {
 
 // Resolve key material and defaults on a copy. Multiple hosts share the caller’s SSH settings.
 func (shared *SSH) connect(host string) (*ssh.Client, error) {
+	return shared.connectContext(context.Background(), host)
+}
+
+func (shared *SSH) connectContext(ctx context.Context, host string) (*ssh.Client, error) {
+	shared = shared.ForHost(host)
+	if shared == nil || !shared.HasCredentials() {
+		return nil, fmt.Errorf("node %s requires SSH credentials", host)
+	}
+	if err := shared.ValidateTarget(host); err != nil {
+		return nil, err
+	}
 	ss := *shared
-	var (
-		pkData []byte
-		err    error
-	)
+	auth, err := ss.loginMethods()
+	if err != nil {
+		return nil, err
+	}
+	// Use the SSH library's default cipher negotiation.
+	timeout := time.Minute
+	if ss.ConnectionTimeout != nil && *ss.ConnectionTimeout > 0 {
+		timeout = *ss.ConnectionTimeout
+	}
+	cb, err := shared.hostKeyCallback()
+	if err != nil {
+		return nil, err
+	}
+	clientConfig := &ssh.ClientConfig{User: ss.User, Auth: auth, Timeout: timeout, HostKeyCallback: cb}
+	addr := ss.addrReformat(host)
+	// Bound the handshake as well as the TCP dial. A peer can accept a
+	// connection without ever sending its SSH banner.
+	dialCtx, cancel := context.WithTimeout(ctx, clientConfig.Timeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, clientConfig)
+	if !stop() || dialCtx.Err() != nil {
+		_ = conn.Close()
+		return nil, dialCtx.Err()
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "ssh: handshake failed: ssh: unable to authenticate") {
+			if ss.Password != "" && strings.Contains(err.Error(), " password]") {
+				return nil, ErrLoginPassword
+			}
+			err = fmt.Errorf("SSH authentication failed for %s@%s; check user and authorized keys", ss.User, host)
+		}
+		return nil, err
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+func (ss *SSH) loginMethods() ([]ssh.AuthMethod, error) {
+	key := ss.PrivateKey
 	if ss.PkFile != "" {
-		pkData, err = os.ReadFile(ss.PkFile)
+		pkData, err := os.ReadFile(ss.PkFile)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("privatekey %s not exists", ss.PkFile)
 			}
 			return nil, errors.WithMessage(err, "read private key")
 		}
-		ss.PrivateKey = string(pkData)
+		key = string(pkData)
 	}
-	auth, err := ss.sshAuthMethod(ss.Password, ss.PrivateKey, ss.PkPassword)
+	auth, err := ss.sshAuthMethod(ss.Password, key, ss.PkPassword)
 	if err != nil {
 		if strings.Contains(err.Error(), "ssh: no key found") {
 			return nil, fmt.Errorf("privatekey %s invalid", ss.PkFile)
 		}
-		if err == x509.IncorrectPasswordError {
-			return nil, fmt.Errorf("privatekey %s password incorrect", ss.PkFile)
+		var missing *ssh.PassphraseMissingError
+		if errors.Is(err, x509.IncorrectPasswordError) || errors.As(err, &missing) {
+			return nil, fmt.Errorf("%s: %w", ss.PkFile, ErrKeyPassword)
 		}
 		return nil, errors.WithMessage(err, "get auth method")
 	}
-	config := ssh.Config{
-		Ciphers: []string{"aes128-ctr", "aes192-ctr", "aes256-ctr", "aes128-gcm@openssh.com",
-			"arcfour256", "arcfour128", "aes128-cbc", "3des-cbc", "aes192-cbc", "aes256-cbc"},
-	}
-	DefaultTimeout := time.Duration(1) * time.Minute
-	if ss.ConnectionTimeout == nil {
-		ss.ConnectionTimeout = &DefaultTimeout
-	}
-	clientConfig := &ssh.ClientConfig{
-		User:            ss.User,
-		Auth:            auth,
-		Timeout:         *ss.ConnectionTimeout,
-		Config:          config,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-	}
+	return auth, nil
+}
 
-	addr := ss.addrReformat(host)
-	client, err := ssh.Dial("tcp", addr, clientConfig)
-	if err != nil {
-		if strings.Contains(err.Error(), "ssh: handshake failed: ssh: unable to authenticate") {
-			err = fmt.Errorf("ssh to %s@%s failed,please check user、password or privatekey", ss.User, host)
+func (ss *SSH) hostKeyCallback() (ssh.HostKeyCallback, error) {
+	var verify ssh.HostKeyCallback
+	if file := os.Getenv("KC_SSH_KNOWN_HOSTS"); file != "" {
+		var err error
+		verify, err = knownhosts.New(file)
+		if err != nil {
+			return nil, fmt.Errorf("read KC_SSH_KNOWN_HOSTS: %w", err)
 		}
-		return nil, err
 	}
-	return client, nil
+	return func(name string, addr net.Addr, key ssh.PublicKey) error {
+		if verify != nil {
+			if err := verify(name, addr, key); err != nil {
+				return err
+			}
+		}
+		fingerprint := ssh.FingerprintSHA256(key)
+		if ss.HostKey != "" && fingerprint != ss.HostKey {
+			return fmt.Errorf("SSH host key changed on %s; verify the host before updating ssh.yaml", name)
+		}
+		// Pin the first observed key for the remaining connections after preflight.
+		if ss.RecordHostKey && ss.HostKey == "" {
+			ss.HostKey = fingerprint
+		}
+		return nil
+	}, nil
 }
 
 func (ss *SSH) addrReformat(host string) string {
-	if !strings.Contains(host, ":") {
-		host = fmt.Sprintf("%s:%d", host, ss.Port)
+	if net.ParseIP(host) != nil || !strings.Contains(host, ":") {
+		return net.JoinHostPort(host, fmt.Sprint(ss.Port))
 	}
 	return host
 }
