@@ -203,7 +203,13 @@ kcctl get nodes
 kcctl doctor
 ```
 
-如需指定初始管理员密码，安装时用 `kcctl deploy --initial-password-file ./admin.secret`。文件仅含一行 8 到 16 个字符的密码，包含大写字母、小写字母和数字。请限制文件的读取权限。
+如需自定义初始管理员密码，请在首次部署时使用以下命令。
+
+```bash
+kcctl deploy --initial-password-file ./admin.secret
+```
+
+请限制密码文件的读取权限。文件只写一行，密码长度为 8 到 16 个字符，须包含大写字母、小写字母和数字。
 
 多机部署时分别列出 Server 和 Agent。同一地址出现在两组参数里表示混部。以下命令只在管理机校验参数。确认角色、网卡规则和端口后，去掉 `--dry-run` 执行安装。
 
