@@ -21,6 +21,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -209,6 +210,9 @@ func (s *APIServer) Run(stopCh <-chan struct{}) (err error) {
 		err = s.Server.ListenAndServeTLS("", "")
 	} else {
 		err = s.Server.ListenAndServe()
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
 	}
 
 	return err

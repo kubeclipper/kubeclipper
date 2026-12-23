@@ -11,10 +11,13 @@
 package server
 
 import (
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/mfa"
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/oauth"
+	"github.com/kubeclipper/kubeclipper/pkg/server/config"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/cache"
 )
 
@@ -40,5 +43,23 @@ func TestMFAProviderFactoriesRegistered(t *testing.T) {
 	}
 	if _, err := mfa.GetProvider("fake_sms"); err != nil {
 		t.Fatalf("fake_sms provider is not registered: %v", err)
+	}
+}
+
+func TestAPIServerShutdown(t *testing.T) {
+	stop := make(chan struct{})
+	close(stop)
+	s := &APIServer{Server: &http.Server{Addr: "127.0.0.1:0", ReadHeaderTimeout: time.Second}, Config: &config.Config{}}
+	if err := s.Run(stop); err != nil {
+		t.Fatalf("normal shutdown: %v", err)
+	}
+}
+
+func TestAPIServerListenError(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	s := &APIServer{Server: &http.Server{Addr: "127.0.0.1:65536", ReadHeaderTimeout: time.Second}, Config: &config.Config{}}
+	if err := s.Run(stop); err == nil {
+		t.Fatal("expected invalid port to fail")
 	}
 }
