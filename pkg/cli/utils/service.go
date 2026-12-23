@@ -83,7 +83,7 @@ func WaitAgent(ss *sshutils.SSH, host string, port int, timeout time.Duration) e
 			return err
 		}
 		if ParseListeners(output)[port] {
-			return sshutils.DefaultWalk(sshutils.SSHCmdContext(ctx, ss, host, "systemctl is-active --quiet kc-agent"))
+			return sshutils.DefaultWalk(sshutils.SSHCmdWithSudoContext(ctx, ss, host, "systemctl is-active --quiet kc-agent"))
 		}
 		select {
 		case <-ctx.Done():

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -46,6 +47,25 @@ func checkRemoteFailure(s *sshutils.SSH, host string) {
 	fmt.Println("PASS remote exit status, timeout and subsequent command")
 }
 
+// Use sshd's real listener and model a minimal system where only root can
+// query systemd. The probe runs inside the disposable SSH fixture.
+func checkAgentReadiness(s *sshutils.SSH, host string, port int) {
+	const systemctl = "/usr/local/bin/systemctl"
+	const script = `#!/bin/sh
+[ "$*" = "is-active --quiet kc-agent" ] || exit 2
+[ "$(id -u)" = 0 ] || exit 1
+[ ! -f /root/agent-inactive ] || exit 3
+`
+	check(os.WriteFile(systemctl, []byte(script), 0755))
+	defer os.Remove(systemctl)
+	check(utils.WaitAgent(s, host, port, 10*time.Second))
+	check(os.WriteFile("/root/agent-inactive", nil, 0600))
+	if err := utils.WaitAgent(s, host, port, 10*time.Second); err == nil {
+		panic("accepted inactive agent with an open port")
+	}
+	fmt.Println("PASS privileged agent readiness and inactive service rejection")
+}
+
 func main() {
 	h := "127.0.0.1"
 	for _, user := range []string{"free", "pw", "no", "cached", "bad"} {
@@ -77,6 +97,7 @@ func main() {
 			panic(result.Stdout)
 		}
 		if user == "pw" {
+			checkAgentReadiness(s, h, login.Port)
 			checkRemoteFailure(s, h)
 		}
 		data := strings.Repeat("data\n\x00$(abc)\xff&&", 120000)
