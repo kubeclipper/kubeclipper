@@ -45,6 +45,7 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
 
+	"github.com/fatih/color"
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/uuid"
 	"github.com/sethvargo/go-password/password"
@@ -79,6 +80,17 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/utils/preflight"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
+
+const deploymentBanner = `
+ _   __      _          _____ _ _
+| | / /     | |        /  __ \ (_)
+| |/ / _   _| |__   ___| /  \/ |_ _ __  _ __   ___ _ __
+|    \| | | | '_ \ / _ \ |   | | | '_ \| '_ \ / _ \ '__|
+| |\  \ |_| | |_) |  __/ \__/\ | | |_) | |_) |  __/ |
+\_| \_/\__,_|_.__/ \___|\____/_|_| .__/| .__/ \___|_|
+                                 | |   | |
+                                 |_|   |_|
+        repository: github.com/kubeclipper`
 
 const (
 	kcServerClientIdentity        = "system:kc-server"
@@ -810,7 +822,8 @@ func (d *DeployOptions) RunDeploy() error {
 	if d.Out != nil {
 		fmt.Fprintf(
 			d.Out,
-			"Deployment complete. API https://%s:%d\nCheck the platform with kcctl get servers, kcctl get nodes and kcctl doctor.\n",
+			"%s\nDeployment complete. API https://%s:%d\nCheck the platform with kcctl get servers, kcctl get nodes and kcctl doctor.\n",
+			color.New(color.Bold, color.BgBlack, color.FgCyan).Sprint(deploymentBanner),
 			d.deployment.ServerIPs[0],
 			d.deployment.ServerPort,
 		)
