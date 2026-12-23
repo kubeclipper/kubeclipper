@@ -470,5 +470,7 @@ func TestUpgradePreparationFailureDoesNotRunReplacement(t *testing.T) {
 	require.NoFileExists(t, marker)
 	err = o.uploadAndRun("127.0.0.1", nil, nil, []string{"exit 19"})
 	require.Error(t, err)
-	require.False(t, errors.As(err, &prep))
+	if errors.As(err, &prep) {
+		t.Fatal("execution error classified as preparation failure")
+	}
 }

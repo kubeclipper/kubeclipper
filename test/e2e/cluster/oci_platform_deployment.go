@@ -14,7 +14,7 @@ import (
 
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
-	yamlv2 "gopkg.in/yaml.v2"
+
 	kubev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -64,8 +64,8 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	Expect(err).NotTo(HaveOccurred())
 	data, err := os.ReadFile(configPath)
 	Expect(err).NotTo(HaveOccurred())
-	var input options.DeployConfig
-	Expect(yamlv2.Unmarshal(data, &input)).To(Succeed())
+	input := options.DeployConfig{Config: configPath}
+	Expect(input.Complete()).To(Succeed())
 	Expect(input.ServerIPs).To(HaveLen(1))
 	Expect(input.PackageRegistry).NotTo(BeEmpty())
 	Expect(input.SSHConfig).NotTo(BeNil())

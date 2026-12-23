@@ -492,9 +492,10 @@ func (c *DeployConfig) AddFlags(flags *pflag.FlagSet) {
 
 func AddFlagsToSSH(ssh *sshutils.SSH, flags *pflag.FlagSet) {
 	flags.StringVarP(&ssh.User, "user", "u", ssh.User, "SSH user for remote nodes")
-	flags.StringVar(&ssh.SudoPasswordFile, "sudo-password-file", "", "Read the remote sudo password from this local file (defaults to the SSH password)")
+	flags.StringVar(&ssh.SudoPasswordFile, "sudo-password-file", "",
+		"Read the remote sudo password from this local file (defaults to the SSH password)")
 	flags.StringVar(&ssh.Password, "passwd", ssh.Password, "SSH password for remote nodes")
-	flags.IntVar(&ssh.Port, "ssh-port", 22, "SSH port for remote nodes")
+	flags.IntVar(&ssh.Port, "ssh-port", defaultSSHPort, "SSH port for remote nodes")
 	flags.StringVar(&ssh.PkFile, "pk-file", ssh.PkFile, "SSH private key file for remote nodes")
 	flags.StringVar(&ssh.PkPassword, "pk-passwd", ssh.PkPassword, "Passphrase for the SSH private key")
 }

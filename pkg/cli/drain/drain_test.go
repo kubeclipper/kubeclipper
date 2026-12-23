@@ -4,10 +4,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
-	"github.com/stretchr/testify/require"
 )
 
 func TestForceDrainStopsOnSSHFailure(t *testing.T) {

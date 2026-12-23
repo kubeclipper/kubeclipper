@@ -19,13 +19,16 @@
 package sshutils
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
 )
 
 func MD5FromLocal(localPath string) (string, error) {
-	output, err := exec.Command("md5sum", "--", localPath).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), transferTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "md5sum", "--", localPath).Output()
 	if err != nil {
 		return "", fmt.Errorf("checksum %s: %w", localPath, err)
 	}

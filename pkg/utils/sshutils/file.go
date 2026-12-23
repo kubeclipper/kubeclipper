@@ -75,15 +75,17 @@ fi
 chmod "$mode" "$tmp"
 mv -fT -- "$tmp" "$dest"`
 
+const transferTimeout = 30 * time.Minute
+
 func (s *SSH) installStream(host, dest, mode string, src io.Reader, size int64, sum string, privileged bool) error {
 	if !path.IsAbs(dest) || dest == "/" || path.Clean(dest) != dest || strings.ContainsAny(dest, "\x00\r\n") {
 		return fmt.Errorf("invalid installation path %q", dest)
 	}
 	args := []string{dest, path.Dir(dest), mode, fmt.Sprint(size), sum}
-	cmd := "sh -c " + ShellArg(installScript) + " sh"
-	for _, arg := range args {
-		cmd += " " + ShellArg(arg)
+	for i, arg := range args {
+		args[i] = ShellArg(arg)
 	}
+	cmd := "sh -c " + ShellArg(installScript) + " sh " + strings.Join(args, " ")
 	if err := s.stream(host, cmd, src, io.Discard, privileged); err != nil {
 		return fmt.Errorf("install %s on %s: %w", dest, host, err)
 	}
@@ -91,7 +93,7 @@ func (s *SSH) installStream(host, dest, mode string, src io.Reader, size int64, 
 }
 
 func (s *SSH) stream(host, cmd string, input io.Reader, output io.Writer, privileged bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), transferTimeout)
 	defer cancel()
 	s = s.ForHost(host)
 	if SSHToCmd(s, host) {

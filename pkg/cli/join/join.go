@@ -151,7 +151,7 @@ func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 		Long:                  longDescription,
 		Example:               joinExample,
 		Args:                  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := o.Complete(); err != nil {
 				return err
 			}

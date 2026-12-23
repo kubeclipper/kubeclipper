@@ -96,65 +96,20 @@ func (shared *SSH) connectContext(ctx context.Context, host string) (*ssh.Client
 		return nil, err
 	}
 	ss := *shared
-	var (
-		pkData []byte
-		err    error
-	)
-	if ss.PkFile != "" {
-		pkData, err = os.ReadFile(ss.PkFile)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, fmt.Errorf("privatekey %s not exists", ss.PkFile)
-			}
-			return nil, errors.WithMessage(err, "read private key")
-		}
-		ss.PrivateKey = string(pkData)
-	}
-	auth, err := ss.sshAuthMethod(ss.Password, ss.PrivateKey, ss.PkPassword)
+	auth, err := ss.loginMethods()
 	if err != nil {
-		if strings.Contains(err.Error(), "ssh: no key found") {
-			return nil, fmt.Errorf("privatekey %s invalid", ss.PkFile)
-		}
-		var missing *ssh.PassphraseMissingError
-		if errors.Is(err, x509.IncorrectPasswordError) || errors.As(err, &missing) {
-			return nil, fmt.Errorf("%s: %w", ss.PkFile, ErrKeyPassword)
-		}
-		return nil, errors.WithMessage(err, "get auth method")
+		return nil, err
 	}
 	// Use the SSH library's default cipher negotiation.
 	timeout := time.Minute
 	if ss.ConnectionTimeout != nil && *ss.ConnectionTimeout > 0 {
 		timeout = *ss.ConnectionTimeout
 	}
-	// Keep the existing trust policy for installations without a managed
-	// known_hosts file. An explicitly configured trust file always fails closed.
-	verify := ssh.InsecureIgnoreHostKey()
-	if file := os.Getenv("KC_SSH_KNOWN_HOSTS"); file != "" {
-		verify, err = knownhosts.New(file)
-		if err != nil {
-			return nil, fmt.Errorf("read KC_SSH_KNOWN_HOSTS: %w", err)
-		}
+	cb, err := shared.hostKeyCallback()
+	if err != nil {
+		return nil, err
 	}
-	clientConfig := &ssh.ClientConfig{
-		User:    ss.User,
-		Auth:    auth,
-		Timeout: timeout,
-		HostKeyCallback: func(name string, addr net.Addr, key ssh.PublicKey) error {
-			if err := verify(name, addr, key); err != nil {
-				return err
-			}
-			fingerprint := ssh.FingerprintSHA256(key)
-			if ss.HostKey != "" && fingerprint != ss.HostKey {
-				return fmt.Errorf("SSH host key changed on %s; verify the host before updating ssh.yaml", name)
-			}
-			if ss.RecordHostKey && ss.HostKey == "" {
-				ss.HostKey = fingerprint
-				shared.HostKey = fingerprint
-			}
-			return nil
-		},
-	}
-
+	clientConfig := &ssh.ClientConfig{User: ss.User, Auth: auth, Timeout: timeout, HostKeyCallback: cb}
 	addr := ss.addrReformat(host)
 	// Bound the handshake as well as the TCP dial. A peer can accept a
 	// connection without ever sending its SSH banner.
@@ -180,6 +135,59 @@ func (shared *SSH) connectContext(ctx context.Context, host string) (*ssh.Client
 		return nil, err
 	}
 	return ssh.NewClient(c, chans, reqs), nil
+}
+
+func (ss *SSH) loginMethods() ([]ssh.AuthMethod, error) {
+	key := ss.PrivateKey
+	if ss.PkFile != "" {
+		pkData, err := os.ReadFile(ss.PkFile)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf("privatekey %s not exists", ss.PkFile)
+			}
+			return nil, errors.WithMessage(err, "read private key")
+		}
+		key = string(pkData)
+	}
+	auth, err := ss.sshAuthMethod(ss.Password, key, ss.PkPassword)
+	if err != nil {
+		if strings.Contains(err.Error(), "ssh: no key found") {
+			return nil, fmt.Errorf("privatekey %s invalid", ss.PkFile)
+		}
+		var missing *ssh.PassphraseMissingError
+		if errors.Is(err, x509.IncorrectPasswordError) || errors.As(err, &missing) {
+			return nil, fmt.Errorf("%s: %w", ss.PkFile, ErrKeyPassword)
+		}
+		return nil, errors.WithMessage(err, "get auth method")
+	}
+	return auth, nil
+}
+
+func (ss *SSH) hostKeyCallback() (ssh.HostKeyCallback, error) {
+	var verify ssh.HostKeyCallback
+	if file := os.Getenv("KC_SSH_KNOWN_HOSTS"); file != "" {
+		var err error
+		verify, err = knownhosts.New(file)
+		if err != nil {
+			return nil, fmt.Errorf("read KC_SSH_KNOWN_HOSTS: %w", err)
+		}
+	}
+	return func(name string, addr net.Addr, key ssh.PublicKey) error {
+		if verify != nil {
+			if err := verify(name, addr, key); err != nil {
+				return err
+			}
+		}
+		fingerprint := ssh.FingerprintSHA256(key)
+		if ss.HostKey != "" && fingerprint != ss.HostKey {
+			return fmt.Errorf("SSH host key changed on %s; verify the host before updating ssh.yaml", name)
+		}
+		// Pin the first observed key for the remaining connections after preflight.
+		if ss.RecordHostKey && ss.HostKey == "" {
+			ss.HostKey = fingerprint
+		}
+		return nil
+	}, nil
 }
 
 func (ss *SSH) addrReformat(host string) string {

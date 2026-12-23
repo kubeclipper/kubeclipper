@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/require"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
@@ -67,9 +68,13 @@ func TestJoinUsesSeparateLoginsAndKeepsAIO(t *testing.T) {
 	if err := o.resolveAccess(nil); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := o.sshConfig.ForHost("192.0.2.1"), o.sshConfig.ForHost("192.0.2.2"); a.User != "ops" || a.Port != 22 || a.PkFile != "/key1" || b.User != "admin" || b.Port != 2222 || b.PkFile != "/key2" {
-		t.Fatal("mixed node credentials")
-	}
+	a, b := o.sshConfig.ForHost("192.0.2.1"), o.sshConfig.ForHost("192.0.2.2")
+	require.Equal(t, "ops", a.User)
+	require.Equal(t, 22, a.Port)
+	require.Equal(t, "/key1", a.PkFile)
+	require.Equal(t, "admin", b.User)
+	require.Equal(t, 2222, b.Port)
+	require.Equal(t, "/key2", b.PkFile)
 	flags := pflag.NewFlagSet("join", pflag.ContinueOnError)
 	o.sshFlags.AddFlags(flags)
 	if err := flags.Parse([]string{"--pk-file", "key3", "--user", "alice", "--pk-passwd", "hiddenPhrase"}); err != nil {

@@ -87,8 +87,9 @@ func (s *SSH) copyFile(bar *mpb.Bar, host, src, dest, sum string, privileged boo
 // DownloadSudo streams protected files out of the remote process without
 // moving a local path on the remote machine or logging file contents.
 func (s *SSH) DownloadSudo(host, dest, src string) error {
+	const privateDirMode = 0700
 	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, privateDirMode); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".kc-download-*")

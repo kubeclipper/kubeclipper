@@ -65,70 +65,21 @@ func CheckHosts(hosts []string, access map[string]*sshutils.SSH, streams options
 func checkHosts(hosts []string, access map[string]*sshutils.SSH, run sshutils.SSHRunCmd, ask func(string) (string, error)) error {
 	// A rejected replacement must not overwrite either the live or persisted credentials.
 	candidates := make([]sshutils.SSH, len(hosts))
-	probe := func(i int, host string) error {
-		s := &candidates[i]
-		if err := s.ValidateTarget(host); err != nil {
-			return err
-		}
-		result, err := run(s, host, "id -u")
-		if err = sshutils.DefaultWalk(result, err); err != nil {
-			if s.User != "root" && result.ExitCode > 0 && sudoRejected(result.Stderr) {
-				return fmt.Errorf("%w: %v", errSudoPassword, err)
-			}
-			return err
-		}
-		if strings.TrimSpace(result.Stdout) != "0" {
-			return fmt.Errorf("expected effective UID 0, got %q", strings.TrimSpace(result.Stdout))
-		}
-		return nil
-	}
 	failures := sshutils.HostErrorsIndexed(hosts, func(i int, host string) error {
 		if access[host] == nil {
 			return fmt.Errorf("missing connection settings")
 		}
 		candidates[i] = *access[host]
 		candidates[i].RecordHostKey = true
-		return probe(i, host)
+		return probeHost(&candidates[i], host, run)
 	})
 	var updates []string
-	for i, err := range failures {
+	for i, failure := range failures {
 		host := hosts[i]
 		s := &candidates[i]
-		tries := map[string]int{}
-		for err != nil {
-			var label, flag string
-			switch {
-			case errors.Is(err, sshutils.ErrLoginPassword):
-				label, flag = "SSH password", "--passwd"
-			case errors.Is(err, sshutils.ErrKeyPassword):
-				label, flag = "Private key passphrase", "--pk-passwd"
-			case errors.Is(err, errSudoPassword):
-				label, flag = "Sudo password", "--sudo-password-file"
-			}
-			if flag == "" {
-				break
-			}
-			if ask == nil || tries[flag] >= 2 {
-				err = fmt.Errorf("%w (provide %s to replace the credential)", err, flag)
-				break
-			}
-			tries[flag]++
-			value, readErr := ask(fmt.Sprintf("%s for %s@%s (required or rejected, %d/2): ", label, s.User, host, tries[flag]))
-			if readErr != nil {
-				return fmt.Errorf("read %s: %w", label, readErr)
-			}
-			if value == "" {
-				return fmt.Errorf("%s entry cancelled for %s", label, host)
-			}
-			switch flag {
-			case "--passwd":
-				s.Password, s.PasswordFile = value, ""
-			case "--pk-passwd":
-				s.PkPassword = value
-			case "--sudo-password-file":
-				s.SudoPassword, s.SudoPasswordFile = value, ""
-			}
-			err = probe(i, host)
+		prompted, err := retryCredentials(s, host, run, ask, failure)
+		if errors.Is(err, errPromptCanceled) {
+			return err
 		}
 		if err != nil {
 			failures[i] = fmt.Errorf("node %s, check sudo: %w", host, err)
@@ -137,7 +88,7 @@ func checkHosts(hosts []string, access map[string]*sshutils.SSH, run sshutils.SS
 		failures[i] = nil
 		s.RecordHostKey = false
 		*access[host] = *s
-		if len(tries) > 0 || s.RememberCredentials {
+		if prompted || s.RememberCredentials {
 			updates = append(updates, host)
 		}
 	}
@@ -149,6 +100,65 @@ func checkHosts(hosts []string, access map[string]*sshutils.SSH, run sshutils.SS
 	return errors.Join(failures...)
 }
 
+func probeHost(s *sshutils.SSH, host string, run sshutils.SSHRunCmd) error {
+	if err := s.ValidateTarget(host); err != nil {
+		return err
+	}
+	result, err := run(s, host, "id -u")
+	if err = sshutils.DefaultWalk(result, err); err != nil {
+		if s.User != "root" && result.ExitCode > 0 && sudoRejected(result.Stderr) {
+			return fmt.Errorf("%w: %w", errSudoPassword, err)
+		}
+		return err
+	}
+	if strings.TrimSpace(result.Stdout) != "0" {
+		return fmt.Errorf("expected effective UID 0, got %q", strings.TrimSpace(result.Stdout))
+	}
+	return nil
+}
+
+func retryCredentials(s *sshutils.SSH, host string, run sshutils.SSHRunCmd,
+	ask func(string) (string, error), err error) (bool, error) {
+	tries := map[string]int{}
+	for err != nil {
+		var label, flag string
+		switch {
+		case errors.Is(err, sshutils.ErrLoginPassword):
+			label, flag = "SSH password", "--passwd"
+		case errors.Is(err, sshutils.ErrKeyPassword):
+			label, flag = "Private key passphrase", "--pk-passwd"
+		case errors.Is(err, errSudoPassword):
+			label, flag = "Sudo password", "--sudo-password-file"
+		}
+		if flag == "" {
+			break
+		}
+		if ask == nil || tries[flag] >= 2 {
+			err = fmt.Errorf("%w (provide %s to replace the credential)", err, flag)
+			break
+		}
+		tries[flag]++
+		value, readErr := ask(fmt.Sprintf("%s for %s@%s (required or rejected, %d/2): ", label, s.User, host, tries[flag]))
+		if readErr != nil {
+			return false, fmt.Errorf("%w: read %s: %w", errPromptCanceled, label, readErr)
+		}
+		if value == "" {
+			return false, fmt.Errorf("%s %w for %s", label, errPromptCanceled, host)
+		}
+		switch flag {
+		case "--passwd":
+			s.Password, s.PasswordFile = value, ""
+		case "--pk-passwd":
+			s.PkPassword = value
+		case "--sudo-password-file":
+			s.SudoPassword, s.SudoPasswordFile = value, ""
+		}
+		err = probeHost(s, host, run)
+	}
+	return len(tries) > 0, err
+}
+
+var errPromptCanceled = errors.New("entry canceled")
 var errSudoPassword = errors.New("sudo password required or rejected")
 
 func sudoRejected(stderr string) bool {
@@ -180,10 +190,10 @@ func MultiNICError(name string, sshConfig *sshutils.SSH, streams options.IOStrea
 			return fmt.Errorf("detect network interfaces on %s: %w", host, err)
 		}
 		var names []string
-		for _, line := range strings.Split(result.Stdout, "\n") {
+		for line := range strings.SplitSeq(result.Stdout, "\n") {
 			if fields := strings.SplitN(line, ": ", 3); len(fields) >= 2 {
-				name, _, _ := strings.Cut(fields[1], "@")
-				names = append(names, name)
+				iface, _, _ := strings.Cut(fields[1], "@")
+				names = append(names, iface)
 			}
 		}
 		multi[i] = len(filterLogicIface(names)) > 1

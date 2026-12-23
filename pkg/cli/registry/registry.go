@@ -187,7 +187,7 @@ func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 		Long:                  deployLongDescription,
 		Example:               deployExample,
 		Args:                  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			o.trackChangedFlags(cmd)
 			if err := o.Complete(cmd); err != nil {
 				return err
@@ -227,7 +227,7 @@ func NewCmdRegistryClean(o *RegistryOptions) *cobra.Command {
 		Long:                  cleanLongDescription,
 		Example:               cleanExample,
 		Args:                  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			o.trackChangedFlags(cmd)
 			if err := o.Complete(cmd); err != nil {
 				return err

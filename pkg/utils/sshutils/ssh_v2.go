@@ -144,27 +144,17 @@ const (
 
 // runRemote owns the connection and session for commands and file streams.
 // stdout is supplied by the caller so downloads never enter command logs.
-func runRemote(ctx context.Context, s *SSH, host, cmd string, privileged bool, input io.Reader, output io.Writer) (string, int, error) {
+func runRemote(ctx context.Context, s *SSH, host, cmd string, privileged bool,
+	input io.Reader, output io.Writer) (diagnostics string, exitCode int, runErr error) {
 	timeout := 10 * time.Minute
 	if input != nil {
-		timeout = 30 * time.Minute
+		timeout = transferTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var password string
-	var err error
-	if privileged && s.User != "root" {
-		password, err = s.sudoPassword()
-		if err != nil {
-			return "", -1, err
-		}
-		if password != "" {
-			cmd = "printf '%s\\n' " + ShellArg(sudoReady) + " >&2\n" + cmd
-		}
-		if input == nil {
-			cmd = "exec </dev/null\n" + cmd
-		}
-		cmd = sudoCommand(cmd, password != "")
+	cmd, password, err := remoteCommand(s, cmd, privileged, input)
+	if err != nil {
+		return "", -1, err
 	}
 	client, err := s.connectContext(ctx, host)
 	if err != nil {
@@ -218,10 +208,27 @@ func runRemote(ctx context.Context, s *SSH, host, cmd string, privileged bool, i
 	return stderr.String(), 0, nil
 }
 
+func remoteCommand(s *SSH, cmd string, privileged bool, input io.Reader) (command, password string, err error) {
+	if privileged && s.User != "root" {
+		password, err = s.sudoPassword()
+		if err != nil {
+			return "", "", err
+		}
+		if password != "" {
+			cmd = "printf '%s\\n' " + ShellArg(sudoReady) + " >&2\n" + cmd
+		}
+		if input == nil {
+			cmd = "exec </dev/null\n" + cmd
+		}
+		cmd = sudoCommand(cmd, password != "")
+	}
+	return cmd, password, nil
+}
+
 // sudo may consume zero or one password lines. Send a password only on its
 // prompt and start the binary stream only once the privileged shell is ready.
 // A second prompt closes stdin, so a failed authentication never consumes data.
-func runWithPassword(session *ssh.Session, cmd, password string, src io.Reader, diagnostics io.Writer, timer *time.Timer) error {
+func runWithPassword(session *ssh.Session, cmd, password string, src io.Reader, diagnostics *bytes.Buffer, timer *time.Timer) error {
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		return err
@@ -230,8 +237,8 @@ func runWithPassword(session *ssh.Session, cmd, password string, src io.Reader, 
 	if err != nil {
 		return err
 	}
-	if err = session.Start(cmd); err != nil {
-		return err
+	if startErr := session.Start(cmd); startErr != nil {
+		return startErr
 	}
 	reader := bufio.NewReader(stderr)
 	for {
@@ -248,25 +255,28 @@ func runWithPassword(session *ssh.Session, cmd, password string, src io.Reader, 
 			password = ""
 			continue
 		}
-		_, _ = io.WriteString(diagnostics, line)
+		diagnostics.WriteString(line)
 		if readErr != nil || line == sudoPrompt+"\n" {
 			_ = stdin.Close()
-			_, _ = io.Copy(diagnostics, reader)
+			_, drainErr := diagnostics.ReadFrom(reader)
 			if err := session.Wait(); err != nil {
 				return err
+			}
+			if drainErr != nil {
+				return drainErr
 			}
 			return fmt.Errorf("sudo did not authorize command")
 		}
 	}
-	drained := make(chan struct{})
-	go func() { _, _ = io.Copy(diagnostics, reader); close(drained) }()
+	drained := make(chan error, 1)
+	go func() { _, drainErr := diagnostics.ReadFrom(reader); drained <- drainErr }()
 	_, copyErr := io.Copy(stdin, src)
 	_ = stdin.Close()
-	<-drained
+	drainErr := <-drained
 	if err := session.Wait(); err != nil {
 		return err
 	}
-	return copyErr
+	return errors.Join(copyErr, drainErr)
 }
 
 type Walk func(result Result, err error) error

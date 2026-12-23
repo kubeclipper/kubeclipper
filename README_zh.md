@@ -228,7 +228,8 @@ kcctl get node
 ```
 
 kcctl 只对新增节点执行 SSH 预检和安装。远程账户默认为 root，其他账户可通过 `--user` 指定并需要 sudo 权限。
-原 AIO 主机继续本地执行。kcctl 在运行命令的机器上用 `~/.kc/ssh.yaml` 管理连接信息。多个节点使用不同账号、端口、密钥或密码文件时，在其中设置 `defaults` 和 `hosts` 即可一次加入。
+原 AIO 主机继续本地执行。kcctl 在运行命令的机器上用 `~/.kc/ssh.yaml` 管理连接信息。
+多个节点使用不同账号、端口、密钥或密码文件时，在其中设置 `defaults` 和 `hosts` 即可一次加入。
 通过权限预检后，kcctl 会将 SSH 密码、私钥口令和 sudo 密码按节点用 Base64 编码，保存在本机 `~/.kc/ssh.yaml`。任何能读取该文件的人都能还原密码。请将权限保持为 `0600`，并保留私钥文件。交互式预检发现认证失败时会提示重新输入。命令行密码可能出现在进程列表或 shell 历史中。
 
 如需独立 sudo 密码，可指定 `--sudo-password-file`。生产环境建议设置 `KC_SSH_KNOWN_HOSTS` 启用主机密钥校验。详见 [SSH 部署与运维指南](docs/kcctl-ssh.md)。

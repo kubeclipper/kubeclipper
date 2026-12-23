@@ -36,6 +36,7 @@ import (
 const defaultTempDir = "/tmp"
 
 const (
+	progressWidth  = 60
 	stagingDirPerm = 0700
 	stagedFilePerm = 0600
 )
@@ -45,7 +46,8 @@ func SendPackageV2(ssh *sshutils.SSH, location string, hosts []string, dstDir st
 	return SendPackageV2WithTempDir(ssh, location, hosts, dstDir, before, after, defaultTempDir)
 }
 
-func SendPackageV2WithTempDir(ssh *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string, tempDir string) error {
+func SendPackageV2WithTempDir(ssh *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string,
+	tempDir string) error {
 	return sendPackage(ssh, location, hosts, dstDir, before, after, tempDir, nil)
 }
 
@@ -53,13 +55,15 @@ func SendPackage(ssh *sshutils.SSH, location string, hosts []string, dstDir stri
 	return SendPackageWithTempDir(ssh, location, hosts, dstDir, before, after, defaultTempDir)
 }
 
-func SendPackageWithTempDir(ssh *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string, tempDir string) error {
-	progress := mpb.New(mpb.WithWidth(60))
+func SendPackageWithTempDir(ssh *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string,
+	tempDir string) error {
+	progress := mpb.New(mpb.WithWidth(progressWidth))
 	defer progress.Wait()
 	return sendPackage(ssh, location, hosts, dstDir, before, after, tempDir, progress)
 }
 
-func sendPackage(ssh *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string, tempDir string, progress *mpb.Progress) error {
+func sendPackage(ssh *sshutils.SSH, location string, hosts []string, dstDir string, before, after *string,
+	tempDir string, progress *mpb.Progress) error {
 	for _, host := range hosts {
 		if err := ssh.ValidateTarget(host); err != nil {
 			return err
@@ -138,7 +142,8 @@ func downloadFile(location, tempDir string) (filePATH, md5 string, err error) {
 			// generator download cmd
 			dwnCmd := downloadCmd(location)
 			// os exec download command
-			if downloadErr := sshutils.Cmd("/bin/sh", "-c", "mkdir -p -- "+sshutils.ShellArg(sourceDir)+" && cd "+sshutils.ShellArg(sourceDir)+" && "+dwnCmd); downloadErr != nil {
+			dirArg := sshutils.ShellArg(sourceDir)
+			if downloadErr := sshutils.Cmd("/bin/sh", "-c", "mkdir -p -- "+dirArg+" && cd "+dirArg+" && "+dwnCmd); downloadErr != nil {
 				return "", "", downloadErr
 			}
 		}

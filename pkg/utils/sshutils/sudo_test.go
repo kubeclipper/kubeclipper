@@ -19,10 +19,10 @@
 package sshutils
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -32,7 +32,8 @@ func TestSudoCommand(t *testing.T) {
 	for _, password := range []bool{false, true} {
 		cmd := sudoCommand(script, password)
 		// Simulate the sudo argument parser. Keep the script as one argument.
-		run := exec.Command("sh", "-c", `sudo() { while [ "$1" != "--" ]; do shift; done; shift; "$@"; }; `+cmd)
+		run := exec.CommandContext(t.Context(), "sh")
+		run.Stdin = strings.NewReader(`sudo() { while [ "$1" != "--" ]; do shift; done; shift; "$@"; }; ` + cmd)
 		if out, err := run.CombinedOutput(); err != nil || string(out) != "a && b!yes" {
 			t.Fatalf("got %q, %v", out, err)
 		}
@@ -47,16 +48,19 @@ func TestSudoPasswordIsRuntimeOnly(t *testing.T) {
 	if got, err := s.sudoPassword(); err != nil || got != "a'b && secret" {
 		t.Fatal("incorrect sudo file handling")
 	}
-	b, err := json.Marshal(s)
-	if err != nil || strings.Contains(string(b), "prompt") || strings.Contains(string(b), "sudo-file") {
-		t.Fatal("runtime settings persisted")
+	for _, name := range []string{"SudoPassword", "SudoPasswordFile"} {
+		field, ok := reflect.TypeFor[SSH]().FieldByName(name)
+		if !ok || field.Tag.Get("json") != "-" || field.Tag.Get("yaml") != "-" {
+			t.Fatalf("%s must be excluded from JSON and YAML", name)
+		}
 	}
 	s.SudoPasswordFile = ""
-	if got, _ := s.sudoPassword(); got != "prompt" {
+	if got, readErr := s.sudoPassword(); readErr != nil || got != "prompt" {
 		t.Fatal("ignored prompted password")
 	}
+
 	s.SudoPassword = ""
-	if got, _ := s.sudoPassword(); got != "login" {
+	if got, readErr := s.sudoPassword(); readErr != nil || got != "login" {
 		t.Fatal("missing compatibility fallback")
 	}
 }
@@ -64,7 +68,9 @@ func TestSudoPasswordIsRuntimeOnly(t *testing.T) {
 func TestBuildEcho(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test's && file")
 	value := "a ' \n && $HOME"
-	if err := exec.Command("sh", "-c", WrapEcho(value, path)).Run(); err != nil {
+	run := exec.CommandContext(t.Context(), "sh")
+	run.Stdin = strings.NewReader(WrapEcho(value, path))
+	if err := run.Run(); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != value+"\n" {

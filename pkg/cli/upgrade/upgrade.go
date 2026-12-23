@@ -237,8 +237,8 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 	}
 	o.targets = targets
 	for _, host := range hosts {
-		if err := targets[host].ValidateTarget(host); err != nil {
-			return err
+		if targetErr := targets[host].ValidateTarget(host); targetErr != nil {
+			return targetErr
 		}
 	}
 	if err := o.loadManifest(); err != nil {
@@ -815,11 +815,14 @@ func (o *UpgradeOptions) runRollout(plan *rolloutPlan, fetched map[string]archAr
 				return fmt.Errorf("upgrade stopped before replacing %s on %s: %w", node.role, node.host, err)
 			}
 			if rollbackErr := o.restoreNode(node.host, node.role); rollbackErr != nil {
-				return fmt.Errorf("upgrade stopped at %s %s: %w; rollback failed: %w; inspect %s/backup before retrying", node.role, node.host, err, rollbackErr, o.stagingDir)
+				return fmt.Errorf("upgrade stopped at %s %s: %w; rollback failed: %w; inspect %s/backup before retrying",
+					node.role, node.host, err, rollbackErr, o.stagingDir)
 			}
 			// Keep the staging dir (and the backup inside it) so the failure
 			// scene stays inspectable.
-			return fmt.Errorf("upgrade stopped at %s %s: %w; the node was restored to the previous binary, already upgraded nodes were not rolled back", node.role, node.host, err)
+			return fmt.Errorf("upgrade stopped at %s %s: %w; the node was restored to the previous binary, "+
+				"already upgraded nodes were not rolled back",
+				node.role, node.host, err)
 		}
 		upgraded = append(upgraded, node)
 		logger.Infof("upgraded %s %s to %s", node.role, node.host, o.targetVersion)

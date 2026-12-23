@@ -138,7 +138,7 @@ func TestLocalAndRemoteRouting(t *testing.T) {
 }
 
 func TestBatchReportsEveryFailure(t *testing.T) {
-	err := doCmdBatch(NewSSH(), []string{"alpha", "beta"}, "", DefaultWalk, func(_ *SSH, host, cmd string) (Result, error) {
+	err := doCmdBatch(NewSSH(), []string{"alpha", "beta"}, "", DefaultWalk, func(_ *SSH, host, _ string) (Result, error) {
 		if host == "beta" {
 			time.Sleep(time.Millisecond)
 		}
@@ -150,7 +150,7 @@ func TestBatchReportsEveryFailure(t *testing.T) {
 }
 
 func TestCancelDuringHandshake(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +159,8 @@ func TestCancelDuringHandshake(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := SSHCmdContext(ctx, &SSH{User: "test", Password: "test"}, listener.Addr().String(), "true")
-		done <- err
+		_, cmdErr := SSHCmdContext(ctx, &SSH{User: "test", Password: "test"}, listener.Addr().String(), "true")
+		done <- cmdErr
 	}()
 	conn, err := listener.Accept()
 	if err != nil {

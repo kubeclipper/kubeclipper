@@ -71,7 +71,7 @@ func TestRejectedCredentialsKeepLastVerifiedValue(t *testing.T) {
 		hosts[1]: {User: "other", Port: 22, Password: "unchanged"},
 	}
 	require.NoError(t, options.SaveSSH(hosts, access))
-	run := func(s *sshutils.SSH, host, cmd string) (sshutils.Result, error) {
+	run := func(s *sshutils.SSH, host, _ string) (sshutils.Result, error) {
 		if host == hosts[0] && s.Password != "new" {
 			return sshutils.Result{}, sshutils.ErrLoginPassword
 		}

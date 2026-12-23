@@ -90,7 +90,7 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 		Short:                 "Drain kubeclipper agent node",
 		Long:                  longDescription,
 		Example:               drainExample,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := o.Complete(); err != nil {
 				return err
 			}

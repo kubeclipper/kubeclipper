@@ -72,6 +72,18 @@ func TestCopyVerifiedPreservesOriginalOnFailure(t *testing.T) {
 	if b, err := os.ReadFile(dest); err != nil || string(b) != "new" {
 		t.Fatal("did not replace destination")
 	}
+}
+func TestCopyVerifiedReplacesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source")
+	if err := os.WriteFile(src, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := sshutils.MD5FromLocal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sshutils.NewSSH()
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink(src, link); err != nil {
 		t.Fatal(err)
