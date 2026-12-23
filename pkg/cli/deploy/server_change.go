@@ -143,13 +143,12 @@ func (o *ServerChange) Run(parent context.Context, cli *options.CliOptions, flag
 
 func (t *topology) runChange(ctx context.Context, cli *options.CliOptions, flags options.SSHFlags, o *ServerChange) error {
 	streams := t.IOStreams
-	db, err := t.etcdClient()
+	db, err := t.etcdClient(t.addresses(t.source))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	t.db = db
-	t.db.SetEndpoints(t.addresses(t.source)...)
 	if prepErr := t.prepare(ctx, o, flags); prepErr != nil {
 		return prepErr
 	}
@@ -259,7 +258,6 @@ func (t *topology) apply(ctx context.Context, cli *options.CliOptions) error {
 			return err
 		}
 	}
-	t.db.SetEndpoints(t.addresses(t.source)...)
 	for _, host := range t.add {
 		if err := t.addServer(ctx, host); err != nil {
 			return fmt.Errorf("add %s: %w", host, err)

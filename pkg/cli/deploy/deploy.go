@@ -848,7 +848,7 @@ func (d *DeployOptions) sendPackage() error {
 }
 
 func (d *DeployOptions) installPackages(ctx context.Context, serverVersion string) error {
-	return bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
+	err := bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
 		ServerOnly: serverVersion != "", ServerVersion: serverVersion,
 		Registry:       d.deployment.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
@@ -857,6 +857,13 @@ func (d *DeployOptions) installPackages(ctx context.Context, serverVersion strin
 		NeedAgent:      serverVersion == "",
 		RegistryConfig: d.packageRegistryConfig,
 		RemoteTempDir:  d.workDir,
+	})
+	if err != nil {
+		return err
+	}
+	// A joining member can resume after its temporary package directory is gone.
+	return sshutils.RunOnHosts("install console assets", d.deployment.ServerIPs, func(host string) error {
+		return d.run(host, "mkdir -p /etc/kc-console/dist", "cp -rf "+sshutils.ShellArg(d.workDir+"/kc/kc-console/.")+" /etc/kc-console/dist/")
 	})
 }
 
@@ -1031,12 +1038,12 @@ func dialDirect(ctx context.Context, addr string) (net.Conn, error) {
 }
 
 // Membership requests can use any available endpoint. Health checks probe each endpoint separately.
-func (d *DeployOptions) etcdClient() (*clientv3.Client, error) {
+func (d *DeployOptions) etcdClient(endpoints []string) (*clientv3.Client, error) {
 	cfg, err := d.etcdHealthTLSConfig()
 	if err != nil {
 		return nil, err
 	}
-	return newEtcdClient(d.etcdEndpoints(), cfg)
+	return newEtcdClient(endpoints, cfg)
 }
 
 func newEtcdClient(endpoints []string, tlsConfig *tls.Config) (*clientv3.Client, error) {
@@ -1229,7 +1236,7 @@ func retryFunc(ctx context.Context, intervalTime time.Duration, funcName, host s
 		if err == nil {
 			return nil
 		}
-		logger.Infof("function '%s' running error: %s. about to enter retry", funcName, err.Error())
+		logger.V(2).Infof("Retrying %s on %s: %v", funcName, host, err)
 
 		select {
 		case <-ctx.Done():
@@ -1247,9 +1254,6 @@ func (d *DeployOptions) deployKcConsole() error {
 	}
 	return sshutils.RunOnHosts(consoleUnitName, d.deployment.ServerIPs, func(host string) error {
 		if err := sshutils.InstallConfig(d.sshConfig, host, "/etc/kc-console/Caddyfile", data+"\n"); err != nil {
-			return err
-		}
-		if err := d.run(host, "mkdir -p /etc/kc-console/dist", "cp -rf "+d.workDir+"/kc/kc-console/. /etc/kc-console/dist/"); err != nil {
 			return err
 		}
 		if err := utils.PrepareService(d.sshConfig, host, consoleUnitName, config.KcConsoleServiceTmpl, true); err != nil {
@@ -1343,6 +1347,7 @@ func (d *DeployOptions) agentServiceRunning(ctx context.Context, host string) er
 }
 
 func WaitRegistered(ctx context.Context, cli *kc.Client, host string, meta options.Metadata, started time.Time) error {
+	logger.Infof("Waiting for a fresh agent heartbeat from %s", host)
 	return retryFunc(ctx, time.Second, "wait for registered agent", host, func(string) error {
 		nodes, err := cli.DescribeNode(ctx, meta.AgentID)
 		if err != nil {

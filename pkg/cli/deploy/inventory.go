@@ -125,7 +125,7 @@ func (d *DeployOptions) registration(host, member, cluster string) membership.Se
 func (d *DeployOptions) registerServers(c *kc.Client) error {
 	ctx, cancel := context.WithTimeout(context.Background(), d.deployment.KCServerHealthCheckTimeout)
 	defer cancel()
-	client, err := d.etcdClient()
+	client, err := d.etcdClient(d.etcdEndpoints())
 	if err != nil {
 		return err
 	}
