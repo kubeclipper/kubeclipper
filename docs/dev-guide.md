@@ -195,6 +195,10 @@ KC_VERSION=release-1.4 kcctl deploy --server 10.0.4.12 --agent 10.0.4.12 --pk-fi
 # kcctl deploy --server $IPADDR_SERVER --agent $IPADDR_AGENT --passwd xxx # or --pk-file
 ```
 
+**DO NOT USE** `KC_VERSION=release-1.4 kcctl deploy` since it will not add `pkFile` & `privateKey`
+in `.kc/deploy-config.yaml`, which will cause `kcctl resource` cmd to fail with notification: "one
+of pkfile or password must be specify,please config it in ".
+
 ```console
 # KC_VERSION=release-1.4 kcctl deploy --server 10.0.4.12 --agent 10.0.4.12 --pk-file ~/.ssh/id_rsa
 2025-05-30T10:08:59+08:00	INFO	Using auto detected IPv4 address on interface eth0: 10.0.4.12/22

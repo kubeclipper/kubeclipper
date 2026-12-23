@@ -549,6 +549,7 @@ func TestIsTransientConfigWrite(t *testing.T) {
 func TestDeployFlagsOnly(t *testing.T) {
 	cmd := NewCmdDeploy(options.IOStreams{})
 	require.Nil(t, cmd.Flags().Lookup("deploy-config"))
+	require.Nil(t, cmd.Flags().Lookup("tls"))
 	require.Nil(t, cmd.Flags().ShorthandLookup("c"))
 	require.False(t, cmd.HasSubCommands())
 }

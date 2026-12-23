@@ -71,6 +71,7 @@ func ParseListeners(output string) map[int]bool {
 }
 
 func WaitAgent(ss *sshutils.SSH, host string, port int, timeout time.Duration) error {
+	// Older saved deploy configurations may omit this field.
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}

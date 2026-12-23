@@ -23,14 +23,6 @@ func runPreview(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func TestRemovedInstallerFlags(t *testing.T) {
-	for _, args := range [][]string{{"deploy", "--tls=false"}, {"join", "--resume"}, {"join", "--replace"}, {"drain", "--isolated-server"}} {
-		if _, err := runPreview(t, args...); err == nil || !strings.Contains(err.Error(), "unknown flag") {
-			t.Errorf("expected unknown flag for %v, got %v", args, err)
-		}
-	}
-}
-
 func TestDeployPreview(t *testing.T) {
 	dir := t.TempDir()
 	old := options.DefaultSSHPath

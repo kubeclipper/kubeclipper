@@ -67,7 +67,7 @@ recover() {
     precheck
 }
 ssh-keygen -p -P "key-old" -N "key-new" -f /encrypted
-expect_failure "--pk-passwd"
+expect_failure "--ssh-key-passphrase"
 recover "key-new" "Private key passphrase"
 echo "pw:sudo-new" | chpasswd
 expect_failure "--sudo-password-file"
@@ -76,7 +76,7 @@ precheck --user free --passwd "$(cat /secret.bak)"
 precheck
 echo "free:login-new" | chpasswd
 cp "$HOME/.kc/ssh.yaml" /before
-expect_failure "--passwd"
+expect_failure "--ssh-password"
 cmp /before "$HOME/.kc/ssh.yaml"
 recover "login-new" "SSH password"
 if grep -E "key-new|sudo-new|login-new" "$HOME/.kc/ssh.yaml"; then exit 1; fi

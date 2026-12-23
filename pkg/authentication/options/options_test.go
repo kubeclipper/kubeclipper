@@ -8,6 +8,9 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 )
 
+// A deploy-config that spells an authentication section replaces the decoded
+// struct; nested option structs then come back nil and Validate used to
+// panic on them (R21 deploy panic).
 func TestValidateToleratesNilNestedOptions(t *testing.T) {
 	a := &AuthenticationOptions{InitialPassword: constatns.DefaultAdminUserPass}
 	// The panic is the defect; surfacing the remaining validation errors

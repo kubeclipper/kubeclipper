@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
 	"github.com/kubeclipper/kubeclipper/pkg/platformstatus"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
@@ -109,7 +110,7 @@ func TestStoppedAgentDetectedBeforeHeartbeatExpires(t *testing.T) {
 			Type: corev1.NodeReady, Status: corev1.ConditionTrue, LastHeartbeatTime: now,
 		}}},
 	}
-	heartbeat := agentHeartbeat(agentTarget{ID: "worker-1", IP: "192.0.2.20", Node: node, Deployed: true}, true)
+	heartbeat := agentHeartbeat(agentTarget{ID: "worker-1", IP: "192.0.2.20", Node: node})
 	if heartbeat.Status != platformstatus.Healthy {
 		t.Fatalf("heartbeat status = %s", heartbeat.Status)
 	}
@@ -125,34 +126,21 @@ func TestStoppedAgentDetectedBeforeHeartbeatExpires(t *testing.T) {
 	}
 }
 
-func TestAgentRegistrationUnknownWhenAPIInventoryUnavailable(t *testing.T) {
-	target := agentTarget{ID: "worker-1", IP: "192.0.2.20", Deployed: true}
-	check := agentHeartbeat(target, false)
-	if check.Status != platformstatus.Skipped {
-		t.Fatalf("status = %s, want Skipped", check.Status)
+func TestAgentTargetsUseOnlyManagementAddresses(t *testing.T) {
+	nodes := make([]corev1.Node, 2)
+	for i := range nodes {
+		nodes[i].Status.Ipv4DefaultIP = "10.0.0.1"
 	}
-	check = agentHeartbeat(target, true)
-	if check.Status != platformstatus.Unhealthy {
-		t.Fatalf("status with loaded inventory = %s, want Unhealthy", check.Status)
+	nodes[0].Name = "worker-1"
+	nodes[0].Annotations = map[string]string{membership.Management: "192.0.2.10"}
+	nodes[1].Name = "worker-2"
+	nodes[1].Labels = map[string]string{common.LabelNodeDisable: "true"}
+	targets := agentTargets(nodes)
+	if targets[0].IP != "192.0.2.10" || targets[1].IP != "" || !targets[1].Disabled {
+		t.Fatalf("unexpected SSH targets: %+v", targets)
 	}
-}
-
-func TestMergeAgentTargets(t *testing.T) {
-	deployment := options.NewDeployOptions()
-	deployment.Agents["192.0.2.10"] = options.Metadata{AgentID: "worker-1"}
-	nodes := []corev1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.10"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "worker-2", Labels: map[string]string{common.LabelNodeDisable: "true"}}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.11"}},
-	}
-	targets := mergeAgentTargets(deployment, nodes)
-	if len(targets) != 2 {
-		t.Fatalf("targets = %d, want 2", len(targets))
-	}
-	if !targets[0].Deployed || targets[0].Node == nil {
-		t.Fatalf("deployed target was not reconciled: %#v", targets[0])
-	}
-	if !targets[1].Disabled {
-		t.Fatalf("disabled node was not preserved: %#v", targets[1])
+	if check := agentHeartbeat(targets[0]); check.Status != platformstatus.Unknown {
+		t.Fatalf("no heartbeat reported, got %s", check.Status)
 	}
 }
 
@@ -364,7 +352,7 @@ func TestDoctorCommandHasNoBusinessFlags(t *testing.T) {
 }
 
 func TestAgentSummaryExplainsStaleAPIStatus(t *testing.T) {
-	targets := []agentTarget{{ID: "worker-1", Deployed: true}}
+	targets := []agentTarget{{ID: "worker-1"}}
 	checks := []Check{{Name: "kc-agent-service", Status: platformstatus.Unhealthy}}
 	status := &platformstatus.Component{
 		Name: "kc-agent", Status: platformstatus.Healthy, Message: "1/1 agents running",

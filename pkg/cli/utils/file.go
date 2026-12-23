@@ -30,6 +30,13 @@ func FileExist(path string) bool {
 }
 
 // WriteToFile atomically writes data to path as a private (0600) file.
+// The write goes through a 0600 temporary file in the target directory
+// that replaces the target only after a successful write, sync and
+// close; a failure anywhere keeps the original file intact and removes
+// the temporary file. A symbolic link at path is refused instead of
+// being followed, so a misplaced link cannot redirect the write onto
+// another file. The mode is set explicitly on both files, so umask
+// cannot widen it.
 func WriteToFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {

@@ -770,7 +770,7 @@ func (r *Kubeadm) kubectlTerminal(ctx context.Context, _ KubeNode, action v1.Ste
 func createProviderTerminal(ctx context.Context, client kubernetes.Interface, owner, manifest string) error {
 	decoder := yamlutil.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
-		var object map[string]any
+		var object map[string]interface{}
 		if err := decoder.Decode(&object); err != nil {
 			if err == io.EOF {
 				return nil

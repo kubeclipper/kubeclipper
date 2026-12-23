@@ -261,7 +261,6 @@ type agentTarget struct {
 	ID       string
 	IP       string
 	Node     *corev1.Node
-	Deployed bool
 	Disabled bool
 }
 
@@ -280,7 +279,7 @@ func checkKCAgents(_ context.Context, state *diagnosticState) Component {
 		})
 	}
 
-	targets := mergeAgentTargets(state.deployment, state.nodes)
+	targets := agentTargets(state.nodes)
 	if len(targets) == 0 {
 		component.Checks = append(component.Checks, Check{
 			Name: "agents", Status: platformstatus.Skipped, Message: "no agents discovered",
@@ -301,20 +300,8 @@ func checkAgent(state *diagnosticState, target agentTarget) []Check {
 	if target.Disabled {
 		return []Check{{Name: "disabled", Target: label, Status: platformstatus.Skipped, Message: fmt.Sprintf("agent %s is disabled", label)}}
 	}
-	var checks []Check
-	checks = append(checks, agentHeartbeat(target, state.nodesLoaded))
-	if !target.Deployed {
-		status := platformstatus.Degraded
-		if state.deployment == nil {
-			status = platformstatus.Skipped
-		}
-		checks = append(checks, Check{
-			Name: "remote-service", Target: label, Status: status,
-			Message: fmt.Sprintf("SSH check skipped for %s because it is absent from host inventory", label),
-		})
-		return checks
-	}
-	if state.remote == nil {
+	checks := []Check{agentHeartbeat(target)}
+	if state.remote == nil || target.IP == "" {
 		checks = append(checks, Check{Name: "remote-service", Target: label, Status: platformstatus.Skipped, Message: "agent SSH check skipped"})
 		return checks
 	}
@@ -327,20 +314,8 @@ func checkAgent(state *diagnosticState, target agentTarget) []Check {
 	return checks
 }
 
-func agentHeartbeat(target agentTarget, inventoryLoaded bool) Check {
+func agentHeartbeat(target agentTarget) Check {
 	label := targetLabel(target)
-	if target.Node == nil {
-		if !inventoryLoaded {
-			return Check{
-				Name: heartbeatCheck, Target: label, Status: platformstatus.Skipped,
-				Message: fmt.Sprintf("agent %s heartbeat check skipped because API inventory is unavailable", label),
-			}
-		}
-		return Check{
-			Name: heartbeatCheck, Target: label, Status: platformstatus.Unhealthy,
-			Message: fmt.Sprintf("agent %s is not registered", label),
-		}
-	}
 	condition := nodeReadyCondition(target.Node)
 	if condition == nil {
 		return Check{
@@ -379,44 +354,14 @@ func nodeReadyCondition(node *corev1.Node) *corev1.NodeCondition {
 	return nil
 }
 
-func mergeAgentTargets(deployment *options.Deployment, nodes []corev1.Node) []agentTarget {
-	byID := make(map[string]*corev1.Node, len(nodes))
-	byIP := make(map[string]*corev1.Node, len(nodes))
+func agentTargets(nodes []corev1.Node) []agentTarget {
+	targets := make([]agentTarget, len(nodes))
 	for i := range nodes {
 		node := &nodes[i]
-		byID[node.Name] = node
-		if node.Status.Ipv4DefaultIP != "" {
-			byIP[node.Status.Ipv4DefaultIP] = node
-		}
-	}
-	var targets []agentTarget
-	used := make(map[string]struct{})
-	if deployment != nil {
-		for ip, metadata := range deployment.Agents {
-			node := byID[metadata.AgentID]
-			if node == nil {
-				node = byIP[ip]
-			}
-			target := agentTarget{ID: metadata.AgentID, IP: ip, Node: node, Deployed: true}
-			if target.ID == "" && node != nil {
-				target.ID = node.Name
-			}
-			if node != nil {
-				_, target.Disabled = node.Labels[common.LabelNodeDisable]
-				used[node.Name] = struct{}{}
-			}
-			targets = append(targets, target)
-		}
-	}
-	for i := range nodes {
-		node := &nodes[i]
-		if _, found := used[node.Name]; found {
-			continue
-		}
 		_, disabled := node.Labels[common.LabelNodeDisable]
-		targets = append(targets, agentTarget{
-			ID: node.Name, IP: node.Status.Ipv4DefaultIP, Node: node, Disabled: disabled,
-		})
+		targets[i] = agentTarget{
+			ID: node.Name, IP: node.Annotations[membership.Management], Node: node, Disabled: disabled,
+		}
 	}
 	return targets
 }

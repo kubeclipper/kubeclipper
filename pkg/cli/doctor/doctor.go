@@ -61,12 +61,11 @@ type Options struct {
 }
 
 type diagnosticState struct {
-	client      *kc.Client
-	platform    *platformstatus.PlatformStatus
-	nodes       []corev1.Node
-	nodesLoaded bool
-	deployment  *options.Deployment
-	remote      *remoteRunner
+	client     *kc.Client
+	platform   *platformstatus.PlatformStatus
+	nodes      []corev1.Node
+	deployment *options.Deployment
+	remote     *remoteRunner
 }
 
 func NewCmdDoctor(streams options.IOStreams) *cobra.Command {
@@ -166,7 +165,7 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 	})
 	deployCtx, deployCancel := context.WithTimeout(ctx, apiTimeout)
 	defer deployCancel()
-	deployment, deployErr := deploy.LoadInventory(deployCtx, client)
+	deployment, nodes, deployErr := deploy.LoadInventoryWithNodes(deployCtx, client)
 	if deployErr != nil {
 		inventoryUnavailable(&component, "cannot read host inventory from API")
 	} else {
@@ -201,22 +200,25 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 		Message: "API is reachable and authenticated",
 	})
 
-	nodesCtx, nodesCancel := context.WithTimeout(ctx, apiTimeout)
-	defer nodesCancel()
-	nodes, err := client.ListNodes(nodesCtx, kc.Queries(*query.New()))
-	if err != nil {
-		component.Checks = append(component.Checks, Check{
-			Name: "node-inventory", Status: platformstatus.Degraded, Message: "cannot read agent inventory",
-			Evidence: []string{sanitize(err.Error())},
-		})
-	} else {
-		state.nodes = nodes.Items
-		state.nodesLoaded = true
-		component.Checks = append(component.Checks, Check{
-			Name: "node-inventory", Status: platformstatus.Healthy, Message: "agent inventory loaded",
-		})
-	}
 	component.Message = "connected to KubeClipper API"
+	// Node status can still be available without access to the platform defaults.
+	if deployErr != nil {
+		nodesCtx, nodesCancel := context.WithTimeout(ctx, apiTimeout)
+		defer nodesCancel()
+		list, listErr := client.ListNodes(nodesCtx, kc.Queries(*query.New()))
+		if listErr != nil {
+			component.Checks = append(component.Checks, Check{
+				Name: "node-inventory", Status: platformstatus.Degraded, Message: "cannot read agent inventory",
+				Evidence: []string{sanitize(listErr.Error())},
+			})
+			return component
+		}
+		nodes = list.Items
+	}
+	state.nodes = nodes
+	component.Checks = append(component.Checks, Check{
+		Name: "node-inventory", Status: platformstatus.Healthy, Message: "agent inventory loaded",
+	})
 	return component
 }
 

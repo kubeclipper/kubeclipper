@@ -282,7 +282,7 @@ func TestCleanNodeFailureReportsStep(t *testing.T) {
 func TestCleanRequiresPlatform(t *testing.T) {
 	cmd := NewCmdClean(options.IOStreams{})
 	require.Nil(t, cmd.Flags().Lookup("force"))
-	require.Nil(t, cmd.Flags().Lookup("recovery-file"))
+	require.Nil(t, cmd.Flags().Lookup("deploy-config"))
 	cmd.SetArgs([]string{"--all", "--config", filepath.Join(t.TempDir(), "missing")})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
