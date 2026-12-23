@@ -30,7 +30,6 @@ import (
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 	"github.com/kubeclipper/kubeclipper/test/framework"
 )
 
@@ -57,10 +56,10 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	Expect(runOCIHostCommand(ctx, host, "hostname")).To(Equal(old.Status.NodeInfo.Hostname))
 	Expect(baseline.ServerIPs).NotTo(BeEmpty())
 	Expect(baseline.PackageRegistry).NotTo(BeEmpty())
-	Expect(baseline.SSHConfig).NotTo(BeNil())
-	Expect(baseline.SSHConfig.User).To(Equal("root"), "the drain CLI removes service and files as the deployment SSH user")
-	Expect(baseline.SSHConfig.PkFile).To(BeAnExistingFile())
-	Expect(baseline.SSHConfig.PkPassword == "").To(BeTrue(), "use the test deployment's unencrypted SSH fixture key")
+	Expect(baseline.SSHConfig == nil).To(BeTrue())
+	access, err := (options.SSHFlags{}).Targets([]string{address}, nil, false)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(access[address].ValidateTarget(address)).To(Succeed())
 	Expect(baseline.OpLog).NotTo(BeNil())
 	Expect(baseline.OpLog.Dir).To(Equal("/var/log/kc-agent"), "use the dedicated Agent's standard log path")
 	expectedOthers := maps.Clone(baseline.Agents)
@@ -96,7 +95,6 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 		Agents:       options.Agents{address: metadata},
 		IPDetect:     baseline.IPDetect,
 		NodeIPDetect: baseline.NodeIPDetect,
-		SSHConfig:    &sshutils.SSH{User: "root", PkFile: baseline.SSHConfig.PkFile, Port: baseline.SSHConfig.Port},
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(os.WriteFile(joinPath, joinConfig, 0600)).To(Succeed())
@@ -175,7 +173,8 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 	Expect(output).To(ContainSubstring("used by the cluster " + target.Name))
 	output, err = runOCIDrainCLI(ctx, "no\n", time.Minute, "drain", "--agent", id, "--force")
-	Expect(err).NotTo(HaveOccurred())
+	Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
+	Expect(output).To(ContainSubstring("drain canceled"))
 	Expect(output).To(ContainSubstring("Please input (yes/no)"))
 	current := waitForOCIDrainAgent(ctx, client, id)
 	Expect(current.UID).To(Equal(old.UID))

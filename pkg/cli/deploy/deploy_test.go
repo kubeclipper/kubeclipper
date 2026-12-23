@@ -207,7 +207,7 @@ func TestDeployOptionsValidateTempDir(t *testing.T) {
 			d := NewDeployOptions(options.IOStreams{})
 			d.aio = true
 			d.deployConfig.PackageRegistry = "registry.example.test/kubeclipper"
-			d.deployConfig.ServerIPs = []string{"192.0.2.10"}
+			d.deployConfig.ServerIPs = []string{"127.0.0.1"}
 			d.deployConfig.TempDir = tt.tempDir
 			if err := d.Complete(); err != nil {
 				t.Fatal(err)
@@ -661,7 +661,7 @@ func TestLiveTimeLagPrecheck(t *testing.T) {
 	}
 	d := NewDeployOptions(options.IOStreams{})
 	d.allNodes = []string{os.Getenv("KC_TIME_LAG_HOST")}
-	d.deployConfig.SSHConfig = &sshutils.SSH{User: "root", Port: 22, PkFile: os.Getenv("KC_TIME_LAG_KEY")}
+	d.sshConfig = &sshutils.SSH{User: "root", Port: 22, PkFile: os.Getenv("KC_TIME_LAG_KEY")}
 	err := d.precheckTimeLag()
 	want := os.Getenv("KC_TIME_LAG_WANT")
 	if want == "" {
@@ -900,7 +900,7 @@ func TestWriteLocalDeployConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(recovery.ServerIPs, cfg.ServerIPs) || !recovery.Agents.Exists("192.0.2.11") ||
-		recovery.EtcdConfig.DataDir != "/data/kc-etcd" || !filepath.IsAbs(recovery.SSHConfig.PkFile) ||
+		recovery.EtcdConfig.DataDir != "/data/kc-etcd" || recovery.SSHConfig.PkFile != "" ||
 		recovery.SSHConfig.PrivateKey != "" {
 		t.Fatalf("unexpected recovery configuration for %s", input)
 	}
@@ -951,7 +951,7 @@ func TestPortChecks(t *testing.T) {
 }
 func TestRunOnNodesCollectsFailures(t *testing.T) {
 	hosts := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}
-	err := runOnNodes("start", hosts, func(host string) error {
+	err := sshutils.RunOnHosts("start", hosts, func(host string) error {
 		if host == "a" {
 			time.Sleep(time.Millisecond)
 			return context.DeadlineExceeded
@@ -1033,7 +1033,7 @@ func TestTimePrecheckWithoutSudo(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	if err := precheckNtpFunc(&sshutils.SSH{User: "operator"}, ""); err != nil {
+	if err := precheckNtpFunc(&sshutils.SSH{User: "operator"}, "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
 }

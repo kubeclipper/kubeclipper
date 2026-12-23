@@ -35,7 +35,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
 const (
@@ -75,22 +74,12 @@ type diagnosticState struct {
 }
 
 type deployConfigFile struct {
-	SSH             sshConfigFile  `json:"ssh" yaml:"ssh"`
 	Etcd            etcdConfigFile `json:"etcd" yaml:"etcd"`
 	ServerIPs       []string       `json:"serverIPs" yaml:"serverIPs"`
 	Agents          options.Agents `json:"agents" yaml:"agents"`
 	PackageRegistry string         `json:"packageRegistry" yaml:"packageRegistry"`
 	ServerPort      int            `json:"serverPort" yaml:"serverPort"`
 	TLS             bool           `json:"tls" yaml:"tls"`
-}
-
-type sshConfigFile struct {
-	User       string `json:"user" yaml:"user"`
-	Password   string `json:"password" yaml:"password"`
-	Port       int    `json:"port" yaml:"port"`
-	PkFile     string `json:"pkFile" yaml:"pkFile"`
-	PrivateKey string `json:"privateKey" yaml:"privateKey"`
-	PkPassword string `json:"pkPassword" yaml:"pkPassword"`
 }
 
 type etcdConfigFile struct {
@@ -201,7 +190,7 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 		o.useLocalDeployConfig(ctx, state, &component, "cannot read deployment configuration from API")
 	} else {
 		state.deployConfig = deployConfig
-		state.remote = newRemoteRunner(ctx, deployConfig.SSHConfig)
+		state.remote = newRemoteRunner(ctx, deployConfig)
 		if state.remote == nil {
 			component.Checks = append(component.Checks, Check{
 				Name: deployConfigCheck, Status: platformstatus.Degraded,
@@ -264,7 +253,7 @@ func (o *Options) useLocalDeployConfig(ctx context.Context, state *diagnosticSta
 		return
 	}
 	state.deployConfig = deployConfig
-	state.remote = newRemoteRunner(ctx, deployConfig.SSHConfig)
+	state.remote = newRemoteRunner(ctx, deployConfig)
 	if state.remote == nil {
 		component.Checks = append(component.Checks, Check{
 			Name: deployConfigCheck, Status: platformstatus.Degraded,
@@ -285,7 +274,7 @@ func loadDeployConfig(path string) (*options.DeployConfig, error) {
 	}
 	defaults := options.NewDeployOptions()
 	fileConfig := deployConfigFile{
-		SSH: sshConfigFile{User: defaults.SSHConfig.User, Port: defaults.SSHConfig.Port},
+
 		Etcd: etcdConfigFile{
 			ClientPort: defaults.EtcdConfig.ClientPort, PeerPort: defaults.EtcdConfig.PeerPort,
 			MetricsPort: defaults.EtcdConfig.MetricsPort, DataDir: defaults.EtcdConfig.DataDir,
@@ -297,10 +286,6 @@ func loadDeployConfig(path string) (*options.DeployConfig, error) {
 	}
 	deployConfig := defaults
 	deployConfig.Config = path
-	deployConfig.SSHConfig = &sshutils.SSH{
-		User: fileConfig.SSH.User, Password: fileConfig.SSH.Password, Port: fileConfig.SSH.Port,
-		PkFile: fileConfig.SSH.PkFile, PrivateKey: fileConfig.SSH.PrivateKey, PkPassword: fileConfig.SSH.PkPassword,
-	}
 	deployConfig.EtcdConfig = &options.Etcd{
 		ClientPort: fileConfig.Etcd.ClientPort, PeerPort: fileConfig.Etcd.PeerPort,
 		MetricsPort: fileConfig.Etcd.MetricsPort, DataDir: fileConfig.Etcd.DataDir,

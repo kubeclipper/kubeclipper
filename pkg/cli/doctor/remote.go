@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/platformstatus"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/redact"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
@@ -50,9 +51,10 @@ var (
 type commandRunner func(context.Context, *sshutils.SSH, string, string) (sshutils.Result, error)
 
 type remoteRunner struct {
-	ctx context.Context
-	ssh *sshutils.SSH
-	run commandRunner
+	ctx       context.Context
+	targets   map[string]*sshutils.SSH
+	accessErr error
+	run       commandRunner
 }
 
 type serviceState struct {
@@ -65,28 +67,34 @@ type serviceState struct {
 	NRestarts      string
 }
 
-func newRemoteRunner(ctx context.Context, sshConfig *sshutils.SSH) *remoteRunner {
-	if sshConfig == nil {
+func newRemoteRunner(ctx context.Context, deployment *options.DeployConfig) *remoteRunner {
+	if deployment == nil {
 		return nil
 	}
-	config := *sshConfig
+	hosts := append(deployment.Agents.ListIP(), deployment.ServerIPs...)
+	targets, err := (options.SSHFlags{}).Targets(hosts, nil, false)
 	timeout := sshConnectionTimeout
-	config.ConnectionTimeout = &timeout
-	return &remoteRunner{ctx: ctx, ssh: &config, run: sshutils.SSHCmdWithSudoContext}
+	for _, cfg := range targets {
+		cfg.ConnectionTimeout = &timeout
+	}
+	return &remoteRunner{ctx: ctx, targets: targets, accessErr: err, run: sshutils.SSHCmdWithSudoContext}
+}
+
+func (r *remoteRunner) access(host string) *sshutils.SSH {
+	return r.targets[host]
 }
 
 func (r *remoteRunner) runCommand(host, command string) (sshutils.Result, error) {
+	if r.accessErr != nil {
+		return sshutils.Result{}, r.accessErr
+	}
 	ctx := r.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteExecutionLimit)
 	defer cancel()
-	if r.ssh == nil {
-		return r.run(ctx, nil, host, command)
-	}
-	config := *r.ssh
-	return r.run(ctx, &config, host, command)
+	return r.run(ctx, r.access(host), host, command)
 }
 
 func (r *remoteRunner) service(host, unit string) Check {
@@ -229,21 +237,27 @@ func (r *remoteRunner) sshCommand(host, command string) string {
 	user := "root"
 	port := defaultSSHPort
 	var options []string
-	if r.ssh != nil {
-		if r.ssh.User != "" {
-			user = r.ssh.User
+	if ssh := r.access(host); ssh != nil {
+		if sshutils.SSHToCmd(ssh, host) {
+			return command
 		}
-		if r.ssh.Port > 0 {
-			port = r.ssh.Port
+		if ssh.User != "" {
+			user = ssh.User
 		}
-		if r.ssh.PkFile != "" {
-			options = append(options, "-i", shellQuote(r.ssh.PkFile))
+		if ssh.Port > 0 {
+			port = ssh.Port
+		}
+		if ssh.PkFile != "" {
+			options = append(options, "-i", shellQuote(ssh.PkFile))
 		}
 	}
 	if port != defaultSSHPort {
 		options = append(options, "-p", strconv.Itoa(port))
 	}
-	options = append(options, user+"@"+host, shellDoubleQuote(command))
+	if user != "root" {
+		command = "sudo -n -- /bin/sh -c " + sshutils.ShellArg(command)
+	}
+	options = append(options, "--", shellQuote(user+"@"+host), shellDoubleQuote(command))
 	return "ssh " + strings.Join(options, " ")
 }
 

@@ -19,135 +19,145 @@
 package sudo
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
-	"sync"
+
+	"golang.org/x/term"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/sliceutil"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
-func PreCheck(name string, sshConfig *sshutils.SSH, streams options.IOStreams, allNodes []string) bool {
-	return PreCheckError(name, sshConfig, streams, allNodes) == nil
+// PreCheckError checks the same privileged shell used for installation.
+func PreCheckError(_ string, s *sshutils.SSH, streams options.IOStreams, hosts []string) error {
+	access := make(map[string]*sshutils.SSH, len(hosts))
+	for _, host := range hosts {
+		access[host] = s.ForHost(host)
+	}
+	return CheckHosts(hosts, access, streams, sshutils.SSHCmdWithSudo)
 }
 
-// PreCheckError verifies sudo access and preserves the reason when the user declines to continue.
-func PreCheckError(name string, sshConfig *sshutils.SSH, streams options.IOStreams, allNodes []string) error {
-	logger.Infof("============>%s PRECHECK ...", name)
-	if sshConfig.User == "root" {
-		logger.Infof("============>%s PRECHECK OK!", name)
-		return nil
-	}
-	var lastErr error
-	// A password prompt can never succeed when stdin is not a terminal (piped
-	// scripts, nohup): WaitInputPasswd errors immediately and an empty input
-	// loop would spin forever burning CPU (R21: a 1.5GB log in four minutes).
-	// Bound the prompt to a few attempts, then fall through to the failure
-	// path with the reason preserved.
-	const maxPasswdPrompts = 3
-	promptAttempts := 0
-	nonInteractive := false
-
-	// Try a non-interactive sudo check first: NOPASSWD sudoers — the
-	// recommended setup for non-root deploys — need no password, and prompting
-	// them unconditionally broke automation and non-root joins (R21/V5). Only
-	// a password-requiring sudo falls through to the prompt loop.
-	err := sshutils.CmdBatchWithSudo(sshConfig, allNodes, "id -u", classifySudoError)
-	if err == nil {
-		logger.Infof("============>%s PRECHECK OK!", name)
-		return nil
-	}
-	lastErr = err
-	logger.Errorf("%v", err)
-	if !strings.Contains(err.Error(), "a password is required") {
-		logger.Errorf("===========>%s PRECHECK FAILED!", name)
-		_, _ = streams.Out.Write([]byte(err.Error() + "\n"))
-		return fmt.Errorf("%s precheck failed: %w", name, lastErr)
-	}
-	_, _ = streams.Out.Write([]byte(fmt.Sprintf("sudo for user '%s' needs a password; %d attempts allowed\n", sshConfig.User, maxPasswdPrompts)))
-	for {
-		// need enter passwd to run sudo
-		if sshConfig.Password == "" {
-			if promptAttempts >= maxPasswdPrompts {
-				break
+// CheckHosts checks every host before installation. Only the read-only probe
+// is retried; prompts are serialized after the parallel probes finish.
+func CheckHosts(hosts []string, access map[string]*sshutils.SSH, streams options.IOStreams, run sshutils.SSHRunCmd) error {
+	var ask func(string) (string, error)
+	if in, ok := streams.In.(*os.File); ok && term.IsTerminal(int(in.Fd())) {
+		ask = func(prompt string) (string, error) {
+			out := streams.ErrOut
+			if out == nil {
+				out = os.Stderr
 			}
-			promptAttempts++
-			_, _ = streams.Out.Write([]byte(fmt.Sprintf("ensure cmd exec success,need enter passwd for user '%s'. "+
-				"Please input (user %s's password)", sshConfig.User, sshConfig.User)))
-			passwd, err := utils.WaitInputPasswd()
-			if err != nil {
-				lastErr = fmt.Errorf("read sudo password for user '%s': %w (non-interactive sessions must pass --passwd for non-root users)", sshConfig.User, err)
-				logger.Errorf("%v", lastErr)
-				nonInteractive = true
-				break
-			}
-			if passwd == "" {
-				logger.Errorf("empty password input (%d/%d)", promptAttempts, maxPasswdPrompts)
-				continue
-			}
-			_, _ = streams.Out.Write([]byte("\n"))
-			sshConfig.Password = passwd
+			fmt.Fprint(out, prompt)
+			data, err := term.ReadPassword(int(in.Fd()))
+			fmt.Fprintln(out)
+			return string(data), err
 		}
-		// check sudo access
-		err := sshutils.CmdBatchWithSudo(sshConfig, allNodes, "id -u", classifySudoError)
+	}
+	return checkHosts(hosts, access, run, ask)
+}
 
-		if err != nil {
-			logger.Error(err)
-			logger.Errorf("===========>%s PRECHECK FAILED!", name)
-			// if user can't access sudo,break
-			if strings.Contains(err.Error(), "is not in the sudoers file") {
-				_, _ = streams.Out.Write([]byte(err.Error() + "\n"))
-				lastErr = err
+func checkHosts(hosts []string, access map[string]*sshutils.SSH, run sshutils.SSHRunCmd, ask func(string) (string, error)) error {
+	// A rejected replacement must not overwrite either the live or persisted credentials.
+	candidates := make([]sshutils.SSH, len(hosts))
+	probe := func(i int, host string) error {
+		s := &candidates[i]
+		if err := s.ValidateTarget(host); err != nil {
+			return err
+		}
+		result, err := run(s, host, "id -u")
+		if err = sshutils.DefaultWalk(result, err); err != nil {
+			if s.User != "root" && result.ExitCode > 0 && sudoRejected(result.Stderr) {
+				return fmt.Errorf("%w: %v", errSudoPassword, err)
+			}
+			return err
+		}
+		if strings.TrimSpace(result.Stdout) != "0" {
+			return fmt.Errorf("expected effective UID 0, got %q", strings.TrimSpace(result.Stdout))
+		}
+		return nil
+	}
+	failures := sshutils.HostErrorsIndexed(hosts, func(i int, host string) error {
+		if access[host] == nil {
+			return fmt.Errorf("missing connection settings")
+		}
+		candidates[i] = *access[host]
+		candidates[i].RecordHostKey = true
+		return probe(i, host)
+	})
+	var updates []string
+	for i, err := range failures {
+		host := hosts[i]
+		s := &candidates[i]
+		tries := map[string]int{}
+		for err != nil {
+			var label, flag string
+			switch {
+			case errors.Is(err, sshutils.ErrLoginPassword):
+				label, flag = "SSH password", "--passwd"
+			case errors.Is(err, sshutils.ErrKeyPassword):
+				label, flag = "Private key passphrase", "--pk-passwd"
+			case errors.Is(err, errSudoPassword):
+				label, flag = "Sudo password", "--sudo-password-file"
+			}
+			if flag == "" {
 				break
 			}
-			// if error is username or password incorrect,we reset it.
-			if strings.Contains(err.Error(), "passwd or user error") {
-				_, _ = streams.Out.Write([]byte(err.Error() + "\n"))
-				sshConfig.Password = ""
+			if ask == nil || tries[flag] >= 2 {
+				err = fmt.Errorf("%w (provide %s to replace the credential)", err, flag)
+				break
 			}
+			tries[flag]++
+			value, readErr := ask(fmt.Sprintf("%s for %s@%s (required or rejected, %d/2): ", label, s.User, host, tries[flag]))
+			if readErr != nil {
+				return fmt.Errorf("read %s: %w", label, readErr)
+			}
+			if value == "" {
+				return fmt.Errorf("%s entry cancelled for %s", label, host)
+			}
+			switch flag {
+			case "--passwd":
+				s.Password, s.PasswordFile = value, ""
+			case "--pk-passwd":
+				s.PkPassword = value
+			case "--sudo-password-file":
+				s.SudoPassword, s.SudoPasswordFile = value, ""
+			}
+			err = probe(i, host)
+		}
+		if err != nil {
+			failures[i] = fmt.Errorf("node %s, check sudo: %w", host, err)
 			continue
 		}
-		logger.Infof("============>%s PRECHECK OK!", name)
-		return nil
+		failures[i] = nil
+		s.RecordHostKey = false
+		*access[host] = *s
+		if len(tries) > 0 || s.RememberCredentials {
+			updates = append(updates, host)
+		}
 	}
-
-	// A non-interactive stdin can never answer the confirmation either —
-	// asking would abort the process via logger.Fatal — so fail directly.
-	if nonInteractive {
-		return fmt.Errorf("%s precheck failed: %w", name, lastErr)
+	if len(updates) > 0 {
+		if err := options.SaveSSH(updates, access); err != nil {
+			failures = append(failures, fmt.Errorf("save verified SSH credentials: %w", err))
+		}
 	}
-	_, _ = streams.Out.Write([]byte("Ignore this error, still exec cmd? Please input (yes/no)"))
-	if utils.AskForConfirmation() {
-		return nil
-	}
-	return fmt.Errorf("%s precheck failed: %w", name, lastErr)
+	return errors.Join(failures...)
 }
 
-// classifySudoError maps one node's sudo probe result to a readable error so
-// the precheck can tell "needs a password" (promptable) apart from "not a
-// sudoer" (fatal) and transport failures.
-func classifySudoError(result sshutils.Result, err error) error {
-	if err != nil {
-		if strings.Contains(err.Error(), "handshake failed: ssh: unable to authenticate, attempted methods [none password]") {
-			return fmt.Errorf("passwd or user error while ssh '%s@%s',please try again", result.User, result.Host)
+var errSudoPassword = errors.New("sudo password required or rejected")
+
+func sudoRejected(stderr string) bool {
+	for _, msg := range []string{"a password is required", "incorrect password attempt", "Sorry, try again."} {
+		if strings.Contains(stderr, msg) {
+			return true
 		}
-		return err
 	}
-	if result.ExitCode != 0 {
-		if strings.Contains(result.Stderr, "is not in the sudoers file") {
-			return fmt.Errorf("user '%s@%s' is not in the sudoers file,please config it", result.User, result.Host)
-		}
-		if strings.Contains(result.Stderr, "incorrect password attempt") {
-			return fmt.Errorf("passwd error for '%s@%s',please try again", result.User, result.Host)
-		}
-		return fmt.Errorf("%s stderr:%s", result.Short(), result.Stderr)
-	}
-	return nil
+	return false
 }
 
 // MultiNIC check node has multi NIC but node specify ip-detect flag.
@@ -162,84 +172,36 @@ func MultiNICError(name string, sshConfig *sshutils.SSH, streams options.IOStrea
 		logger.Infof("============>%s PRECHECK OK!", name)
 		return nil
 	}
-	hasMultiNIC, errs := checkMultiNIC(sshConfig, allNodes)
-	if firstErr := firstError(errs); firstErr != nil {
-		return handleMultiNICError(name, streams, firstErr)
+	var multiNICNodes []string
+	multi := make([]bool, len(allNodes))
+	errs := sshutils.HostErrorsIndexed(allNodes, func(i int, host string) error {
+		result, err := sshutils.SSHCmd(sshConfig, host, "ip -o link show")
+		if err != nil {
+			return fmt.Errorf("detect network interfaces on %s: %w", host, err)
+		}
+		var names []string
+		for _, line := range strings.Split(result.Stdout, "\n") {
+			if fields := strings.SplitN(line, ": ", 3); len(fields) >= 2 {
+				name, _, _ := strings.Cut(fields[1], "@")
+				names = append(names, name)
+			}
+		}
+		multi[i] = len(filterLogicIface(names)) > 1
+		return nil
+	})
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
-	multiNICNodes := collectMultiNICNodes(allNodes, hasMultiNIC)
+	for i, host := range allNodes {
+		if multi[i] {
+			multiNICNodes = append(multiNICNodes, host)
+		}
+	}
 	if len(multiNICNodes) == 0 {
 		logger.Infof("============>%s PRECHECK OK!", name)
 		return nil
 	}
 	return handleMultiNICWarning(name, streams, multiNICNodes)
-}
-
-func checkMultiNIC(sshConfig *sshutils.SSH, allNodes []string) ([]bool, []error) {
-	hasMultiNIC := make([]bool, len(allNodes))
-	errs := make([]error, len(allNodes))
-	wg := sync.WaitGroup{}
-	for i, node := range allNodes {
-		wg.Add(1)
-		go func(idx int, host string) {
-			defer wg.Done()
-			result, err := sshutils.SSHCmd(sshConfig, host, `ip a|grep ": "|awk {'print $2'}|sed 's/://'`)
-			if err != nil {
-				if strings.Contains(err.Error(), "handshake failed: ssh: unable to authenticate, attempted methods [none password]") {
-					errs[idx] = fmt.Errorf("passwd or user error while ssh '%s@%s',please try again", sshConfig.User, host)
-				} else {
-					errs[idx] = err
-				}
-				return
-			}
-			if result.ExitCode != 0 {
-				errs[idx] = fmt.Errorf("%s stderr:%s", result.Short(), result.Stderr)
-				return
-			}
-			ifaces := strings.Split(result.Stdout, "\n")
-			ifaces = sliceutil.RemoveString(ifaces, func(item string) bool {
-				return item == ""
-			})
-			rifcae := filterLogicIface(ifaces)
-			if len(rifcae) > 1 {
-				hasMultiNIC[idx] = true
-			}
-		}(i, node)
-	}
-	wg.Wait()
-	return hasMultiNIC, errs
-}
-
-func firstError(errs []error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func collectMultiNICNodes(allNodes []string, hasMultiNIC []bool) []string {
-	var nodes []string
-	for i, host := range allNodes {
-		if i < len(hasMultiNIC) && hasMultiNIC[i] {
-			nodes = append(nodes, host)
-		}
-	}
-	return nodes
-}
-
-func handleMultiNICError(name string, streams options.IOStreams, firstErr error) error {
-	logger.Error(firstErr)
-	if options.AssumeYes {
-		logger.Infof("skip this error,continue exec cmd")
-		return nil
-	}
-	logger.Errorf("===========>%s PRECHECK FAILED!", name)
-	fmt.Fprint(streams.Out, "Ignore this error, still exec cmd? Please input (yes/no)")
-	if utils.AskForConfirmation() {
-		return nil
-	}
-	return fmt.Errorf("%s precheck failed: %w", name, firstErr)
 }
 
 func handleMultiNICWarning(name string, streams options.IOStreams, multiNICNodes []string) error {

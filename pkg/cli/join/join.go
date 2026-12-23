@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -53,7 +54,7 @@ const (
   At least one Server node must be installed before adding an Agents node.`
 	joinExample = `
   # Add agent node.
-  kcctl join --agent 192.168.10.123
+  kcctl join --agent 192.168.10.123 --pk-file ~/.ssh/id_rsa
 
   # Add agent node specify region.
   kcctl join --agent us-west-1:192.168.10.123
@@ -75,14 +76,7 @@ const (
   kcctl join --agent 192.168.10.123,192.168.10.124 --float-ip 192.168.10.123:172.20.149.199 --float-ip 192.168.10.124:172.20.149.200
 
   # Add agent nodes use config file. join config example:
-ssh:
-  user: root
-  password: "0000"
-  pkFile: ""
-  privateKey: ""
-  pkPassword: ""
-  port: 22
-  connectionTimeout: 1m0s
+# Configure per-node SSH access in ~/.kc/ssh.yaml.
 #	MethodFirst     = "first-found"
 #	MethodInterface = "interface="
 #	MethodCidr      = "cidr="
@@ -115,6 +109,8 @@ type JoinOptions struct {
 	parseAgent   options.Agents
 
 	sshConfig *sshutils.SSH
+	sshFlags  options.SSHFlags
+	targets   map[string]*sshutils.SSH
 
 	joinConfigPath string
 
@@ -155,14 +151,17 @@ func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 		Long:                  longDescription,
 		Example:               joinExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateArgs(cmd))
-			if !o.preCheck() {
-				utils.CheckErr(fmt.Errorf("join precheck failed"))
-				return
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.Complete(); err != nil {
+				return err
 			}
-			utils.CheckErr(o.RunJoinFunc())
+			if err := o.ValidateArgs(cmd); err != nil {
+				return err
+			}
+			if err := o.preCheck(); err != nil {
+				return err
+			}
+			return o.RunJoinFunc()
 		},
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
@@ -189,7 +188,7 @@ func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 		"Skip Package Registry TLS verification (not recommended)")
 	cmd.Flags().StringVar(&o.joinConfigPath, "join-config", "", "path to the join config file to use for join")
 
-	options.AddFlagsToSSH(o.sshConfig, cmd.Flags())
+	o.sshFlags.AddFlags(cmd.Flags())
 	return cmd
 }
 
@@ -205,6 +204,7 @@ func readJoinConfig(path string) (*JoinConfig, error) {
 
 func (c *JoinOptions) Complete() error {
 	var err error
+	var joinSSH *sshutils.SSH
 	if c.joinConfigPath != "" {
 		joinConfig, err := readJoinConfig(c.joinConfigPath)
 		if err != nil {
@@ -233,7 +233,7 @@ func (c *JoinOptions) Complete() error {
 			SkipTLSVerify: joinConfig.PackageRegistrySkipTLSVerify,
 		}
 		if joinConfig.SSHConfig != nil {
-			c.sshConfig = joinConfig.SSHConfig
+			joinSSH = joinConfig.SSHConfig
 		}
 	} else {
 		if c.parseAgent, err = deploy.BuildAgent(c.agents, c.floatIPs, c.deployConfig.DefaultRegion); err != nil {
@@ -250,7 +250,7 @@ func (c *JoinOptions) Complete() error {
 		return err
 	}
 	// deploy config Complete
-	c.deployConfig, err = deploy.GetDeployConfig(context.Background(), c.client, true)
+	c.deployConfig, err = deploy.GetDeployConfig(context.Background(), c.client, false)
 	if err != nil {
 		return errors.WithMessage(err, "get online deploy-config failed")
 	}
@@ -279,49 +279,52 @@ func (c *JoinOptions) Complete() error {
 	} else {
 		c.deployConfig.NodeIPDetect = c.nodeIPDetect
 	}
-	// When joining agent nodes, the corresponding pk-file or password is not saved,
-	// which causes operational complexity but avoids problems caused by different pk-file or password
-	// between nodes
-	if c.sshConfig != nil {
-		if c.sshConfig.Port == 0 {
-			c.sshConfig.Port = sshutils.NewSSH().Port
-		}
-		if c.sshConfig.User == "" {
-			c.sshConfig.User = sshutils.NewSSH().User
-		}
-	} else {
-		c.sshConfig = c.deployConfig.SSHConfig
+	// Keep the original deployment defaults intact for existing nodes.
+	return c.resolveAccess(joinSSH)
+}
+
+func (c *JoinOptions) resolveAccess(joinSSH *sshutils.SSH) error {
+	targets, err := c.sshFlags.Targets(c.parseAgent.ListIP(), joinSSH, false)
+	if err != nil {
+		return err
 	}
+	c.targets = targets
+	c.sshConfig = sshutils.ForHosts(targets)
 	return nil
 }
 
-func (c *JoinOptions) preCheck() bool {
-	if !sudo.PreCheck("sudo", c.sshConfig, c.IOStreams, append(c.parseAgent.ListIP(), c.deployConfig.ServerIPs...)) {
-		return false
+func (c *JoinOptions) preCheck() error {
+	hosts := c.parseAgent.ListIP()
+	if err := sudo.PreCheckError("sudo", c.sshConfig, c.IOStreams, hosts); err != nil {
+		return err
 	}
-	// check if the node is already added
-	for _, agent := range c.parseAgent.ListIP() {
-		if !c.preCheckKcAgent(agent) {
-			return false
+	err := sshutils.RunOnHosts("join preflight", hosts, func(host string) error {
+		if err := deploy.PrecheckServiceFunc("kc-agent")(c.sshConfig, host); err != nil {
+			return err
 		}
-		// kc-agent aborts startup when it cannot bind the task log port, so
-		// verify it is free before installing the node.
-		logPort, err := c.parseAgent[agent].LogPort()
+		port, err := c.parseAgent[host].LogPort()
 		if err != nil {
-			logger.Errorf("check node %s failed: %s", agent, err.Error())
-			return false
+			return err
 		}
-		if err := deploy.PrecheckPortFunc(logPort, "kc-agent-log")(c.sshConfig, agent); err != nil {
-			logger.Errorf("check node %s failed: %s", agent, err.Error())
-			return false
-		}
+		return deploy.PrecheckPortFunc(port, "kc-agent-log")(c.sshConfig, host)
+	})
+	if err != nil {
+		return err
 	}
-	return sudo.MultiNIC("ipDetect", c.sshConfig, c.IOStreams, c.parseAgent.ListIP(), c.ipDetect)
+	return sudo.MultiNICError("ipDetect", c.sshConfig, c.IOStreams, hosts, c.ipDetect)
 }
 
 func (c *JoinOptions) ValidateArgs(cmd *cobra.Command) error {
-	if c.sshConfig.PkFile == "" && c.sshConfig.Password == "" {
-		return utils.UsageErrorf(cmd, "one of pkfile or password must be specified, please config it in %s", c.deployConfig.Config)
+	for host := range c.parseAgent {
+		if c.deployConfig.Agents.Exists(host) {
+			return fmt.Errorf("agent %s already deployed", host)
+		}
+		if !c.sshConfig.ForHost(host).HasCredentials() {
+			return utils.UsageErrorf(cmd, "joining %s requires SSH credentials: use --pk-file or --passwd", host)
+		}
+		if strings.TrimSpace(host) == "" {
+			return fmt.Errorf("empty agent address")
+		}
 	}
 	if c.ipDetect != "" && !autodetection.CheckMethod(c.ipDetect) {
 		return utils.UsageErrorf(cmd, "invalid ip detect method, support [first-found,interface=xxx,cidr=xxx] now")
@@ -367,9 +370,12 @@ func (c *JoinOptions) runJoinAgentNode() error {
 	if strings.TrimSpace(serverVersion.GitVersion) == "" {
 		return fmt.Errorf("running server has no package version")
 	}
-	for ip := range c.parseAgent {
+	hosts := c.parseAgent.ListIP()
+	sort.Strings(hosts)
+	for _, ip := range hosts {
 		metadata := c.parseAgent[ip]
 		metadata.AgentID = uuid.New().String()
+
 		c.parseAgent[ip] = metadata
 		if err := c.agentNodeFiles(ip, metadata, serverVersion.GitVersion); err != nil {
 			return err
@@ -377,25 +383,20 @@ func (c *JoinOptions) runJoinAgentNode() error {
 		if err := c.enableAgent(ip, metadata); err != nil {
 			return err
 		}
-	}
-	if err := deploy.UpdateDeployConfig(context.Background(), c.client, c.deployConfig, true); err != nil {
-		logger.Warn("agent joined, but updating deploy-config failed: ", err)
+		// Keep access information for successful nodes even if a later join fails.
+		saveErr := options.SaveSSH([]string{ip}, c.targets)
+		if err := deploy.UpdateDeployConfig(context.Background(), c.client, c.deployConfig, true); err != nil {
+			if saveErr != nil {
+				return fmt.Errorf("agent %s joined, but saving local SSH configuration failed: %w, updating deploy-config failed: %w", ip, saveErr, err)
+			}
+			return fmt.Errorf("agent %s joined, but updating deploy-config failed: %w", ip, err)
+		}
+		if saveErr != nil {
+			return fmt.Errorf("agent %s joined, but saving local SSH configuration failed: %w", ip, saveErr)
+		}
 	}
 	logger.Info("agent node join completed. show command: 'kcctl get node'")
 	return nil
-}
-
-func (c *JoinOptions) preCheckKcAgent(ip string) bool {
-	// check if the node is already in deploy config
-	if c.deployConfig.Agents.Exists(ip) {
-		logger.Errorf("node %s is already deployed", ip)
-		return false
-	}
-	if err := deploy.PrecheckServiceFunc("kc-agent")(c.sshConfig, ip); err != nil {
-		logger.Errorf("check node %s failed: %s", ip, err.Error())
-		return false
-	}
-	return true
 }
 
 func (c *JoinOptions) agentNodeFiles(node string, metadata options.Metadata, version string) error {

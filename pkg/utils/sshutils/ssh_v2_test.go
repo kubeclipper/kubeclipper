@@ -21,7 +21,9 @@ package sshutils
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,5 +110,70 @@ func TestInterfaceAddressDetection(t *testing.T) {
 	}
 	if _, err := isFloatingAddress("", "192.0.2.1"); err == nil {
 		t.Fatal("empty interface list accepted")
+	}
+}
+
+func TestLocalAndRemoteRouting(t *testing.T) {
+	for _, s := range []*SSH{nil, NewSSH(), {User: ""}} {
+		dest := t.TempDir() + "/never"
+		for _, host := range []string{"192.0.2.99", "not-local.invalid"} {
+			if _, err := SSHCmdWithSudo(s, host, "touch "+ShellArg(dest)); err == nil {
+				t.Fatal("remote command accepted without credentials")
+			}
+			if err := InstallConfig(s, host, dest, "test"); err == nil {
+				t.Fatal("remote install accepted without credentials")
+			}
+			if _, err := os.Stat(dest); !os.IsNotExist(err) {
+				t.Fatal("remote operation ran locally")
+			}
+		}
+	}
+	result, err := SSHCmd(NewSSH(), "127.0.0.1", "exit 17")
+	if result.ExitCode != 17 || err == nil {
+		t.Fatal("lost local exit status")
+	}
+	if SSHToCmd(&SSH{User: "root", PkFile: "key"}, "127.0.0.1") {
+		t.Fatal("explicit SSH ignored")
+	}
+}
+
+func TestBatchReportsEveryFailure(t *testing.T) {
+	err := doCmdBatch(NewSSH(), []string{"alpha", "beta"}, "", DefaultWalk, func(_ *SSH, host, cmd string) (Result, error) {
+		if host == "beta" {
+			time.Sleep(time.Millisecond)
+		}
+		return Result{}, errors.New("failed")
+	})
+	if err == nil || !strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("batch error: %v", err)
+	}
+}
+
+func TestCancelDuringHandshake(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := SSHCmdContext(ctx, &SSH{User: "test", Password: "test"}, listener.Addr().String(), "true")
+		done <- err
+	}()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("handshake: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handshake ignored cancellation")
 	}
 }

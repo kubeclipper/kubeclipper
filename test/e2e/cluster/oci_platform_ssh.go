@@ -11,7 +11,7 @@ import (
 
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
-	"sigs.k8s.io/yaml"
+	"gopkg.in/yaml.v2"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	cliconfig "github.com/kubeclipper/kubeclipper/pkg/cli/config"

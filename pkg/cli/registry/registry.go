@@ -82,7 +82,7 @@ const (
 	cleanExample = `
   # Clean docker registry
   kcctl registry clean --pk-file key --node 10.0.0.111
-  # Clean docker registry using saved config (node and SSH from registry-config.yaml)
+  # Clean docker registry using saved config (node from registry-config.yaml, access from ssh.yaml)
   kcctl registry clean
   # Clean docker registry, specify data directory.
   # If you used custom data directory when deploy,then must specify it in this cmd to clear data.
@@ -134,11 +134,8 @@ type RegistryOptions struct {
 	Number int
 
 	// tracks which flags were explicitly set by the user
-	nodeChanged     bool
-	portChanged     bool
-	sshUserChanged  bool
-	pkFileChanged   bool
-	pkPasswdChanged bool
+	nodeChanged bool
+	portChanged bool
 }
 
 var (
@@ -190,14 +187,18 @@ func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 		Long:                  deployLongDescription,
 		Example:               deployExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			o.trackChangedFlags(cmd)
-			utils.CheckErr(o.Complete(cmd))
-			utils.CheckErr(o.ValidateArgsDeploy())
-			if !o.sudoPreCheck() {
-				return
+			if err := o.Complete(cmd); err != nil {
+				return err
 			}
-			utils.CheckErr(o.Install())
+			if err := o.ValidateArgsDeploy(); err != nil {
+				return err
+			}
+			if err := sudo.PreCheckError("sudo", o.SSHConfig, o.IOStreams, []string{o.Node}); err != nil {
+				return err
+			}
+			return o.Install()
 		},
 	}
 
@@ -226,14 +227,18 @@ func NewCmdRegistryClean(o *RegistryOptions) *cobra.Command {
 		Long:                  cleanLongDescription,
 		Example:               cleanExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			o.trackChangedFlags(cmd)
-			utils.CheckErr(o.Complete(cmd))
-			utils.CheckErr(o.ValidateArgs())
-			if !o.sudoPreCheck() {
-				return
+			if err := o.Complete(cmd); err != nil {
+				return err
 			}
-			utils.CheckErr(o.Uninstall())
+			if err := o.ValidateArgs(); err != nil {
+				return err
+			}
+			if err := sudo.PreCheckError("sudo", o.SSHConfig, o.IOStreams, []string{o.Node}); err != nil {
+				return err
+			}
+			return o.Uninstall()
 		},
 	}
 
@@ -319,15 +324,11 @@ func NewCmdRegistryDelete(o *RegistryOptions) *cobra.Command {
 func (o *RegistryOptions) trackChangedFlags(cmd *cobra.Command) {
 	o.nodeChanged = cmd.Flags().Changed("node")
 	o.portChanged = cmd.Flags().Changed("registry-port")
-	o.sshUserChanged = cmd.Flags().Changed("user")
-	o.pkFileChanged = cmd.Flags().Changed("pk-file")
-	o.pkPasswdChanged = cmd.Flags().Changed("pk-passwd")
-
 }
 
 // Complete loads registry config and fills in unset options from the matching registry entry.
 // When --node is specified, it looks up that node's entry; otherwise uses the current entry.
-func (o *RegistryOptions) Complete(_ *cobra.Command) error {
+func (o *RegistryOptions) Complete(cmd *cobra.Command) error {
 	cfg, err := LoadRegistryConfig()
 	if err != nil {
 		return fmt.Errorf("load registry config: %w", err)
@@ -339,7 +340,20 @@ func (o *RegistryOptions) Complete(_ *cobra.Command) error {
 		entry = GetCurrentRegistry(cfg)
 	}
 	if entry != nil {
-		applyEntryToOptions(o, entry, o.nodeChanged, o.portChanged, o.sshUserChanged, o.pkFileChanged, o.pkPasswdChanged)
+		if !o.nodeChanged {
+			o.Node = entry.Node
+		}
+		if !o.portChanged && entry.Port != 0 {
+			o.RegistryPort = entry.Port
+		}
+	}
+	if cmd != nil && o.Node != "" && (cmd.Name() == "deploy" || cmd.Name() == "clean") {
+		flags := options.SSHFlagsFrom(o.SSHConfig, cmd.Flags())
+		targets, err := flags.Targets([]string{o.Node}, nil, false)
+		if err != nil {
+			return err
+		}
+		o.SSHConfig = targets[o.Node]
 	}
 	return nil
 }
@@ -348,28 +362,21 @@ func (o *RegistryOptions) healthPreCheck() bool {
 	return o.healthz(true)
 }
 
-func (o *RegistryOptions) sudoPreCheck() bool {
-	return sudo.PreCheck("sudo", o.SSHConfig, o.IOStreams, []string{o.Node})
-}
-
 func (o *RegistryOptions) ValidateArgs() error {
 	if o.Node == "" {
 		return fmt.Errorf("--node must be specified, or run 'kcctl registry deploy' first to save registry config")
 	}
-	if o.SSHConfig.PkFile == "" && o.SSHConfig.Password == "" {
-		return fmt.Errorf("one of --pk-file or --passwd must be specified")
-	}
-	return nil
+	return o.SSHConfig.ValidateTarget(o.Node)
 }
 
 func (o *RegistryOptions) ValidateArgsDeploy() error {
-	if o.SSHConfig.PkFile == "" && o.SSHConfig.Password == "" {
-		return fmt.Errorf("one of --pk-file or --passwd must be specified")
-	}
 	if o.Node == "" {
 		return fmt.Errorf("--node must be specified")
 	}
-	if !filepath.IsAbs(o.DataRoot) || filepath.Clean(o.DataRoot) == "/" || !utils.SafePackagePath(o.DataRoot) {
+	if err := o.SSHConfig.ValidateTarget(o.Node); err != nil {
+		return err
+	}
+	if utils.ValidateRemoveDir("registry data", o.DataRoot) != nil || !utils.SafePackagePath(o.DataRoot) {
 		return fmt.Errorf("invalid registry data directory %q", o.DataRoot)
 	}
 	if o.Arch != "" && o.Arch != releasemanifest.ArchAMD64 && o.Arch != releasemanifest.ArchARM64 {
@@ -479,7 +486,7 @@ func (o *RegistryOptions) Install() error {
 
 	// save registry config
 	if err := o.saveRegistryConfigAfterDeploy(); err != nil {
-		logger.Warnf("save registry config failed: %s", err.Error())
+		return fmt.Errorf("registry installed but saving local settings failed: %w", err)
 	}
 
 	o.printUsage()
@@ -491,7 +498,10 @@ func (o *RegistryOptions) saveRegistryConfigAfterDeploy() error {
 	if err != nil {
 		return err
 	}
-	AddOrUpdateRegistry(cfg, newEntryFromOptions(o))
+	if err := options.SaveSSH([]string{o.Node}, map[string]*sshutils.SSH{o.Node: o.SSHConfig}); err != nil {
+		return err
+	}
+	AddOrUpdateRegistry(cfg, RegistryEntry{Node: o.Node, Port: o.RegistryPort})
 	return SaveRegistryConfig(cfg)
 }
 
@@ -508,23 +518,12 @@ func (o *RegistryOptions) printUsage() {
 }
 
 func (o *RegistryOptions) Uninstall() error {
-	// clean registry container
-	err := o.stopRegistry()
-	if err != nil {
+	if err := o.cleanRegistry(sshutils.SSHCmdWithSudo); err != nil {
 		return err
 	}
-
-	// clean registry volume and kc package
-	err = o.cleanRegistry()
-	if err != nil {
-		return err
-	}
-
-	// remove from registry config
 	if err := o.removeRegistryConfigAfterClean(); err != nil {
-		logger.Warnf("remove registry config failed: %s", err.Error())
+		return fmt.Errorf("registry removed, but updating local registry config failed: %w", err)
 	}
-
 	logger.Info("registry uninstall successfully")
 	return nil
 }
@@ -538,25 +537,24 @@ func (o *RegistryOptions) removeRegistryConfigAfterClean() error {
 	return SaveRegistryConfig(cfg)
 }
 
-func (o *RegistryOptions) cleanRegistry() error {
-	c, err := o.readConfig()
+func (o *RegistryOptions) cleanRegistry(run sshutils.SSHRunCmd) error {
+	// Resolve the actual data directory before stopping the service or deleting files.
+	c, err := o.readConfig(run)
 	if err != nil {
-		logger.Warn("read registry conf failed, use default value,err: ", err)
-	} else {
-		o.DataRoot = c.Storage.Filesystem.Rootdirectory
+		return fmt.Errorf("read registry configuration: %w", err)
 	}
-
-	// clean registry volume and kc package
-	cmdList := []string{
-		fmt.Sprintf(`rm -rf %s`, o.DataRoot),
+	root := c.Storage.Filesystem.Rootdirectory
+	if err := utils.ValidateRemoveDir("registry data", root); err != nil {
+		return err
+	}
+	for _, cmd := range []string{
+		"sh -c " + sshutils.ShellArg(utils.StopAndDisableUnit) + " sh kc-registry.service /usr/lib/systemd/system/kc-registry.service",
+		"rm -rf -- " + sshutils.ShellArg(root),
+		"rm -f /usr/lib/systemd/system/kc-registry.service /usr/local/bin/registry",
+		"systemctl daemon-reload",
 		"rm -rf /etc/kubeclipper-registry",
-	}
-	for _, cmd := range cmdList {
-		ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, cmd)
-		if err != nil {
-			return err
-		}
-		if err = ret.Error(); err != nil {
+	} {
+		if _, err := run(o.SSHConfig, o.Node, cmd); err != nil {
 			return err
 		}
 	}
@@ -575,9 +573,9 @@ type Configuration struct {
 	} `yaml:"storage"`
 }
 
-func (o *RegistryOptions) readConfig() (Configuration, error) {
+func (o *RegistryOptions) readConfig(run sshutils.SSHRunCmd) (Configuration, error) {
 	var c Configuration
-	ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, "cat /etc/kubeclipper-registry/kubeclipper-registry.yaml")
+	ret, err := run(o.SSHConfig, o.Node, "cat /etc/kubeclipper-registry/kubeclipper-registry.yaml")
 	if err != nil {
 		return c, err
 	}
@@ -589,26 +587,6 @@ func (o *RegistryOptions) readConfig() (Configuration, error) {
 		return c, err
 	}
 	return c, nil
-}
-
-func (o *RegistryOptions) stopRegistry() error {
-	cmdList := []string{
-		"systemctl disable kc-registry --now",
-		"rm -rf /usr/lib/systemd/system/kc-registry.service",
-		"systemctl reset-failed kc-registry || true",
-		"rm -rf /usr/local/bin/registry",
-	}
-
-	for _, cmd := range cmdList {
-		ret, err := sshutils.SSHCmdWithSudo(o.SSHConfig, o.Node, cmd)
-		if err != nil {
-			return err
-		}
-		if err = ret.Error(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (o *RegistryOptions) List() error {
@@ -685,7 +663,7 @@ func (o *RegistryOptions) installRegistryBinary() error {
 	}
 
 	logger.V(3).Info("send registry binary file")
-	chmod := "chmod +x /usr/local/bin/registry"
+	chmod := "chmod 0755 /usr/local/bin/registry"
 	if err = utils.SendPackage(o.SSHConfig, binaryPath, []string{o.Node}, "/usr/local/bin", nil, &chmod); err != nil {
 		return err
 	}

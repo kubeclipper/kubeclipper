@@ -447,20 +447,14 @@ func (r *Kubeadm) deployKCAgent(ctx context.Context, node *v1.WorkerNode, region
 	if err != nil {
 		return errors.WithMessage(err, "GetKcAgentConfigTemplateContent")
 	}
-	cmdList := []string{
-		sshutils.WrapEcho(config.KcAgentService, "/usr/lib/systemd/system/kc-agent.service"),
-		"mkdir -pv /etc/kubeclipper-agent",
-		sshutils.WrapEcho(agentConfig, "/etc/kubeclipper-agent/kubeclipper-agent.yaml"),
-		"systemctl daemon-reload && systemctl enable kc-agent && systemctl restart kc-agent",
+	if err := sshutils.InstallConfig(r.ssh(), ip, "/etc/kubeclipper-agent/kubeclipper-agent.yaml", agentConfig); err != nil {
+		return err
 	}
-	for _, cmd := range cmdList {
-		ret, err := sshutils.SSHCmdWithSudo(r.ssh(), ip, cmd)
-		if err != nil {
-			return errors.WithMessagef(err, "run %s cmd", cmd)
-		}
-		if err = ret.Error(); err != nil {
-			return errors.WithMessage(err, ret.String())
-		}
+	if err := sshutils.InstallUnit(r.ssh(), ip, "kc-agent", config.KcAgentService); err != nil {
+		return err
+	}
+	if _, err := sshutils.SSHCmdWithSudo(r.ssh(), ip, "systemctl daemon-reload && systemctl enable kc-agent && systemctl restart kc-agent"); err != nil {
+		return err
 	}
 
 	// 4. record the agent in the deploy-config agent list

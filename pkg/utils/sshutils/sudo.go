@@ -20,49 +20,53 @@ package sshutils
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
-func fillCmd(sshConfig *SSH, cmd string) (string, error) {
-	if sshConfig.User == "root" {
-		return cmd, nil
-	}
-	// note: not work on some command,such as 'echo "&&"'
-	split := strings.Split(cmd, "&&")
-	list := make([]string, 0, len(split))
-	for _, v := range split {
-		var sudoCmd string
-		if sshConfig.Password != "" {
-			// use `echo '$passwd' |sudo -S $cmd` cmd avoid interactive enter passwd
-			sudoCmd = fmt.Sprintf("echo '%s' | sudo -S %s", sshConfig.Password, v)
-		} else {
-			// no passwd maybe user configured NOPASSWD in sudoers.
-			sudoCmd = "sudo " + v
-		}
-		list = append(list, sudoCmd)
-	}
-	return strings.Join(list, "&&"), nil
+// ShellArg quotes a single literal argument for a POSIX shell.
+func ShellArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-// printCmd replace sensitive information in cmd
-func printCmd(passwd, cmd string) string {
-	if passwd == "" {
-		return cmd
+func ReadPasswordFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
 	}
-	return strings.ReplaceAll(cmd, fmt.Sprintf("echo '%s'", passwd), "echo $PASSWD")
+	password := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if password == "" || strings.ContainsAny(password, "\x00\r\n") {
+		return "", fmt.Errorf("password file must contain one non-empty line")
+	}
+	return password, nil
 }
 
-// WrapEcho use sh -c to wrap echo and > in one cmd for sudo.
+func (s *SSH) sudoPassword() (string, error) {
+	password := s.SudoPassword
+	if s.SudoPasswordFile != "" {
+		return ReadPasswordFile(s.SudoPasswordFile)
+	} else if password == "" {
+		password = s.Password
+	}
+	if strings.ContainsAny(password, "\x00\r\n") {
+		return "", fmt.Errorf("sudo password must be a single line")
+	}
+	return password, nil
+}
+
+// Elevate one complete shell script. Never split shell syntax into subcommands.
+func sudoCommand(cmd string, password bool) string {
+	if !password {
+		return "LC_ALL=C sudo -n -- /bin/sh -c " + ShellArg(cmd)
+	}
+	return "LC_ALL=C sudo -S -p " + ShellArg(sudoPrompt+"\n") + " -- /bin/sh -c " + ShellArg(cmd)
+}
+
 func WrapEcho(data, dest string) string {
-	data = strings.ReplaceAll(data, `"`, `\"`)
-	return fmt.Sprintf("/bin/bash -c \"%s\"", fmt.Sprintf("echo '%s' > %s", data, dest))
+	return "printf '%s\\n' " + ShellArg(data) + " > " + ShellArg(dest)
 }
 
-// WrapSh use sh -c to wrap cmd for sudo.
-func WrapSh(cmd string) string {
-	cmd = strings.ReplaceAll(cmd, `"`, `\"`)
-	return fmt.Sprintf("/bin/bash -c \"%s\"", cmd)
-}
+func WrapSh(cmd string) string { return "/bin/bash -c " + ShellArg(cmd) }
 
 func Combine(cmdList []string) string {
 	return strings.Join(cmdList, " && ")

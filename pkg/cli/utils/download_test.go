@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
 func TestStagePackageKeepsSourceIndependentFromCleanupDirectory(t *testing.T) {
@@ -39,5 +41,45 @@ func TestStagePackageKeepsSourceIndependentFromCleanupDirectory(t *testing.T) {
 	}
 	if !bytes.Equal(got, contents) {
 		t.Fatalf("staged package contents = %q, want %q", got, contents)
+	}
+}
+
+func TestCopyVerifiedPreservesOriginalOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	src, dest := filepath.Join(dir, "incoming"), filepath.Join(dir, "existing ' && file")
+	for file, contents := range map[string]string{src: "new", dest: "old"} {
+		if err := os.WriteFile(file, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := sshutils.NewSSH()
+	if err := copyVerified(s, "127.0.0.1", src, dest, "wrong", nil); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("copy error %v", err)
+	}
+	if b, err := os.ReadFile(dest); err != nil || string(b) != "old" {
+		t.Fatal("overwrote original on failure")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatal("temporary file left behind")
+	}
+	sum, err := sshutils.MD5FromLocal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyVerified(s, "127.0.0.1", src, dest, sum, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dest); err != nil || string(b) != "new" {
+		t.Fatal("did not replace destination")
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(src, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyVerified(s, "127.0.0.1", src, link, sum, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("matching symlink was not replaced")
 	}
 }

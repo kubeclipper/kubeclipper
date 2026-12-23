@@ -56,12 +56,7 @@ const configTemplate = `
 # This is the kubeclipper deploy configuration file.
 # Commented options is default value or example,uncommented options override the default value.
 
-# ssh config, need one of passwd or private key.
-ssh:
-  #user: root
-  password: ""
-  pkFile: ""
-  pkPassword: ""
+# Set per-node SSH access in ~/.kc/ssh.yaml or pass --pk-file to kcctl deploy.
 
 # Health check timeouts
 #etcdHealthCheckTimeout: 2m

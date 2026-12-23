@@ -217,11 +217,11 @@ func (a Agents) Exists(ip string) bool {
 }
 
 func (a Agents) ExistsByID(id string) bool {
-	return a.idToIP(id) != ""
+	return a.IPForID(id) != ""
 }
 
 func (a Agents) Delete(id string) {
-	ip := a.idToIP(id)
+	ip := a.IPForID(id)
 	delete(a, ip)
 }
 
@@ -232,7 +232,7 @@ func (a Agents) DeleteByIP(ip string) {
 	delete(a, ip)
 }
 
-func (a Agents) idToIP(id string) string {
+func (a Agents) IPForID(id string) string {
 	var ip string
 	for k, v := range a {
 		if v.AgentID == id {
@@ -267,7 +267,7 @@ func (m Metadata) LogPort() (int, error) {
 type DeployConfig struct {
 	DefaultImageRegistry       string                         `json:"defaultImageRegistry" yaml:"defaultImageRegistry"`
 	Config                     string                         `json:"-" yaml:"-"`
-	SSHConfig                  *sshutils.SSH                  `json:"ssh" yaml:"ssh,omitempty"`
+	SSHConfig                  *sshutils.SSH                  `json:"-" yaml:"ssh,omitempty"`
 	EtcdConfig                 *Etcd                          `json:"etcd" yaml:"etcd,omitempty"`
 	ServerIPs                  []string                       `json:"serverIPs" yaml:"serverIPs,omitempty"`
 	Agents                     Agents                         `json:"agents" yaml:"agents,omitempty"`
@@ -438,15 +438,21 @@ func (c *DeployConfig) Write() error {
 	if c.Config == "" {
 		path = DefaultDeployConfigPath
 	}
-	b, err := yaml.Marshal(c)
+	topology := *c
+	topology.SSHConfig = nil
+	return writePrivateYAML(path, &topology)
+}
+
+func writePrivateYAML(path string, value any) error {
+	b, err := yaml.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("dump config failed due to %s", err.Error())
 	}
 	dir := filepath.Dir(path)
 	if err = os.MkdirAll(dir, configDirMode); err != nil {
-		return fmt.Errorf("create deploy config directory %s: %w", dir, err)
+		return fmt.Errorf("create config directory %s: %w", dir, err)
 	}
-	file, err := os.CreateTemp(dir, ".deploy-config-*")
+	file, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return fmt.Errorf("create temporary deploy config for %s: %w", path, err)
 	}
@@ -454,10 +460,10 @@ func (c *DeployConfig) Write() error {
 
 	_, writeErr := file.Write(b)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return fmt.Errorf("write deploy config %s: %w", path, err)
+		return fmt.Errorf("write config %s: %w", path, err)
 	}
 	if err := os.Rename(file.Name(), path); err != nil {
-		return fmt.Errorf("replace deploy config %s: %w", path, err)
+		return fmt.Errorf("replace config %s: %w", path, err)
 	}
 	return nil
 }
@@ -482,16 +488,15 @@ func (c *DeployConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.DurationVar(&c.EtcdHealthCheckTimeout, "etcd-health-check-timeout", c.EtcdHealthCheckTimeout,
 		"timeout for all KC etcd members to become ready")
 	flags.DurationVar(&c.KCServerHealthCheckTimeout, "kc-server-health-check-timeout", c.KCServerHealthCheckTimeout, "kc server health check timeout, default is 30s")
-
-	AddFlagsToSSH(c.SSHConfig, flags)
 }
 
 func AddFlagsToSSH(ssh *sshutils.SSH, flags *pflag.FlagSet) {
-	flags.StringVarP(&ssh.User, "user", "u", ssh.User, "Deploy ssh user")
-	flags.StringVar(&ssh.Password, "passwd", ssh.Password, "Deploy ssh password")
-	flags.IntVar(&ssh.Port, "ssh-port", 22, "ssh connection port of agent nodes")
-	flags.StringVar(&ssh.PkFile, "pk-file", ssh.PkFile, "ssh pk file which used to remote access other agent nodes")
-	flags.StringVar(&ssh.PkPassword, "pk-passwd", ssh.PkPassword, "the password of the ssh pk file which used to remote access other agent nodes")
+	flags.StringVarP(&ssh.User, "user", "u", ssh.User, "SSH user for remote nodes")
+	flags.StringVar(&ssh.SudoPasswordFile, "sudo-password-file", "", "Read the remote sudo password from this local file (defaults to the SSH password)")
+	flags.StringVar(&ssh.Password, "passwd", ssh.Password, "SSH password for remote nodes")
+	flags.IntVar(&ssh.Port, "ssh-port", 22, "SSH port for remote nodes")
+	flags.StringVar(&ssh.PkFile, "pk-file", ssh.PkFile, "SSH private key file for remote nodes")
+	flags.StringVar(&ssh.PkPassword, "pk-passwd", ssh.PkPassword, "Passphrase for the SSH private key")
 }
 
 func (c *DeployConfig) GetKcServerConfigTemplateContent(ip string) (string, error) {

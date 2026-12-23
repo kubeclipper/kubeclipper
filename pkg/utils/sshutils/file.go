@@ -19,34 +19,23 @@
 package sshutils
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"path"
 	"strings"
+	"time"
 )
 
 func (ss *SSH) IsFileExistV2(host, remoteFilePath string) (bool, error) {
-	// if remote file is
-	// ls -l | grep aa | wc -l
-	remoteFileName := path.Base(remoteFilePath) // aa
-	remoteFileDirName := path.Dir(remoteFilePath)
-	// it's bug: if file is aa.bak, `ls -l | grep aa | wc -l` is 1 ,should use `ll aa 2>/dev/null |wc -l`
-	// remoteFileCommand := fmt.Sprintf("ls -l %s| grep %s | grep -v grep |wc -l", remoteFileDirName, remoteFileName)
-	remoteFileCommand := fmt.Sprintf("ls -l %s/%s 2>/dev/null |wc -l", remoteFileDirName, remoteFileName)
-	ret, err := SSHCmdWithSudo(ss, host, remoteFileCommand)
-	if err != nil {
-		return false, err
-	}
-	if err = ret.Error(); err != nil {
-		return false, err
-	}
-	data := ret.StdoutToString(" ")
-	return strings.TrimSpace(data) != "0", nil
+	ret, err := SSHCmdWithSudo(ss, host, "if test -e "+ShellArg(remoteFilePath)+"; then printf yes; fi")
+	return ret.Stdout == "yes", err
 }
 
 // InstallConfig sends configuration on stdin so credentials never appear in
-// command arguments or SSH command logs. Only fixed system paths are allowed.
+// command arguments or SSH command logs.
 func InstallConfig(ss *SSH, host, dest, content string) error {
 	return installText(ss, host, dest, content, "0600")
 }
@@ -60,51 +49,69 @@ func InstallUnit(ss *SSH, host, unit, content string) error {
 }
 
 func installText(ss *SSH, host, dest, content, mode string) error {
-	if !path.IsAbs(dest) || path.Clean(dest) != dest || strings.ContainsAny(dest, "'\r\n") {
-		return fmt.Errorf("invalid configuration path %q", dest)
-	}
-	local := SSHToCmd(ss, host)
-	input := content
-	prefix := ""
-	install := "install"
-	const rootUser = "root"
-	if !local && ss.User != rootUser {
-		install = "sudo -n install"
-		if ss.Password != "" {
-			// Read the password separately so cached sudo credentials cannot leak
-			// an unconsumed password into the installed file.
-			input = ss.Password + "\n" + content
-			prefix = "IFS= read -r password || exit 1\n"
-			install = `printf '%s\n' "$password" | sudo -S -p '' install`
-		}
-	}
-	script := prefix + `set -eu
+	return ss.installStream(host, dest, mode, strings.NewReader(content), int64(len(content)), "", true)
+}
+
+// A single privileged process creates a private sibling of the destination,
+// checks the received bytes, then publishes it with a same-filesystem rename.
+// No user-writable transit directory or remote SFTP subsystem is needed.
+const installScript = `set -eu
+umask 022
+dest=$1
+dir=$2
+mode=$3
+size=$4
+expected=$5
+mkdir -p -- "$dir"
 umask 077
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+tmp=$(mktemp -- "$dir/.kc-install.XXXXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp"
-` + install + ` -D -m ` + mode + ` "$tmp" '` + dest + `'`
-	if local {
-		cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", script)
-		cmd.Stdin = strings.NewReader(input)
-		if msg, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("install %s: %w: %s", dest, err, msg)
+[ "$(wc -c < "$tmp")" -eq "$size" ] || { echo 'incomplete file transfer' >&2; exit 1; }
+if [ -n "$expected" ]; then
+    actual=$(md5sum < "$tmp")
+    [ "${actual%% *}" = "$expected" ] || { echo 'checksum mismatch' >&2; exit 1; }
+fi
+chmod "$mode" "$tmp"
+mv -fT -- "$tmp" "$dest"`
+
+func (s *SSH) installStream(host, dest, mode string, src io.Reader, size int64, sum string, privileged bool) error {
+	if !path.IsAbs(dest) || dest == "/" || path.Clean(dest) != dest || strings.ContainsAny(dest, "\x00\r\n") {
+		return fmt.Errorf("invalid installation path %q", dest)
+	}
+	args := []string{dest, path.Dir(dest), mode, fmt.Sprint(size), sum}
+	cmd := "sh -c " + ShellArg(installScript) + " sh"
+	for _, arg := range args {
+		cmd += " " + ShellArg(arg)
+	}
+	if err := s.stream(host, cmd, src, io.Discard, privileged); err != nil {
+		return fmt.Errorf("install %s on %s: %w", dest, host, err)
+	}
+	return nil
+}
+
+func (s *SSH) stream(host, cmd string, input io.Reader, output io.Writer, privileged bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	s = s.ForHost(host)
+	if SSHToCmd(s, host) {
+		var stderr bytes.Buffer
+		c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
+		c.Stdin, c.Stdout, c.Stderr = input, output, &stderr
+		if err := c.Run(); err != nil {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 		}
 		return nil
 	}
-	client, err := ss.NewClient(host)
+	if err := s.ValidateTarget(host); err != nil {
+		return err
+	}
+	msg, code, err := runRemote(ctx, s, host, cmd, privileged, input, output)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	session, err := client.NewSession()
-	if err != nil {
-		return err
-	}
-	defer session.Close()
-	session.Stdin = strings.NewReader(input)
-	if msg, err := session.CombinedOutput(script); err != nil {
-		return fmt.Errorf("install %s on %s: %w: %s", dest, host, err, msg)
+	if code != 0 {
+		return fmt.Errorf("exit %d: %s", code, strings.TrimSpace(msg))
 	}
 	return nil
 }

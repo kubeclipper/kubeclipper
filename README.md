@@ -152,7 +152,7 @@ and operating system.
 
 #### Node requirements
 
-- Nodes must be able to connect via `SSH`.
+- Default AIO deployment runs locally without SSH. The kcctl host needs SSH access to new remote nodes.
 
 - You can use the `sudo` / `curl` / `wget` / `tar` command on this node.
 
@@ -233,6 +233,22 @@ _   __      _          _____ _ _
                                  | |   | |
                                  |_|   |_|
 ```
+
+#### Expand an AIO deployment (optional)
+
+On the original AIO host, use the account that deployed KubeClipper. Substitute your node addresses and key path.
+
+```bash
+kcctl join --agent 192.168.1.11,192.168.1.12 --pk-file ~/.ssh/id_ed25519
+kcctl get node
+```
+
+Only the new nodes need SSH for preflight checks and installation. The default remote user is root.
+Use `--user` for an account with sudo access. The original AIO host continues to run commands locally.
+kcctl keeps connection settings in `~/.kc/ssh.yaml` on the machine running kcctl. Configure `defaults` and `hosts` there to mix users, ports, keys and password files in one command. Keep the referenced files available.
+After successful preflight, kcctl saves SSH passwords, private key passphrases and sudo passwords in `~/.kc/ssh.yaml` using Base64. Anyone who can read the file can recover these passwords. Keep its permissions at 0600. Interactive preflight prompts for rejected credentials. Keep private key files available. Command-line arguments may appear in process listings and shell history.
+For non-root accounts, use `--user` and, if needed, `--sudo-password-file`. Set `KC_SSH_KNOWN_HOSTS` to a trusted known_hosts file to enable host key verification. See the [SSH operations guide (Chinese)](docs/kcctl-ssh.md).
+
 
 ### Login Console
 

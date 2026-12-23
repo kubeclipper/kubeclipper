@@ -19,43 +19,33 @@
 package sshutils
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 )
 
 func MD5FromLocal(localPath string) (string, error) {
-	cmd := fmt.Sprintf("md5sum %s | cut -d\" \" -f1", localPath)
-	c := exec.Command("sh", "-c", cmd)
-	var bout, berr bytes.Buffer
-	c.Stdout, c.Stderr = &bout, &berr
-	err := c.Run()
+	output, err := exec.Command("md5sum", "--", localPath).Output()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("checksum %s: %w", localPath, err)
 	}
-	stderr := berr.String()
-	if stderr != "" {
-		return "", errors.New(stderr)
-	}
-	md5 := bout.String()
-	md5 = strings.ReplaceAll(md5, "\n", "")
-	md5 = strings.ReplaceAll(md5, "\r", "")
-	return md5, nil
+	return checksum(string(output))
 }
 
 func (ss *SSH) MD5FromRemote(host, remoteFilePath string) (string, error) {
-	cmd := fmt.Sprintf("md5sum %s | cut -d\" \" -f1", remoteFilePath)
-	ret, err := SSHCmdWithSudo(ss, host, cmd)
+	result, err := SSHCmdWithSudo(ss, host, "md5sum -- "+ShellArg(remoteFilePath))
 	if err != nil {
 		return "", err
 	}
-	if err = ret.Error(); err != nil {
-		return "", err
+	return checksum(result.Stdout)
+}
+
+func checksum(output string) (string, error) {
+	fields := strings.Fields(output)
+	if len(fields) == 0 {
+		return "", fmt.Errorf("empty md5sum output")
 	}
-	md5 := ret.StdoutToString("")
-	return md5, nil
+	return strings.TrimPrefix(fields[0], "\\"), nil
 }
 
 func (ss *SSH) ValidateMd5sumLocalWithRemote(host, localFile, remoteFile string) (bool, error) {
