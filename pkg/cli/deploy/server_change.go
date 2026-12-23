@@ -218,7 +218,7 @@ func (t *topology) switchClient(ctx context.Context, cli *options.CliOptions) er
 }
 
 func (t *topology) apply(ctx context.Context, cli *options.CliOptions) error {
-	if err := t.check(ctx, "", ""); err != nil {
+	if err := t.check(ctx, t.remove, ""); err != nil {
 		return err
 	}
 	if t.switchAPI {

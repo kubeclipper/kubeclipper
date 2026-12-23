@@ -47,7 +47,7 @@ func (t *topology) preflight(ctx context.Context) error {
 	if err := t.checkNewServers(names); err != nil {
 		return err
 	}
-	return t.check(ctx, "", "")
+	return t.check(ctx, t.remove, "")
 }
 func (t *topology) cleanTarget(h string) error {
 	if err := t.run(
@@ -181,7 +181,7 @@ func (t *topology) reconcile(ctx context.Context) error {
 		if len(t.add) > 0 && h == t.add[len(t.add)-1] {
 			continue
 		}
-		if stepErr := t.check(ctx, "", ""); stepErr != nil {
+		if stepErr := t.check(ctx, nil, ""); stepErr != nil {
 			return stepErr
 		}
 		if stepErr := t.writeServer(h, h); stepErr != nil {

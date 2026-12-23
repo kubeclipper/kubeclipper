@@ -26,16 +26,25 @@ func TestServerCountAdvice(t *testing.T) {
 }
 func TestServerQuorumChanges(t *testing.T) {
 	for _, tc := range []struct {
-		n, live                     int
-		remove, target, promote, ok bool
+		voters map[string]bool
+		remove []string
+		ok     bool
 	}{
-		{1, 1, false, false, true, true}, {2, 1, true, false, false, false}, {3, 2, true, true, false, false}, {3, 2, true, false, false, true}, {3, 3, true, true, false, true}, {3, 3, false, false, true, true}, {4, 2, false, false, true, false}, {1, 1, true, true, false, false},
+		{map[string]bool{"a": true}, nil, true},
+		{map[string]bool{"a": true}, []string{"a"}, false},
+		{map[string]bool{"a": true, "b": false}, []string{"b"}, false},
+		{map[string]bool{"a": true, "b": true, "c": false}, []string{"a"}, false},
+		{map[string]bool{"a": true, "b": true, "c": false}, []string{"c"}, true},
+		{map[string]bool{"a": true, "b": true, "c": true}, []string{"a", "b"}, true},
+		{map[string]bool{"a": true, "b": true, "c": true, "d": false}, []string{"a", "b"}, false},
+		{map[string]bool{"a": true, "b": true, "c": false, "d": false}, nil, false},
 	} {
-		if err := checkQuorums(tc.n, tc.live, tc.remove, tc.target, tc.promote); (err == nil) != tc.ok {
+		if err := checkQuorums(tc.voters, tc.remove); (err == nil) != tc.ok {
 			t.Errorf("%+v: %v", tc, err)
 		}
 	}
 }
+
 func TestServerTargets(t *testing.T) {
 	items := []membership.Server{{ID: "a", Address: "192.0.2.1", Phase: membership.Active, Ready: true}}
 	for _, o := range []ServerChange{

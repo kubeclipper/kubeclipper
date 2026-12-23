@@ -59,34 +59,40 @@ func (t *topology) members(ctx context.Context) (map[string]*clientv3.Member, er
 	return result, nil
 }
 
-func checkQuorums(voters, live int, retiring, liveTarget, promoting bool) error {
-	if voters < 1 || live < membership.Quorum(voters) {
-		return fmt.Errorf("no current quorum (%d/%d available)", live, voters)
-	}
-	if retiring {
-		voters--
-		if liveTarget {
-			live--
+// Check every intermediate quorum, including during a dry run.
+func checkQuorums(available map[string]bool, retire []string) error {
+	voters, live := len(available), 0
+	for _, healthy := range available {
+		if healthy {
+			live++
 		}
 	}
-	if promoting {
-		voters++
-		live++
+	if voters == 0 || live < membership.Quorum(voters) {
+		return fmt.Errorf("no current quorum (%d/%d available)", live, voters)
 	}
-	if voters < 1 || live < membership.Quorum(voters) {
-		return fmt.Errorf("change would lose quorum (%d/%d available)", live, voters)
+	for _, host := range retire {
+		healthy, ok := available[host]
+		if !ok {
+			return fmt.Errorf("membership changed during preflight")
+		}
+		voters--
+		if healthy {
+			live--
+		}
+		if voters < 1 || live < membership.Quorum(voters) {
+			return fmt.Errorf("change would lose quorum (%d/%d available)", live, voters)
+		}
 	}
 	return nil
 }
 
 // Probe each voter directly. The healthy API endpoint alone cannot prove quorum.
-func (t *topology) check(ctx context.Context, retire, promote string) error {
+func (t *topology) check(ctx context.Context, retire []string, promote string) error {
 	members, err := t.members(ctx)
 	if err != nil {
 		return err
 	}
-	var voters, live int
-	var liveTarget bool
+	available := make(map[string]bool, len(members))
 	for host, m := range members {
 		if m.IsLearner && host != promote {
 			return fmt.Errorf("unexpected etcd learner on %s", host)
@@ -102,19 +108,15 @@ func (t *topology) check(ctx context.Context, retire, promote string) error {
 			}
 			continue
 		}
-		voters++
-		if healthy {
-			live++
-		}
-		if host == retire {
-			liveTarget = healthy
-		}
+		available[host] = healthy
 	}
-	if retire != "" && members[retire] == nil || promote != "" && (members[promote] == nil || !members[promote].IsLearner) {
+	if promote != "" && (members[promote] == nil || !members[promote].IsLearner) {
 		return fmt.Errorf("membership changed during preflight")
 	}
-	return checkQuorums(voters, live, retire != "", liveTarget, promote != "")
+	// Only a healthy learner can be promoted. Adding its vote preserves an existing quorum.
+	return checkQuorums(available, retire)
 }
+
 func (t *topology) addServer(ctx context.Context, h string) error {
 	if err := t.cleanTarget(h); err != nil {
 		return err
@@ -123,7 +125,7 @@ func (t *topology) addServer(ctx context.Context, h string) error {
 	if err := d.stageServer(ctx, t.version); err != nil {
 		return err
 	}
-	if err := t.check(ctx, "", ""); err != nil {
+	if err := t.check(ctx, nil, ""); err != nil {
 		return err
 	}
 	resp, err := t.db.MemberAddAsLearner(ctx, []string{t.peer(h)})
@@ -158,7 +160,7 @@ func (t *topology) addServer(ctx context.Context, h string) error {
 
 func (t *topology) retireHost(ctx context.Context, h string) error {
 	s := t.current[h]
-	if err := t.check(ctx, h, ""); err != nil {
+	if err := t.check(ctx, []string{h}, ""); err != nil {
 		return err
 	}
 	s.Phase = membership.Draining
@@ -172,7 +174,7 @@ func (t *topology) retireHost(ctx context.Context, h string) error {
 		return ctx.Err()
 	case <-time.After(drainTimeout):
 	}
-	if stepErr := t.check(ctx, h, ""); stepErr != nil {
+	if stepErr := t.check(ctx, []string{h}, ""); stepErr != nil {
 		return stepErr
 	}
 	id, err := strconv.ParseUint(s.MemberID, 16, 64)
@@ -214,7 +216,7 @@ func (t *topology) promote(ctx context.Context, h string, id uint64) error {
 	deadline, stop := context.WithTimeout(ctx, 2*time.Minute)
 	defer stop()
 	for {
-		err := t.check(deadline, "", h)
+		err := t.check(deadline, nil, h)
 		if err == nil {
 			if _, err = t.db.MemberPromote(deadline, id); err == nil {
 				break
