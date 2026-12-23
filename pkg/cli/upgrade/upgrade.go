@@ -51,48 +51,16 @@ import (
 )
 
 const (
-	longDescription = `
-  Upgrade kubeclipper platform components from a release manifest served by an
-  OCI Package Registry.
-
-  The upgrade consumes the same artifacts the platform is deployed from: a
-  ReleaseManifest plus the bootstrap package images it pins. kcctl resolves the
-  target version from the manifest, downloads and verifies every
-  artifact for every target node architecture BEFORE stopping any service, and
-  then replaces the platform components one node at a time with a health check
-  between nodes. A failed node is restored from its backup and the rollout
-  stops there; already upgraded nodes stay upgraded.
-
-  Components: server and agent replace the kubeclipper-server/kubeclipper-agent
-  binaries and restart the systemd services; console replaces the caddy binary
-  and the kc-console web dist on the server nodes (a console re-install of the
-  same version is allowed — the console carries no source revision); kcctl
-  replaces the /usr/local/bin/kcctl binary (no service restart). The fixed
-  rollout order is server -> agent -> console -> kcctl, and "all" rolls the
-  four of them without ever touching kc-etcd or the Package Registry.
-
-  --version downloads the release manifest of a stable vX.Y.Z release with
-  checksum verification; --manifest reads a local manifest file, which is the
-  supported path for offline environments after the release bundle has been
-  synced into an internal Package Registry. The two flags are mutually
-  exclusive and exactly one of them is required.`
-	upgradeExample = `
-  # Upgrade server and agent of the whole platform to a released version
+	longDescription = `Upgrade one component (server, agent, console or kcctl) or use all for a rolling upgrade.
+Use --version for a published release or --manifest for a local release manifest.
+kcctl verifies downloads before stopping services. If a node fails, the upgrade stops
+and that node is restored. Nodes already upgraded keep their new version.
+The upgrade does not change etcd or the registry.`
+	upgradeExample = `  # Upgrade the platform to a published release
   kcctl upgrade all --version v2.0.4
 
-  # Upgrade from a fork Release with manifest and checksum assets
-  kcctl upgrade all --version v2.0.4 --release-base-url https://github.com/lixd/kubeclipper/releases/download
-
-  # Upgrade only the server from a local release manifest (offline Registry)
-  kcctl upgrade server --manifest release-manifest-v2.0.4.yaml
-
-  # Upgrade the console (caddy + web dist) and the kcctl binary only
-  kcctl upgrade console --manifest release-manifest.yaml
-  kcctl upgrade kcctl --manifest release-manifest.yaml
-
-  # Plain-HTTP internal Registry (or persist the scheme in the package
-  # registry config file / KC_PACKAGE_REGISTRY_CONFIG instead)
-  kcctl upgrade all --manifest release-manifest.yaml --package-registry-scheme http`
+  # Upgrade the server using a local release manifest
+  kcctl upgrade server --manifest release-manifest.yaml`
 )
 
 const (
@@ -155,9 +123,9 @@ func NewUpgradeOptions(stream cmdoptions.IOStreams) *UpgradeOptions {
 func NewCmdUpgrade(stream cmdoptions.IOStreams) *cobra.Command {
 	o := NewUpgradeOptions(stream)
 	cmd := &cobra.Command{
-		Use:                   "upgrade ( component ) ( --version vX.Y.Z | --manifest <file> ) [flags]",
+		Use:                   "upgrade COMPONENT (--version VERSION | --manifest FILE) [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "upgrade kubeclipper platform or components from a release manifest",
+		Short:                 "Upgrade KubeClipper or one component",
 		Long:                  longDescription,
 		Example:               upgradeExample,
 		Args:                  cobra.ExactArgs(1),
@@ -172,22 +140,13 @@ func NewCmdUpgrade(stream cmdoptions.IOStreams) *cobra.Command {
 		},
 	}
 	o.sshFlags.AddFlags(cmd.Flags())
-	cmd.Flags().StringVar(&o.version, "version", o.version, "Stable release version to upgrade to, e.g. v2.0.4; the release manifest is downloaded and checksum-verified")
+	cmd.Flags().StringVar(&o.version, "version", o.version, "Target release version, e.g. v2.0.4")
 	cmd.Flags().StringVar(&o.releaseBaseURL, "release-base-url", o.releaseBaseURL,
 		"Release download base URL overriding KC_DOWNLOAD_URL and KCZONE")
-	cmd.Flags().StringVar(&o.packageRegistry, "package-registry", "", "package registry prefix overriding saved configuration and KCZONE")
-	cmd.Flags().StringVar(&o.manifestPath, "manifest", o.manifestPath, "Path to a local release manifest file; the supported path for offline Package Registries")
-	cmd.Flags().StringVar(&o.registryOpts.Scheme, "package-registry-scheme", o.registryOpts.Scheme,
-		"Package Registry transport scheme: https or http (default https)")
-	cmd.Flags().StringVar(&o.registryOpts.Username, "package-registry-username", o.registryOpts.Username,
-		"Package Registry username or robot account")
-	cmd.Flags().StringVar(&o.registryOpts.PasswordFile, "package-registry-password-file", o.registryOpts.PasswordFile,
-		"File containing the Package Registry password or token")
-	cmd.Flags().StringVar(&o.registryOpts.CAFile, "package-registry-ca-file", o.registryOpts.CAFile,
-		"PEM CA file used to verify the Package Registry")
-	cmd.Flags().BoolVar(&o.registryOpts.SkipTLSVerify, "package-registry-skip-tls-verify", o.registryOpts.SkipTLSVerify,
-		"Skip Package Registry TLS verification (not recommended)")
-
+	cmd.Flags().StringVar(&o.packageRegistry, "package-registry", "", "Package registry prefix overriding saved settings and KCZONE")
+	cmd.Flags().StringVar(&o.manifestPath, "manifest", o.manifestPath, "Path to a local release manifest")
+	cmdoptions.AddPackageRegistryFlags(cmd.Flags(), &o.registryOpts)
+	o.CliOpts.AddFlags(cmd.Flags())
 	return cmd
 }
 

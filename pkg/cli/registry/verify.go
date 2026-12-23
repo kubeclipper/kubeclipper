@@ -16,8 +16,9 @@ func NewCmdRegistryVerify(o *RegistryOptions) *cobra.Command {
 	var deep bool
 	var output string
 	cmd := &cobra.Command{
-		Use:          "verify (--manifest <file> | --bundle <archive>) --target <registry>",
-		Short:        "check a release mirror without writing or contacting the source registry",
+		Use:          "verify (--manifest FILE | --bundle FILE) --target REGISTRY [flags]",
+		Short:        "Verify a mirrored release without modifying the registry",
+		Example:      "  kcctl registry verify --manifest release-manifest.yaml --target registry.example.com/kubeclipper",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -34,10 +35,10 @@ func NewCmdRegistryVerify(o *RegistryOptions) *cobra.Command {
 		},
 	}
 	opts.addMirrorFlags(cmd)
-	cmd.Flags().StringVar(&opts.ManifestPath, "manifest", "", "local release manifest file")
-	cmd.Flags().StringVar(&opts.BundlePath, "bundle", "", "offline release bundle created by kcctl registry export")
-	cmd.Flags().BoolVar(&deep, "deep", false, "stream and verify every selected blob")
-	cmd.Flags().StringVarP(&output, "output", "o", "text", "report format: text or json")
+	cmd.Flags().StringVar(&opts.ManifestPath, "manifest", "", "Path to a local release manifest")
+	cmd.Flags().StringVar(&opts.BundlePath, "bundle", "", "Path to the release archive from kcctl registry export")
+	cmd.Flags().BoolVar(&deep, "deep", false, "Download and verify every selected blob")
+	cmd.Flags().StringVarP(&output, "output", "o", "text", "Output format (text or json)")
 	return cmd
 }
 

@@ -42,28 +42,16 @@ import (
 )
 
 const (
-	longDescription = `
-  Uninstall kubeclipper Platform .
-
-  Uninstall all kubeclipper plug-ins.`
-	cleanExample = `
-  # Uninstall the entire kubeclipper platform.
-  kcctl clean --all
-  kcctl clean -A
-
-  # Mock uninstall,without -A flag will only do preCheck and config check.
+	longDescription = `Check access to deployment hosts. Pass --all to uninstall the platform.
+Use --force to read the local deployment configuration when the server is unavailable.`
+	cleanExample = `  # Check host access without uninstalling
   kcctl clean
 
-  # Uninstall the entire kubeclipper platform,use specify the auth config.
-  kcctl clean -A --config ~/.kc/config
+  # Uninstall all components
+  kcctl clean --all
 
-  # Clean up a failed deployment using the local deploy config.
-  kcctl clean --all --force
-
-  # Clean up the targets in an explicitly selected deployment file.
-  kcctl clean --all --force --deploy-config deploy-config.yaml
-
-  Please read 'kcctl clean -h' get more clean flags`
+  # Use a local deployment file when the server is unavailable
+  kcctl clean --all --force --deploy-config deploy-config.yaml`
 
 	unitDir = "/usr/lib/systemd/system"
 
@@ -120,7 +108,7 @@ func NewCmdClean(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "clean [flags]", Args: cobra.NoArgs,
 		DisableFlagsInUseLine: true,
-		Short:                 "Uninstall kubeclipper platform",
+		Short:                 "Check host access or uninstall KubeClipper with --all",
 		Long:                  longDescription,
 		Example:               cleanExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -136,10 +124,10 @@ func NewCmdClean(streams options.IOStreams) *cobra.Command {
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
 	o.sshFlags.AddFlags(cmd.Flags())
-	cmd.Flags().BoolVarP(&o.cleanAll, "all", "A", o.cleanAll, "clean all components for kubeclipper")
-	cmd.Flags().BoolVarP(&o.force, "force", "f", o.force, "use the local deploy config without contacting kc-server")
+	cmd.Flags().BoolVarP(&o.cleanAll, "all", "A", o.cleanAll, "Uninstall all KubeClipper components after checking host access")
+	cmd.Flags().BoolVarP(&o.force, "force", "f", o.force, "Read local deployment settings without contacting the server")
 	cmd.Flags().StringVar(&o.deployConfig.Config, "deploy-config", options.DefaultDeployConfigPath,
-		"path to the local deploy config used with --force")
+		"Local deployment file to use with --force")
 	return cmd
 }
 

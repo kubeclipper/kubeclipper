@@ -32,67 +32,34 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
 const (
-	longDescription = `
-  OCI resource operation.
-
-  Currently, you can list and inspect installation resource packages discovered from OCI Registry.
-  Uploading and deleting packages are native Registry operations; KubeClipper derives inventory by scanning package-*.`
-	resourceExample = `
-  # List installation resource packages
+	longDescription = `Discover installation packages from package-* repositories in an OCI registry.`
+	resourceExample = `  # List installation resource packages
   kcctl resource list --registry registry.local:5000
 
   # Inspect a specific installation resource package
   kcctl resource inspect --name containerd --version 2.1.0 --registry registry.local:5000
 
   # Force refresh registry-derived inventory
-  kcctl resource refresh --registry registry.local:5000
-
-  Please read 'kcctl resource -h' get more resource flags.`
-	listLongDescription = `
-  List installation resource packages
-
-  You can list OCI-published installation resource packages.`
-	resourceListExample = `
-  # List installation resource
-  kcctl resource list --registry registry.local:5000
-
-  # List installation resource use specified output format
-  kcctl resource list --registry registry.local:5000 --output 'YAML|TABLE|JSON'
-
-  Please read 'kcctl resource list -h' get more resource list flags`
-	inspectLongDescription = `
-  Inspect installation resource packages
-
-  You can inspect OCI-published installation resource packages directly from registry-derived inventory.`
-	resourceInspectExample = `
-  # Inspect a specific installation resource package
-  kcctl resource inspect --name containerd --version 2.1.0 --registry registry.local:5000
-
-  # Inspect a specific arch
-  kcctl resource inspect --name k8s --version v1.36.0 --arch amd64 --registry registry.local:5000 -o yaml
-`
-	refreshLongDescription = `
-  Refresh installation resource inventory
-
-  You can force-refresh registry-derived OCI installation resource inventory.`
-	resourceRefreshExample = `
-  # Force refresh registry-derived inventory
-  kcctl resource refresh --registry registry.local:5000
-`
+  kcctl resource refresh --registry registry.local:5000`
+	listLongDescription = `List available installation packages. Combine filters to narrow the results.`
+	resourceListExample = `  kcctl resource list --registry registry.example.com/kubeclipper
+  kcctl resource list --registry registry.example.com/kubeclipper --arch amd64 -o yaml`
+	inspectLongDescription = `Show the registry location, digest and platform for a package version.`
+	resourceInspectExample = `  kcctl resource inspect --registry registry.example.com/kubeclipper --name containerd --version 2.1.0`
+	refreshLongDescription = `Rescan the registry and report the number of installation packages found.`
+	resourceRefreshExample = `  kcctl resource refresh --registry registry.example.com/kubeclipper`
 )
 
 type ResourceOptions struct {
 	options.IOStreams
 	PrintFlags   *printer.PrintFlags
 	deployConfig *options.DeployConfig
-	cliOpts      *options.CliOptions
 	indexer      RegistryPackageInventoryIndexer
 
 	List    string
@@ -119,7 +86,6 @@ type RefreshingRegistryPackageInventoryIndexer interface {
 
 func NewResourceOptions(streams options.IOStreams) *ResourceOptions {
 	return &ResourceOptions{
-		cliOpts:      options.NewCliOptions(),
 		IOStreams:    streams,
 		PrintFlags:   printer.NewPrintFlags(),
 		deployConfig: options.NewDeployOptions(),
@@ -133,13 +99,12 @@ func NewCmdResource(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                   "resource",
 		DisableFlagsInUseLine: true,
-		Short:                 "OCI installation resource inventory",
+		Short:                 "List, inspect or refresh OCI installation packages",
 		Long:                  longDescription,
 		Example:               resourceExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateArgs(cmd))
-			utils.CheckErr(o.ResourcePkgRules())
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
 
@@ -152,27 +117,30 @@ func NewCmdResource(streams options.IOStreams) *cobra.Command {
 
 func NewCmdResourceList(o *ResourceOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "list  [flags]",
+		Use:                   "list --registry REGISTRY [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "installation resource list",
+		Short:                 "List installation packages",
 		Long:                  listLongDescription,
 		Example:               resourceListExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.CompleteList())
-			utils.CheckErr(o.ValidateArgsList(cmd))
-			utils.CheckErr(o.ResourceList())
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.ValidateArgsList(cmd); err != nil {
+				return err
+			}
+			return o.ResourceList()
 		},
 	}
 
 	o.PrintFlags.AddFlags(cmd)
-	o.cliOpts.AddFlags(cmd.Flags())
-	cmd.Flags().StringVar(&o.Type, "type", o.Type, "installation resource type.")
-	cmd.Flags().StringVar(&o.Name, "name", o.Name, "installation resource name.")
-	cmd.Flags().StringVar(&o.Version, "version", o.Version, "installation resource version.")
-	cmd.Flags().StringVar(&o.Arch, "arch", o.Arch, "installation resource arch.")
-	cmd.Flags().StringVar(&o.Registry, "registry", o.Registry, "OCI registry host:port for installation packages")
-	cmd.Flags().BoolVar(&o.Refresh, "refresh", o.Refresh, "refresh registry-derived installation package inventory")
+	cmd.Flags().StringVar(&o.Type, "type", o.Type, "Package type")
+	cmd.Flags().StringVar(&o.Name, "name", o.Name, "Package name, e.g. containerd")
+	cmd.Flags().StringVar(&o.Version, "version", o.Version, "Package version")
+	cmd.Flags().StringVar(&o.Arch, "arch", o.Arch, "Package architecture, e.g. amd64 or arm64")
+	cmd.Flags().StringVar(&o.Registry, "registry", o.Registry, "OCI registry hosting the packages, e.g. registry.example.com/kubeclipper")
+	cmd.Flags().BoolVar(&o.Refresh, "refresh", o.Refresh, "Rescan the registry before querying packages")
 
 	utils.CheckErr(cmd.RegisterFlagCompletionFunc("type", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return o.listType(toComplete), cobra.ShellCompDirectiveNoFileComp
@@ -192,27 +160,30 @@ func NewCmdResourceList(o *ResourceOptions) *cobra.Command {
 
 func NewCmdResourceInspect(o *ResourceOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "inspect (--name <pkg-name>) (--version <pkg-version>) [flags]",
+		Use:                   "inspect --registry REGISTRY --name NAME --version VERSION [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "installation resource inspect",
+		Short:                 "Show package details",
 		Long:                  inspectLongDescription,
 		Example:               resourceInspectExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateArgsInspect(cmd))
-			utils.CheckErr(o.ResourceInspect())
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.ValidateArgsInspect(cmd); err != nil {
+				return err
+			}
+			return o.ResourceInspect()
 		},
 	}
 
-	o.cliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
-	cmd.Flags().StringVar(&o.Type, "type", o.Type, "installation resource type.")
-	cmd.Flags().StringVar(&o.Name, "name", o.Name, "installation resource name.")
-	cmd.Flags().StringVar(&o.Version, "version", o.Version, "installation resource version.")
-	cmd.Flags().StringVar(&o.Arch, "arch", o.Arch, "installation resource arch.")
-	cmd.Flags().StringVar(&o.Registry, "registry", o.Registry, "OCI registry host:port for installation packages")
-	cmd.Flags().BoolVar(&o.Refresh, "refresh", o.Refresh, "refresh registry-derived installation package inventory")
+	cmd.Flags().StringVar(&o.Type, "type", o.Type, "Package type")
+	cmd.Flags().StringVar(&o.Name, "name", o.Name, "Package name, e.g. containerd")
+	cmd.Flags().StringVar(&o.Version, "version", o.Version, "Package version")
+	cmd.Flags().StringVar(&o.Arch, "arch", o.Arch, "Package architecture, e.g. amd64 or arm64")
+	cmd.Flags().StringVar(&o.Registry, "registry", o.Registry, "OCI registry hosting the packages, e.g. registry.example.com/kubeclipper")
+	cmd.Flags().BoolVar(&o.Refresh, "refresh", o.Refresh, "Rescan the registry before querying packages")
 
 	utils.CheckErr(cmd.MarkFlagRequired("name"))
 	utils.CheckErr(cmd.MarkFlagRequired("version"))
@@ -221,30 +192,22 @@ func NewCmdResourceInspect(o *ResourceOptions) *cobra.Command {
 
 func NewCmdResourceRefresh(o *ResourceOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "refresh [flags]",
+		Use:                   "refresh --registry REGISTRY [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "installation resource refresh",
+		Short:                 "Refresh the package inventory",
 		Long:                  refreshLongDescription,
 		Example:               resourceRefreshExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateArgsRefresh(cmd))
-			utils.CheckErr(o.ResourceRefresh())
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.ValidateArgsRefresh(cmd); err != nil {
+				return err
+			}
+			return o.ResourceRefresh()
 		},
 	}
 
-	o.cliOpts.AddFlags(cmd.Flags())
-	cmd.Flags().StringVar(&o.Registry, "registry", o.Registry, "OCI registry host:port for installation packages")
+	cmd.Flags().StringVar(&o.Registry, "registry", o.Registry, "OCI registry hosting the packages, e.g. registry.example.com/kubeclipper")
 	return cmd
-}
-
-func (o *ResourceOptions) Complete() error {
-	return nil
-}
-
-func (o *ResourceOptions) CompleteList() error {
-	return o.Complete()
 }
 
 func (o *ResourceOptions) ValidateArgs(cmd *cobra.Command) error {
@@ -272,12 +235,6 @@ func (o *ResourceOptions) ValidateArgsRefresh(cmd *cobra.Command) error {
 	return o.ValidateArgs(cmd)
 }
 
-func (o *ResourceOptions) ResourcePkgRules() error {
-	logger.Info(">>> installation resources are discovered from OCI Registry under package-*")
-	logger.Info(">>> use 'kcctl resource list --registry <registry>', 'kcctl resource inspect --registry <registry> --name <name> --version <version>', or 'kcctl resource refresh --registry <registry>'")
-	return nil
-}
-
 func (o *ResourceOptions) ResourceList() error {
 	return o.ResourceListFromRegistry()
 }
@@ -288,7 +245,9 @@ func (o *ResourceOptions) ResourceListFromRegistry() error {
 		return err
 	}
 	metas := o.ComponentMetasFromInventory(o.Registry, inventory)
-	return o.PrintFlags.Print(o.filter([]*kc.ComponentMetas{metas})[metas.Node], o.IOStreams.Out)
+	metas.Addons = o.filterMetaResources(metas.Addons)
+	metas.TotalCount = len(metas.Addons)
+	return o.PrintFlags.Print(metas, o.Out)
 }
 
 func (o *ResourceOptions) ComponentMetasFromInventory(node string, inventory *deliveryapis.PackageInventory) *kc.ComponentMetas {
@@ -308,35 +267,6 @@ func (o *ResourceOptions) ComponentMetasFromInventory(node string, inventory *de
 		})
 	}
 	return metas
-}
-
-func (o *ResourceOptions) filter(data []*kc.ComponentMetas) map[string]printer.ResourcePrinter {
-	var metaMap = make(map[string]printer.ResourcePrinter)
-
-	for _, metas := range data {
-		n := &kc.ComponentMetas{
-			Node: metas.Node,
-		}
-
-		for _, resource := range metas.Addons {
-			if o.Type != "" && resource.Type != o.Type {
-				continue
-			}
-			if o.Name != "" && resource.Name != o.Name {
-				continue
-			}
-			if o.Version != "" && resource.Version != o.Version {
-				continue
-			}
-			if o.Arch != "" && resource.Arch != o.Arch {
-				continue
-			}
-			n.PackageMetadata.Addons = append(n.PackageMetadata.Addons, resource)
-		}
-		n.TotalCount = len(n.PackageMetadata.Addons)
-		metaMap[n.Node] = n
-	}
-	return metaMap
 }
 
 func (o *ResourceOptions) ResourceInspect() error {

@@ -37,16 +37,9 @@ import (
 )
 
 const (
-	userLongDescription = `
-  Create user using command line`
-	createUserExample = `
-  # Create user with required parameters
-  kcctl create user --name simple-user --role=platform-view --password Abcd1234 --phone 10086 --email simple@example.com
-
-  # Create user with all parameters
-  kcctl create user --name full-user --role=platform-view --password Abcd1234 --phone 10010 --email full@example.com --description 'a full info user' --display-name 'full'
-
-  Please read 'kcctl create user -h' get more create user flags.`
+	userLongDescription = `Create a user and assign a role.`
+	createUserExample   = `  # Create a user with a platform role
+  kcctl create user --name demo --role platform-view --password "$PASSWORD" --phone 10086 --email demo@example.com`
 )
 
 type CreateUserOptions struct {
@@ -73,13 +66,13 @@ func NewCreateUserOptions(streams options.IOStreams) *CreateUserOptions {
 func NewCmdCreateUser(streams options.IOStreams) *cobra.Command {
 	o := NewCreateUserOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "user (--name) (--role) (--password) (--phone) (--email) [flag]",
+		Use:                   "user --name NAME --role ROLE --password PASSWORD --phone PHONE --email EMAIL [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "create kubeclipper user resource",
+		Short:                 "Create a user",
 		Long:                  userLongDescription,
 		Example:               createUserExample,
 		Args:                  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := o.PrintFlags.Validate(); err != nil {
 				return err
 			}
@@ -92,13 +85,13 @@ func NewCmdCreateUser(streams options.IOStreams) *cobra.Command {
 			return o.RunCreate()
 		},
 	}
-	cmd.Flags().StringVar(&o.Name, "name", "", "user name")
-	cmd.Flags().StringVar(&o.Role, "role", "", "user role")
-	cmd.Flags().StringVar(&o.Email, "email", "", "user email address")
-	cmd.Flags().StringVar(&o.Description, "description", "", "user description")
-	cmd.Flags().StringVar(&o.DisplayName, "display-name", "", "user display name")
-	cmd.Flags().StringVar(&o.Password, "password", "", "user password")
-	cmd.Flags().StringVar(&o.Phone, "phone", "", "user phone number")
+	cmd.Flags().StringVar(&o.Name, "name", "", "Login username")
+	cmd.Flags().StringVar(&o.Role, "role", "", "Role to assign to the user")
+	cmd.Flags().StringVar(&o.Email, "email", "", "Email address")
+	cmd.Flags().StringVar(&o.Description, "description", "", "Description of the user")
+	cmd.Flags().StringVar(&o.DisplayName, "display-name", "", "Display name")
+	cmd.Flags().StringVar(&o.Password, "password", "", "Initial user password")
+	cmd.Flags().StringVar(&o.Phone, "phone", "", "Phone number")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
 
@@ -178,7 +171,9 @@ func (l *CreateUserOptions) newUser() *v1.User {
 }
 
 func (l *CreateUserOptions) listRoles(toComplete string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 
 	return l.roles(toComplete)
 }

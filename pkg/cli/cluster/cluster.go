@@ -22,40 +22,52 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
 const (
-	longDescription = `
-	Cluster operations
-`
-	clusterExample = `
-	# upgrade k8s cluster version 
-	cluster upgrade --cluster-name clu-1 --version v1.23.9
-`
+	clusterExample = `  # Upgrade Kubernetes in an existing cluster
+  kcctl cluster upgrade --cluster demo --version v1.38.0`
 )
 
 type BaseOptions struct {
-	PrintFlags *printer.PrintFlags
-	CliOpts    *options.CliOptions
+	CliOpts *options.CliOptions
 	options.IOStreams
 	Client *kc.Client
 }
 
+func (o *BaseOptions) Complete() error {
+	if err := o.CliOpts.Complete(); err != nil {
+		return err
+	}
+	client, err := kc.FromConfig(o.CliOpts.ToRawConfig())
+	if err != nil {
+		return err
+	}
+	o.Client = client
+	return nil
+}
+
 func NewCmdCluster(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "cluster (command) [options]",
+		Use:                   "cluster",
 		DisableFlagsInUseLine: true,
-		Short:                 "k8s cluster operation",
-		Long:                  longDescription,
+		Short:                 "Upgrade Kubernetes, reinstall extensions or change node roles",
 		Example:               clusterExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			_ = cmd.Help()
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
 	cmd.AddCommand(NewCmdClusterUpgrade(streams))
 	cmd.AddCommand(NewCmdClusterExtension(streams))
 	cmd.AddCommand(NewCmdClusterConvert(streams))
 	return cmd
+}
+
+func addClusterFlag(cmd *cobra.Command, name *string) {
+	options.FlagAliases(cmd.Flags(), map[string]string{"cluster-name": "cluster"})
+	cmd.Flags().StringVarP(name, "cluster", "c", *name, "Name of the cluster")
+	utils.CheckErr(cmd.MarkFlagRequired("cluster"))
 }

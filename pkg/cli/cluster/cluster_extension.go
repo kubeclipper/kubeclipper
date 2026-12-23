@@ -25,20 +25,16 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
-	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
 var (
-	extensionLongDescription = `
-  Re-install the k8s-extension package on a running cluster. The operation is
-  built from the cluster's own packagePlan snapshot, so it cannot drift to a
-  different artifact, and other clusters' package plans are untouched.`
+	extensionLongDescription = `Re-install the k8s-extension package on a running cluster. The operation is
+built from the cluster's own packagePlan snapshot, so it cannot drift to a
+different artifact, and other clusters' package plans are untouched.`
 
-	extensionExample = `
-  # re-install the k8s-extension package on a running cluster
-  kcctl cluster extension --cluster-name demo`
+	extensionExample = `  # re-install the k8s-extension package on a running cluster
+  kcctl cluster extension --cluster demo`
 )
 
 type ClusterExtensionOpts struct {
@@ -49,9 +45,8 @@ type ClusterExtensionOpts struct {
 func NewClusterExtensionOpts(streams options.IOStreams) *ClusterExtensionOpts {
 	return &ClusterExtensionOpts{
 		BaseOptions: BaseOptions{
-			PrintFlags: printer.NewPrintFlags(),
-			CliOpts:    options.NewCliOptions(),
-			IOStreams:  streams,
+			CliOpts:   options.NewCliOptions(),
+			IOStreams: streams,
 		},
 	}
 }
@@ -59,31 +54,24 @@ func NewClusterExtensionOpts(streams options.IOStreams) *ClusterExtensionOpts {
 func NewCmdClusterExtension(streams options.IOStreams) *cobra.Command {
 	o := NewClusterExtensionOpts(streams)
 	cmd := &cobra.Command{
-		Use:     "extension (--cluster-name) [flags]",
-		Short:   "re-install the k8s-extension package on a running cluster",
+		Use:     "extension --cluster NAME [flags]",
+		Short:   "Reinstall the Kubernetes extension package",
 		Long:    extensionLongDescription,
 		Example: extensionExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete(o.CliOpts))
-			utils.CheckErr(o.Validates(cmd))
-			utils.CheckErr(o.Run())
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.Complete(); err != nil {
+				return err
+			}
+			if err := o.Validates(cmd); err != nil {
+				return err
+			}
+			return o.Run()
 		},
 	}
-	cmd.Flags().StringVar(&o.ClusterName, "cluster-name", o.ClusterName, "cluster name")
-	utils.CheckErr(cmd.MarkFlagRequired("cluster-name"))
+	o.CliOpts.AddFlags(cmd.Flags())
+	addClusterFlag(cmd, &o.ClusterName)
 	return cmd
-}
-
-func (o *ClusterExtensionOpts) Complete(opts *options.CliOptions) error {
-	if err := o.CliOpts.Complete(); err != nil {
-		return err
-	}
-	client, err := kc.FromConfig(o.CliOpts.ToRawConfig())
-	if err != nil {
-		return err
-	}
-	o.Client = client
-	return nil
 }
 
 func (o *ClusterExtensionOpts) Validates(cmd *cobra.Command) error {

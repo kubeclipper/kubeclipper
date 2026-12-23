@@ -99,6 +99,8 @@ func NewCmdDoctor(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "doctor",
 		Short:        "Diagnose KubeClipper platform problems",
+		Long:         "Check platform health and report problems. An unhealthy report returns exit code 1.",
+		Example:      "  kcctl doctor",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

@@ -66,6 +66,9 @@ func NewTopLevelCommand(c *cobra.Command) TopLevelCommand {
 func NewOptions(flags *pflag.FlagSet) Options {
 	result := Options{}
 	flags.VisitAll(func(flag *pflag.Flag) {
+		if flag.Hidden {
+			return
+		}
 		opt := &Option{
 			Name:         flag.Name,
 			Shorthand:    flag.Shorthand,

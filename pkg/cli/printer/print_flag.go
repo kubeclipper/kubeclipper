@@ -137,7 +137,7 @@ func (p *PrintFlags) AddFlags(c *cobra.Command) {
 	if p == nil {
 		return
 	}
-	c.Flags().StringVarP(&p.format, "output", "o", p.format, "Output format either: json,yaml,table")
+	c.Flags().StringVarP(&p.format, "output", "o", p.format, "Output format (table, json or yaml)")
 }
 
 func NewPrintFlags() *PrintFlags {

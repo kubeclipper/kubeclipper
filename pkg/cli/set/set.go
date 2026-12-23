@@ -25,24 +25,19 @@ import (
 )
 
 const (
-	setLongDescription = `
-	Set specific fields on kubeclipper resources.
-`
-	setExample = `
-	# Set cluster external access configuration
-	kcctl set cluster my-cluster --external-ip=1.2.3.4
-`
+	setExample = `  # Set cluster external access configuration
+  kcctl set cluster my-cluster --external-ip=1.2.3.4`
 )
 
 func NewCmdSet(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "set (SUBCOMMAND) [options]",
+		Use:                   "set",
 		DisableFlagsInUseLine: true,
-		Short:                 "Set specific fields on resources",
-		Long:                  setLongDescription,
+		Short:                 "Update cluster settings",
 		Example:               setExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			_ = cmd.Help()
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
 

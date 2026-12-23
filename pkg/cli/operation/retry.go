@@ -29,25 +29,22 @@ func NewRetryOptions(streams options.IOStreams) *RetryOptions {
 	}
 }
 
-const retryLong = `
-  Retry a failed operation.
+const retryLong = `Retry a failed operation.
 
-  Failed, TimedOut, and Canceled operations can be retried.`
+Failed, TimedOut, and Canceled operations can be retried.`
 
-const retryExample = `
-  # Retry a failed operation
-  kcctl operation retry <OPERATION_ID>`
+const retryExample = `  # Retry a failed operation
+  kcctl operation retry "$OPERATION_ID"`
 
 // NewCmdRetry creates the operation retry subcommand.
 func NewCmdRetry(streams options.IOStreams) *cobra.Command {
 	o := NewRetryOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "retry OPERATION_ID",
-		DisableFlagsInUseLine: true,
-		Short:                 "Retry a failed operation",
-		Long:                  retryLong,
-		Example:               retryExample,
-		Args:                  cobra.ExactArgs(1),
+		Use:     "retry OPERATION_ID",
+		Short:   "Retry a failed operation",
+		Long:    retryLong,
+		Example: retryExample,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.OperationID = args[0]
 			if err := o.Complete(o.CliOpts); err != nil {

@@ -33,24 +33,21 @@ func NewDescribeOptions(streams options.IOStreams) *DescribeOptions {
 	}
 }
 
-const describeLong = `
-  Show detailed information about an operation, including per-step status
-  and per-node status with duration.`
+const describeLong = `Show detailed information about an operation, including per-step status
+and per-node status with duration.`
 
-const describeExample = `
-  # Describe an operation
-  kcctl operation describe <OPERATION_ID>`
+const describeExample = `  # Describe an operation
+  kcctl operation describe "$OPERATION_ID"`
 
 // NewCmdDescribe creates the operation describe subcommand.
 func NewCmdDescribe(streams options.IOStreams) *cobra.Command {
 	o := NewDescribeOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "describe OPERATION_ID",
-		DisableFlagsInUseLine: true,
-		Short:                 "Show details of an operation",
-		Long:                  describeLong,
-		Example:               describeExample,
-		Args:                  cobra.ExactArgs(1),
+		Use:     "describe OPERATION_ID",
+		Short:   "Show details of an operation",
+		Long:    describeLong,
+		Example: describeExample,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.OperationID = args[0]
 			if err := o.Complete(o.CliOpts); err != nil {

@@ -80,3 +80,26 @@ func TestCheckMethod(t *testing.T) {
 		})
 	}
 }
+
+func TestNetworkMethodValidation(t *testing.T) {
+	for _, method := range []string{"interface=", "interface=[", "interface=eth0,", "cidr=abc", "cidr=10.2.0.0/33", "cidr=::/0"} {
+		if CheckMethod(method) {
+			t.Errorf("accepted %q", method)
+		}
+	}
+	for _, method := range []string{"interface=^ens[0-9]+$", "cidr=10.2.0.0/16,192.168.0.0/16"} {
+		if !CheckMethod(method) {
+			t.Errorf("rejected %q", method)
+		}
+	}
+	for _, method := range []string{"interface=", "interface=[", "can-reach=", "can-reach=bad host", "cidr=10.0.0.0/8"} {
+		if CheckCalicoMethod(method) {
+			t.Errorf("accepted %q", method)
+		}
+	}
+	for _, method := range []string{"interface=^ens[0-9]{1,2}$", "can-reach=10.0.0.1", "can-reach=gateway.local"} {
+		if !CheckCalicoMethod(method) {
+			t.Errorf("rejected %q", method)
+		}
+	}
+}

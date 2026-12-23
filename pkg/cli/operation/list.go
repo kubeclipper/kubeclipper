@@ -31,13 +31,11 @@ func NewListOptions(streams options.IOStreams) *ListOptions {
 	}
 }
 
-const listLong = `
-  List platform operations.
+const listLong = `List platform operations.
 
-  When --cluster is provided, operations are filtered by cluster name using a label selector.`
+When --cluster is provided, operations are filtered by cluster name using a label selector.`
 
-const listExample = `
-  # List all operations
+const listExample = `  # List all operations
   kcctl operation list
 
   # List operations for a specific cluster
@@ -50,12 +48,11 @@ const listExample = `
 func NewCmdList(streams options.IOStreams) *cobra.Command {
 	o := NewListOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "list [-c CLUSTER]",
-		DisableFlagsInUseLine: true,
-		Short:                 "List operations",
-		Long:                  listLong,
-		Example:               listExample,
-		Args:                  cobra.NoArgs,
+		Use:     "list [flags]",
+		Short:   "List operations",
+		Long:    listLong,
+		Example: listExample,
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.PrintFlags.Validate(); err != nil {
 				return err

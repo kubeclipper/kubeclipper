@@ -21,12 +21,11 @@ package set
 import (
 	"context"
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/internal/resources"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
@@ -36,22 +35,18 @@ import (
 )
 
 const (
-	setClusterLongDesc = `
-	Set cluster external access configuration.
+	setClusterLongDesc = `Set cluster external access configuration.
 
-	You can update or clear the external IP, domain, and port used to access the Kubernetes API server.
-	Pass an empty string to clear a value, e.g. --external-ip="".
-`
-	setClusterExample = `
-	# Set external IP for cluster
-	kcctl set cluster my-cluster --external-ip=1.2.3.4
+You can update or clear the external IP, domain, and port used to access the Kubernetes API server.
+Pass an empty string to clear a value, e.g. --external-ip="".`
+	setClusterExample = `  # Set external IP for cluster
+  kcctl set cluster my-cluster --external-ip=1.2.3.4
 
-	# Set external domain and port
-	kcctl set cluster my-cluster --external-domain=api.example.com --external-domain-port=8443
+  # Set external domain and port
+  kcctl set cluster my-cluster --external-domain=api.example.com --external-domain-port=8443
 
-	# Clear external IP
-	kcctl set cluster my-cluster --external-ip=""
-`
+  # Clear external IP
+  kcctl set cluster my-cluster --external-ip=""`
 )
 
 type SetClusterOptions struct {
@@ -83,24 +78,33 @@ func NewSetClusterOptions(streams options.IOStreams) *SetClusterOptions {
 func NewCmdSetCluster(streams options.IOStreams) *cobra.Command {
 	o := NewSetClusterOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "cluster <cluster-name> [flags]",
+		Use:                   "cluster NAME [flags]",
 		DisableFlagsInUseLine: true,
 		Short:                 "Set cluster external access configuration",
 		Long:                  setClusterLongDesc,
 		Example:               setClusterExample,
 		Args:                  cobra.ExactArgs(1),
 		ValidArgsFunction:     o.completeClusterNames,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete(cmd, args))
-			utils.CheckErr(o.Validate(cmd))
-			utils.CheckErr(o.Run())
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.Complete(cmd, args); err != nil {
+				return err
+			}
+			if err := o.Validate(cmd); err != nil {
+				return err
+			}
+			return o.Run()
 		},
 	}
 
-	cmd.Flags().StringVar(&o.ExternalIP, "external-ip", o.ExternalIP, "k8s apiserver external IP, set empty string to clear")
-	cmd.Flags().StringVar(&o.ExternalDomain, "external-domain", o.ExternalDomain, "k8s apiserver external domain, set empty string to clear")
-	cmd.Flags().StringVar(&o.ExternalPort, "external-port", o.ExternalPort, "k8s apiserver external port (1-65535), set empty string to clear")
-	cmd.Flags().StringVar(&o.ExternalDomainPort, "external-domain-port", o.ExternalDomainPort, "k8s apiserver external domain port (1-65535), set empty string to clear")
+	cmd.Flags().StringVar(&o.ExternalIP, "external-ip", o.ExternalIP, "External API server IP address")
+	cmd.Flags().StringVar(&o.ExternalDomain, "external-domain", o.ExternalDomain, "External API server DNS name")
+	cmd.Flags().StringVar(&o.ExternalPort, "external-port", o.ExternalPort,
+		"API server port for the external IP (1-65535)")
+	cmd.Flags().StringVar(&o.ExternalDomainPort, "external-domain-port", o.ExternalDomainPort,
+		"API server port for the external domain (1-65535)")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
 
@@ -233,11 +237,14 @@ func (o *SetClusterOptions) Run() error {
 		return err
 	}
 
-	fmt.Fprintf(o.Out, "cluster %q updated\n", o.ClusterName)
-	return nil
+	if o.PrintFlags.Format() != "table" {
+		return o.PrintFlags.PrintData(map[string]string{"name": o.ClusterName, "result": "updated"}, o.Out)
+	}
+	_, err = fmt.Fprintf(o.Out, "cluster %q updated\n", o.ClusterName)
+	return err
 }
 
-func (o *SetClusterOptions) completeClusterNames(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func (o *SetClusterOptions) completeClusterNames(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -248,23 +255,7 @@ func (o *SetClusterOptions) completeClusterNames(_ *cobra.Command, args []string
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	return o.listCluster(client, toComplete), cobra.ShellCompDirectiveNoFileComp
-}
-
-func (*SetClusterOptions) listCluster(client *kc.Client, toComplete string) []string {
-	list := make([]string, 0)
 	q := query.New()
 	q.Limit = 100
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	data, err := client.ListClusters(ctx, kc.Queries(*q))
-	if err != nil {
-		return nil
-	}
-	for i := range data.Items {
-		if strings.HasPrefix(data.Items[i].Name, toComplete) {
-			list = append(list, data.Items[i].Name)
-		}
-	}
-	return list
+	return resources.CompleteNames(cmd.Context(), client, options.ResourceCluster, prefix, q)
 }

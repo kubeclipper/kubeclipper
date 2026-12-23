@@ -27,6 +27,8 @@ import (
 	"regexp"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
 )
 
@@ -46,16 +48,53 @@ func CheckMethod(method string) bool {
 	if method == "" || method == MethodFirst {
 		return true
 	}
+	kind, values, ok := strings.Cut(method, "=")
+	if !ok {
+		return false
+	}
+	for value := range strings.SplitSeq(values, ",") {
+		value = strings.TrimSpace(value)
+		switch kind + "=" {
+		case MethodInterface:
+			if !validInterface(value) {
+				return false
+			}
+		case MethodCidr:
+			ip, _, err := net.ParseCIDR(value)
+			if err != nil || ip.To4() == nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
 
-	return strings.HasPrefix(method, MethodInterface) || strings.HasPrefix(method, MethodCidr)
+func validInterface(pattern string) bool {
+	_, err := regexp.Compile(pattern)
+	return strings.TrimSpace(pattern) != "" && err == nil
 }
 
 func CheckCalicoMethod(method string) bool {
 	if method == "" || method == MethodFirst {
 		return true
 	}
+	if pattern, ok := strings.CutPrefix(method, MethodInterface); ok {
+		return validInterface(pattern)
+	}
+	host, ok := strings.CutPrefix(method, MethodCanReach)
+	return ok && (net.ParseIP(host) != nil || len(validation.IsDNS1123Subdomain(strings.ToLower(host))) == 0)
+}
 
-	return strings.HasPrefix(method, MethodInterface) || strings.HasPrefix(method, MethodCanReach)
+func ValidateAgentMethods(agent, node string) error {
+	if !CheckMethod(agent) {
+		return fmt.Errorf("invalid --ip-detect %q, use first-found, interface=REGEX or cidr=IPv4/MASK", agent)
+	}
+	if !CheckMethod(node) {
+		return fmt.Errorf("invalid --node-ip-detect %q, use first-found, interface=REGEX or cidr=IPv4/MASK", node)
+	}
+	return nil
 }
 
 // AutoDetectCIDR auto-detects the IP and Network using the requested detection method.

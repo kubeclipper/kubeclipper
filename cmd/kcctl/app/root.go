@@ -19,95 +19,107 @@
 package app
 
 import (
+	"fmt"
 	"io"
+	"strings"
 
-	"github.com/kubeclipper/kubeclipper/pkg/cli/cluster"
-	doctorcmd "github.com/kubeclipper/kubeclipper/pkg/cli/doctor"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/set"
-	statuscmd "github.com/kubeclipper/kubeclipper/pkg/cli/status"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/upgrade"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/completion"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/resource"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/registry"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/drain"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/join"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/create"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/clean"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/delete"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/deliverypolicy"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/get"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/login"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/operation"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/clean"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/cluster"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/completion"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/create"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/delete"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/deliverypolicy"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
+	doctorcmd "github.com/kubeclipper/kubeclipper/pkg/cli/doctor"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/drain"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/get"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/join"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/login"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/operation"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/registry"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/resource"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/set"
+	statuscmd "github.com/kubeclipper/kubeclipper/pkg/cli/status"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/upgrade"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/version"
-)
-
-const (
-	longDescription = `
-kcctl is Kubeclipper command line tool.
-
-kcctl controls the Kubeclipper platform.`
 )
 
 func NewKubeClipperCommand(in io.Reader, out, err io.Writer) *cobra.Command {
 	cmds := &cobra.Command{
 		Use:           "kcctl",
-		Short:         "kcctl is kubeclipper command line tool",
-		Long:          longDescription,
+		Short:         "Manage KubeClipper platforms and Kubernetes clusters",
+		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		Run: func(cmd *cobra.Command, args []string) {
-			_ = cmd.Help()
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
 
-	cmds.ResetFlags()
+	cmds.SetOut(out)
+	cmds.SetErr(err)
 	cmds.CompletionOptions.DisableDefaultCmd = true
 	logger.AddFlags(cmds.PersistentFlags())
-	cmds.PersistentFlags().BoolVarP(&options.AssumeYes, "assumeyes", "y", false, "Assume yes; assume that the answer to any question which would be asked is yes.")
+	cmds.PersistentFlags().BoolVarP(&options.AssumeYes, "yes", "y", false, "Answer yes to confirmation prompts")
+	cmds.PersistentFlags().BoolVar(&options.AssumeYes, "assumeyes", false, "Alias for --yes")
+	utils.CheckErr(cmds.PersistentFlags().MarkHidden("assumeyes"))
 
 	ioStreams := options.IOStreams{
 		In:     in,
 		Out:    out,
 		ErrOut: err,
 	}
-	cmds.AddCommand(deploy.NewCmdDeploy(ioStreams))
-	cmds.AddCommand(clean.NewCmdClean(ioStreams))
-	cmds.AddCommand(login.NewCmdLogin(ioStreams))
-	cmds.AddCommand(get.NewCmdGet(ioStreams))
-	cmds.AddCommand(create.NewCmdCreate(ioStreams))
-	cmds.AddCommand(delete.NewCmdDelete(ioStreams))
-	cmds.AddCommand(deliverypolicy.NewCmdDeliveryPolicy(ioStreams))
-	cmds.AddCommand(version.NewCmdVersion(ioStreams))
-	cmds.AddCommand(join.NewCmdJoin(ioStreams))
-	cmds.AddCommand(drain.NewCmdDrain(ioStreams))
-	cmds.AddCommand(registry.NewCmdRegistry(ioStreams))
-	cmds.AddCommand(resource.NewCmdResource(ioStreams))
-	cmds.AddCommand(completion.NewCmdCompletion(ioStreams.Out))
-	cmds.AddCommand(upgrade.NewCmdUpgrade(ioStreams))
-	cmds.AddCommand(cluster.NewCmdCluster(ioStreams))
-	cmds.AddCommand(set.NewCmdSet(ioStreams))
-	cmds.AddCommand(operation.NewCmdOperation(ioStreams))
-	cmds.AddCommand(statuscmd.NewCmdStatus(ioStreams))
-	cmds.AddCommand(doctorcmd.NewCmdDoctor(ioStreams))
-
+	addCommands(cmds, ioStreams)
 	return cmds
 }
+
+// Register each command once and use its own short description in the group listing.
+func addCommands(root *cobra.Command, streams options.IOStreams) {
+	var usage strings.Builder
+	usage.WriteString("Usage:\n  kcctl COMMAND [flags]\n")
+	group := func(title string, commands ...*cobra.Command) {
+		fmt.Fprintf(&usage, "\n%s:\n", title)
+		for _, cmd := range commands {
+			cmd.SetUsageTemplate(commandUsage)
+			fmt.Fprintf(&usage, "  %-16s%s\n", cmd.Name(), cmd.Short)
+			root.AddCommand(cmd)
+		}
+	}
+	group("Platform", deploy.NewCmdDeploy(streams), join.NewCmdJoin(streams), drain.NewCmdDrain(streams),
+		upgrade.NewCmdUpgrade(streams), clean.NewCmdClean(streams))
+	group("Resources and clusters", get.NewCmdGet(streams), create.NewCmdCreate(streams), set.NewCmdSet(streams),
+		delete.NewCmdDelete(streams), cluster.NewCmdCluster(streams))
+	group("Operations and diagnostics", statuscmd.NewCmdStatus(streams), doctorcmd.NewCmdDoctor(streams), operation.NewCmdOperation(streams))
+	group("Packages and registries", resource.NewCmdResource(streams), registry.NewCmdRegistry(streams),
+		deliverypolicy.NewCmdDeliveryPolicy(streams))
+	group("Client", login.NewCmdLogin(streams), version.NewCmdVersion(streams), completion.NewCmdCompletion(streams.Out))
+	root.SetUsageTemplate(usage.String() + `
+Flags:
+{{.LocalFlags.FlagUsagesWrapped 110 | trimTrailingWhitespaces}}
+
+Use "kcctl COMMAND --help" for examples and options.
+`)
+}
+
+const commandUsage = `Usage:{{if or (not .HasAvailableSubCommands) (ne .Use .Name)}}
+  {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
+  {{.CommandPath}} COMMAND [flags]
+
+Available Commands:{{range .Commands}}{{if .IsAvailableCommand}}
+  {{rpad .Name .NamePadding}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasExample}}
+
+Examples:
+{{.Example | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableLocalFlags}}
+
+Flags:
+{{.LocalFlags.FlagUsagesWrapped 110 | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
+
+Global Flags:
+{{.InheritedFlags.FlagUsagesWrapped 110 | trimTrailingWhitespaces}}{{end}}
+`

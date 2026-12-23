@@ -37,39 +37,13 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 )
 
-/*
-create kubeclipper role resource
-
-Usage:
-  kcctl create role
-
-Examples:
-  # Create a role with permission to view clusters
-  kcctl create role --name cluster_viewer --rules=role-template-view-clusters
-
-  # Create a role with multiple aggregated role templates
-  kcctl create role --name viewer --rules=role-template-view-clusters --rules=role-template-view-users
-
-Flags:
-  -c, --config string   Path to the config file to use for CLI requests.
-  -h, --help            help for role
-      --name string     role name
-  -o, --output string   Output format either: json,yaml,table (default "table")
-      --rules strings   role template rules
-*/
-
 const (
-	roleLongDescription = `
-  Create role using command line`
-	createRoleExample = `
-  # Create role has permission to view cluster
-  kcctl create role --name cluster_viewer --rules=role-template-view-clusters
+	roleLongDescription = `Create a role from one or more role templates.`
+	createRoleExample   = `  # Find available templates
+  kcctl get roles --selector=kubeclipper.io/role-template=true
 
-  # Create role has permission to view cluster and user
-  kcctl create role --name viewer --rules=role-template-view-clusters  --rules=role-template-view-users
-  
-  You can use cmd kcctl get role --selector=kubeclipper.io/role-template=true to query rules.
-  Please read 'kcctl create role -h' get more create role flags.`
+  # Grant read access to clusters and users
+  kcctl create role --name viewer --rules role-template-view-clusters,role-template-view-users`
 )
 
 type CreateRoleOptions struct {
@@ -92,13 +66,13 @@ func NewCreateRoleOptions(streams options.IOStreams) *CreateRoleOptions {
 func NewCmdCreateRole(streams options.IOStreams) *cobra.Command {
 	o := NewCreateRoleOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "role (--rules <rules>)",
+		Use:                   "role --name NAME --rules RULE[,RULE...] [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "create kubeclipper role resource",
+		Short:                 "Create a role",
 		Long:                  roleLongDescription,
 		Example:               createRoleExample,
 		Args:                  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := o.PrintFlags.Validate(); err != nil {
 				return err
 			}
@@ -111,8 +85,8 @@ func NewCmdCreateRole(streams options.IOStreams) *cobra.Command {
 			return o.RunCreate()
 		},
 	}
-	cmd.Flags().StringVar(&o.Name, "name", "", "role name")
-	cmd.Flags().StringSliceVar(&o.Rules, "rules", o.Rules, "role template rules (separated by comma)")
+	cmd.Flags().StringVar(&o.Name, "name", "", "Name of the role")
+	cmd.Flags().StringSliceVar(&o.Rules, "rules", o.Rules, "Comma-separated role template names")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
 
@@ -177,7 +151,9 @@ func (l *CreateRoleOptions) newRole() *v1.GlobalRole {
 }
 
 func (l *CreateRoleOptions) listRule(toComplete string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 	rules := l.rules(toComplete)
 	list := sliceutil.RemoveString(rules, func(item string) bool {
 		return sliceutil.HasString(l.Rules, item)

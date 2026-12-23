@@ -23,8 +23,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
-
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 
 	"github.com/spf13/cobra"
@@ -37,24 +35,12 @@ import (
 )
 
 const (
-	longDescription = `
-  Login to the kubeclipper server and acquire access token.
-
-  This command is the pre-operation of several cli commands, So if you encounter this error 'open /root/.kc/config: no such file or directory', you may need to execute the login command first.
-
-  The command currently stores the results to the /root/.kc/config file by default.`
-	loginExample = `
-  # Login to the kubeclipper server
-  kcctl login --host https://127.0.0.1 --username admin
-
-  # Login to the kubeclipper server via passwd by cli
-  kcctl login --host https://127.0.0.1 --username admin --password xxx
-
-  Please read 'kcctl login -h' get more login flags.`
+	longDescription = `Log in to KubeClipper and save the session in ~/.kc/config.`
+	loginExample    = `  # Prompt for a password
+  kcctl login --host https://127.0.0.1 --username admin`
 )
 
 type LoginOptions struct {
-	PrintFlags *printer.PrintFlags
 	options.IOStreams
 	Username string
 	Password string
@@ -62,39 +48,35 @@ type LoginOptions struct {
 }
 
 func NewLoginOptions(streams options.IOStreams) *LoginOptions {
-	return &LoginOptions{
-		PrintFlags: printer.NewPrintFlags(),
-		IOStreams:  streams,
-		Username:   "",
-		Password:   "",
-		Host:       "",
-	}
+	return &LoginOptions{IOStreams: streams}
 }
 
 func NewCmdLogin(streams options.IOStreams) *cobra.Command {
-
 	o := NewLoginOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "login (--host | -H <host>) (--username | -u <username>) [flags]",
+		Use:                   "login --host URL --username USER [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "Login to the kubeclipper server",
+		Short:                 "Log in to the KubeClipper server",
 		Long:                  longDescription,
 		Example:               loginExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.ValidateArgs(cmd, args))
-			utils.CheckErr(o.RunLogin())
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.ValidateArgs(cmd, args); err != nil {
+				return err
+			}
+			return o.RunLogin(cmd.Context())
 		},
 	}
 
-	cmd.Flags().StringVarP(&o.Username, "username", "u", o.Username, "kubeclipper username")
-	cmd.Flags().StringVarP(&o.Password, "password", "p", o.Password, "kubeclipper user password")
-	cmd.Flags().StringVarP(&o.Host, "host", "H", o.Host, "kubeclipper server address, format as https://host")
+	cmd.Flags().StringVarP(&o.Username, "username", "u", o.Username, "Username")
+	cmd.Flags().StringVarP(&o.Password, "password", "p", o.Password, "Password (prompted if omitted)")
+	cmd.Flags().StringVarP(&o.Host, "host", "H", o.Host, "KubeClipper server URL")
 	_ = cmd.MarkFlagRequired("host")
 	_ = cmd.MarkFlagRequired("username")
 	return cmd
 }
 
-func (l *LoginOptions) ValidateArgs(cmd *cobra.Command, args []string) error {
+func (l *LoginOptions) ValidateArgs(cmd *cobra.Command, _ []string) error {
 	if l.Host == "" {
 		return utils.UsageErrorf(cmd, "--host must be valid")
 	}
@@ -102,22 +84,24 @@ func (l *LoginOptions) ValidateArgs(cmd *cobra.Command, args []string) error {
 		return utils.UsageErrorf(cmd, "--username must be valid")
 	}
 	if l.Password != "" {
-		_, _ = fmt.Fprintf(l.IOStreams.Out, "WARNING! Using --password via the CLI is insecure.\n")
+		_, _ = fmt.Fprintf(l.ErrOut, "WARNING! Using --password via the CLI is insecure.\n")
 	}
 	return nil
 }
 
-func (l *LoginOptions) RunLogin() error {
+func (l *LoginOptions) RunLogin(ctx context.Context) error {
 	if l.Password == "" {
-		if term.IsTerminal(int(os.Stdin.Fd())) {
-			_, _ = fmt.Fprintf(l.IOStreams.Out, "Please input password for user %s: ", l.Username)
-			pBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
-			if err != nil {
-				return err
-			}
-			l.Password = string(pBytes)
-			_, _ = fmt.Fprintf(l.IOStreams.Out, "\n")
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return fmt.Errorf("password required without a terminal, use --password")
 		}
+
+		_, _ = fmt.Fprintf(l.Out, "Please input password for user %s: ", l.Username)
+		pBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
+		if err != nil {
+			return err
+		}
+		l.Password = string(pBytes)
+		_, _ = fmt.Fprintf(l.Out, "\n")
 	}
 	// TODO: use WithCAData instead of WithInsecureSkipTLSVerify.
 	c, err := kc.NewClientWithOpts(kc.WithEndpoint(l.Host), kc.WithInsecureSkipTLSVerify())
@@ -125,7 +109,7 @@ func (l *LoginOptions) RunLogin() error {
 		return err
 	}
 
-	resp, err := c.Login(context.TODO(), kc.LoginRequest{
+	resp, err := c.Login(ctx, kc.LoginRequest{
 		Username: l.Username,
 		Password: l.Password,
 	})

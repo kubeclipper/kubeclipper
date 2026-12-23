@@ -27,7 +27,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -36,20 +35,16 @@ import (
 )
 
 const (
-	convertLongDescription = `
-	Convert existing cluster nodes between the master and worker roles.
+	convertLongDescription = `Convert existing cluster nodes between the master and worker roles.
 
-	Converting to master joins a worker into the control plane (etcd member +
-	apiserver). Converting to worker demotes a master: the node is drained,
-	reset and rejoined as a worker. The converted nodes stay in the cluster.
-`
-	convertExample = `
-	# promote a worker node to master
-	cluster convert --cluster-name demo --role master --nodes 172.20.151.110
+Converting to master joins a worker into the control plane (etcd member +
+apiserver). Converting to worker demotes a master: the node is drained,
+reset and rejoined as a worker. The converted nodes stay in the cluster.`
+	convertExample = `  # promote a worker node to master
+  kcctl cluster convert --cluster demo --role master --nodes 172.20.151.110
 
-	# demote a master node back to worker (node ID from 'kcctl get node')
-	cluster convert --cluster-name demo --role worker --nodes 7fe23459-9b74-4f11-9377-98b1f49d4e75
-`
+  # demote a master node back to worker (node ID from 'kcctl get node')
+  kcctl cluster convert --cluster demo --role worker --nodes 7fe23459-9b74-4f11-9377-98b1f49d4e75`
 )
 
 type ClusterConvertOpts struct {
@@ -62,9 +57,8 @@ type ClusterConvertOpts struct {
 func NewClusterConvertOpts(streams options.IOStreams) *ClusterConvertOpts {
 	return &ClusterConvertOpts{
 		BaseOptions: BaseOptions{
-			PrintFlags: printer.NewPrintFlags(),
-			CliOpts:    options.NewCliOptions(),
-			IOStreams:  streams,
+			CliOpts:   options.NewCliOptions(),
+			IOStreams: streams,
 		},
 	}
 }
@@ -72,45 +66,38 @@ func NewClusterConvertOpts(streams options.IOStreams) *ClusterConvertOpts {
 func NewCmdClusterConvert(streams options.IOStreams) *cobra.Command {
 	o := NewClusterConvertOpts(streams)
 	cmd := &cobra.Command{
-		Use:     "convert (--cluster-name) (--role master|worker) (--nodes) [flags]",
-		Short:   "convert cluster nodes between master and worker roles",
+		Use:     "convert --cluster NAME --role ROLE --nodes NODE[,NODE...] [flags]",
+		Short:   "Change nodes between master and worker roles",
 		Long:    convertLongDescription,
 		Example: convertExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.Validate())
-			if !o.confirm() {
-				return
+		Args:    cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := o.Complete(); err != nil {
+				return err
 			}
-			utils.CheckErr(o.Run())
+			if err := o.Validate(); err != nil {
+				return err
+			}
+			if !o.confirm() {
+				return nil
+			}
+			return o.Run()
 		},
 	}
 
-	cmd.Flags().StringVarP(&o.ClusterName, "cluster-name", "c", o.ClusterName, "cluster name")
-	cmd.Flags().StringVarP(&o.Role, "role", "r", o.Role, "target node role: master or worker")
-	cmd.Flags().StringSliceVar(&o.Nodes, "nodes", o.Nodes, "comma-separated node IDs or IPv4 addresses of the nodes to convert")
-	utils.CheckErr(cmd.MarkFlagRequired("cluster-name"))
+	o.CliOpts.AddFlags(cmd.Flags())
+	addClusterFlag(cmd, &o.ClusterName)
+	cmd.Flags().StringVarP(&o.Role, "role", "r", o.Role, "Target node role (master or worker)")
+	cmd.Flags().StringSliceVar(&o.Nodes, "nodes", o.Nodes, "Comma-separated node IDs or IPv4 addresses")
 	utils.CheckErr(cmd.MarkFlagRequired("role"))
 	utils.CheckErr(cmd.MarkFlagRequired("nodes"))
 
 	return cmd
 }
 
-func (o *ClusterConvertOpts) Complete() error {
-	if err := o.CliOpts.Complete(); err != nil {
-		return err
-	}
-	client, err := kc.FromConfig(o.CliOpts.ToRawConfig())
-	if err != nil {
-		return err
-	}
-	o.Client = client
-	return nil
-}
-
 func (o *ClusterConvertOpts) Validate() error {
 	if o.ClusterName == "" {
-		return errors.New("--cluster-name is required")
+		return errors.New("--cluster is required")
 	}
 	switch common.NodeRole(o.Role) {
 	case common.NodeRoleMaster, common.NodeRoleWorker:

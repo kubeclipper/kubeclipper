@@ -223,11 +223,11 @@ _   __      _          _____ _ _
 在原 AIO 主机上使用部署时的用户执行以下命令，将示例地址和密钥路径替换为实际值。
 
 ```bash
-kcctl join --agent 192.168.1.11,192.168.1.12 --pk-file ~/.ssh/id_ed25519
+kcctl join --agent 192.168.1.11,192.168.1.12 --ssh-key-file ~/.ssh/id_ed25519
 kcctl get node
 ```
 
-kcctl 只对新增节点执行 SSH 预检和安装。远程账户默认为 root，其他账户可通过 `--user` 指定并需要 sudo 权限。
+kcctl 只对新增节点执行 SSH 预检和安装。远程账户默认为 root，其他账户可通过 `--ssh-user` 指定并需要 sudo 权限。
 原 AIO 主机继续本地执行。kcctl 在运行命令的机器上用 `~/.kc/ssh.yaml` 管理连接信息。
 多个节点使用不同账号、端口、密钥或密码文件时，在其中设置 `defaults` 和 `hosts` 即可一次加入。
 通过权限预检后，kcctl 会将 SSH 密码、私钥口令和 sudo 密码按节点用 Base64 编码，保存在本机 `~/.kc/ssh.yaml`。
@@ -235,7 +235,7 @@ kcctl 只对新增节点执行 SSH 预检和安装。远程账户默认为 root�
 命令行密码可能出现在进程列表或 shell 历史中。
 
 如需独立 sudo 密码，可指定 `--sudo-password-file`。生产环境建议设置 `KC_SSH_KNOWN_HOSTS` 启用主机密钥校验。
-详见 [SSH 部署与运维指南](docs/kcctl-ssh.md)。
+详见 [SSH 部署与运维指南](docs/kcctl-ssh.md)和[网络选址指南](docs/kcctl-network.md)。
 
 ### 登录控制台
 
@@ -252,18 +252,19 @@ kcctl 只对新增节点执行 SSH 预检和安装。远程账户默认为 root�
 部署成功后您可以使用 **kcctl 工具**或者通过**控制台**创建 k8s 集群。在本快速入门教程中使用 kcctl
 工具进行创建。
 
-然后使用以下命令创建 k8s 集群:
+先列出节点 ID 和 IP。单节点 AIO 可直接运行下面的创建命令。
+有多个节点时，请将 `NODE` 设为选中的一个 ID 或 IP。
 
 ```bash
-NODE=$(kcctl get node -o yaml|grep ipv4DefaultIP:|sed 's/ipv4DefaultIP: //')
-
-kcctl create cluster --master $NODE --name demo --untaint-master
+kcctl get node -c id,ip
+NODE=$(kcctl get node --columns id --no-headers)
+kcctl create cluster --master "$NODE" --name demo --untaint-master
 ```
 
 大概 3 分钟左右即可完成集群创建,也可以使用以下命令查看集群状态
 
 ```bash
-kcctl get cluster -o yaml|grep status -A5
+kcctl get cluster demo -w -c name,status
 ```
 
 > 您也可以进入控制台查看实时日志。

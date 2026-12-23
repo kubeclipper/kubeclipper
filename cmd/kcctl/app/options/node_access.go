@@ -72,17 +72,17 @@ func (o SSHFlags) Resolve(base *sshutils.SSH) *sshutils.SSH {
 	if o.flags.Changed("sudo-password-file") {
 		s.SudoPasswordFile = o.values.SudoPasswordFile
 	}
-	if o.flags.Changed("user") {
+	if o.flags.Changed(sshUserFlag) {
 		s.User = o.values.User
 	}
 	if o.flags.Changed("ssh-port") {
 		s.Port = o.values.Port
 	}
-	if o.flags.Changed("pk-file") || o.flags.Changed("passwd") {
+	if o.flags.Changed(sshKeyFileFlag) || o.flags.Changed(sshPasswordFlag) {
 		s.PasswordFile = ""
 		s.Password, s.PkFile, s.PrivateKey, s.PkPassword = o.values.Password, o.values.PkFile, "", ""
 	}
-	if o.flags.Changed("pk-passwd") {
+	if o.flags.Changed(sshKeyUnlockFlag) {
 		s.PkPassword = o.values.PkPassword
 	}
 	return s
@@ -227,7 +227,7 @@ func (o SSHFlags) remoteTarget(e *sshEntry, input *sshutils.SSH, configured bool
 	s = o.Resolve(s)
 	// Dropping saved credentials must never turn an SSH target into a local shell.
 	s.Remote = s.Remote || configured || e.PasswordFile != "" || e.PrivateKey != ""
-	s.RememberCredentials = o.changed("passwd") || o.changed("pk-passwd") || o.changed("sudo-password-file")
+	s.RememberCredentials = o.changed(sshPasswordFlag) || o.changed(sshKeyUnlockFlag) || o.changed("sudo-password-file")
 	return s
 }
 
@@ -249,7 +249,7 @@ func (o SSHFlags) restoreCredentials(host string, s *sshutils.SSH, e *sshEntry) 
 	if s.PkFile != e.PrivateKey || s.PrivateKey != "" {
 		return nil
 	}
-	if s.Password == "" && s.PasswordFile == "" && !o.changed("pk-file") {
+	if s.Password == "" && s.PasswordFile == "" && !o.changed(sshKeyFileFlag) {
 		s.Password, err = decodeCredential(host, "password", e.Password)
 		if err != nil {
 			return err

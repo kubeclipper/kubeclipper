@@ -35,26 +35,14 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest"
 )
 
-const syncLongDescription = `
- Copy release artifacts between registries. Skip matching tags and update
- changed tags, verifying each write. Use one writer per destination.
- The default source is the embedded release inventory. Use --manifest to
- select another online release.
+const syncLongDescription = `Copy a release to a registry and verify each write. Matching tags are skipped.
+Use --manifest to select a different release. Run only one writer per destination.`
 
- This is the supported way to mirror official KubeClipper releases into an
- internal registry for use with 'kcctl deploy --package-registry'.`
+const syncExample = `  # Preview the copy plan
+  kcctl registry sync --target registry.example.com/kubeclipper --dry-run
 
-const syncExample = `
-  # Mirror a release into a private registry
-  kcctl registry sync --manifest release-manifest.yaml --target harbor.internal/kubeclipper
-
-  # Mirror with credentials on both sides and a single architecture
-  kcctl registry sync --target harbor.internal/kubeclipper \
-    --target-username robot --target-password-file /tmp/harbor.pw \
-    --source-username user --source-password token --arch amd64
-
-  # Show what would be copied without touching any registry
-  kcctl registry sync --target harbor.internal/kubeclipper --dry-run`
+  # Copy the release with a registry account
+  kcctl registry sync --target registry.example.com/kubeclipper --target-username robot --target-password-file ./token`
 
 type ImportOptions struct {
 	options.IOStreams
@@ -77,20 +65,18 @@ type ImportOptions struct {
 
 func NewCmdRegistryImport(o *RegistryOptions) *cobra.Command {
 	cmd, opts := newTransferCommand(o, "import")
-	cmd.Use = "import --bundle <release.tar.gz> --target <registry> [flags]"
-	cmd.Short = "import an offline release bundle into a registry, updating changed tags; use registry sync for online sources"
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		return fmt.Errorf("%w; use kcctl registry sync for online sources", err)
-	})
-	cmd.Example = "  kcctl registry import --bundle ./offline/kubeclipper-offline-vX.Y.Z.tar.gz --target registry.internal/kubeclipper"
-	cmd.Flags().StringVar(&opts.BundlePath, "bundle", "", "offline release bundle created by kcctl registry export")
+	cmd.Use = "import --bundle FILE --target REGISTRY [flags]"
+	cmd.Short = "Import an offline release bundle into a registry"
+	cmd.Long = "Import a bundle from kcctl registry export. Use kcctl registry sync for an online source."
+	cmd.Example = "  kcctl registry import --bundle release.tar.gz --target registry.example.com/kubeclipper"
+	cmd.Flags().StringVar(&opts.BundlePath, "bundle", "", "Path to the release archive from kcctl registry export")
 	return cmd
 }
 
 func NewCmdRegistrySync(o *RegistryOptions) *cobra.Command {
 	cmd, opts := newTransferCommand(o, "sync")
-	cmd.Use = "sync [--manifest <release-manifest.yaml>] --target <registry> [flags]"
-	cmd.Short = "synchronize a release between registries"
+	cmd.Use = "sync --target REGISTRY [flags]"
+	cmd.Short = "Copy a release between registries"
 	cmd.Long, cmd.Example = syncLongDescription, syncExample
 	opts.addSourceFlags(cmd)
 	return cmd
@@ -120,36 +106,36 @@ func newTransferCommand(o *RegistryOptions, operation string) (*cobra.Command, *
 
 	opts.addMirrorFlags(cmd)
 	cmd.Flags().Lookup("arch").Usage += ". A single-architecture update replaces a nonmatching tag with one image"
-	cmd.Flags().IntVar(&opts.Jobs, "jobs", 1, "maximum concurrent copy targets (not HTTP requests)")
-	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "print the copy plan without contacting registries")
+	cmd.Flags().IntVar(&opts.Jobs, "jobs", 1, "Maximum number of copy targets processed in parallel")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Preview the copy plan without contacting registries")
 	return cmd, opts
 }
 
 func (opts *ImportOptions) addSourceFlags(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&opts.ManifestPath, "manifest", "", "local release manifest file")
-	cmd.Flags().StringVar(&opts.PackageRegistry, "package-registry", "", "source registry prefix overriding KCZONE and manifest locations")
-	cmd.Flags().StringVar(&opts.ImageRegistry, "image-registry", "", "separate source prefix for runtime images")
-	cmd.Flags().StringVar(&opts.SourceUser, "source-username", "", "source registry username (default: anonymous)")
-	cmd.Flags().StringVar(&opts.SourcePassword, "source-password", "", "source registry password or token")
-	cmd.Flags().StringVar(&opts.SourceFiles.Scheme, "source-scheme", "", "source registry scheme: https or http")
+	cmd.Flags().StringVar(&opts.ManifestPath, "manifest", "", "Path to a local release manifest")
+	cmd.Flags().StringVar(&opts.PackageRegistry, "package-registry", "", "Source registry prefix overriding KCZONE and the manifest")
+	cmd.Flags().StringVar(&opts.ImageRegistry, "image-registry", "", "Source registry prefix for runtime images")
+	cmd.Flags().StringVar(&opts.SourceUser, "source-username", "", "Source registry username (omit for anonymous access)")
+	cmd.Flags().StringVar(&opts.SourcePassword, "source-password", "", "Source registry password or token")
+	cmd.Flags().StringVar(&opts.SourceFiles.Scheme, "source-scheme", "", "Source registry protocol (https or http)")
 	cmd.Flags().StringVar(&opts.SourceFiles.CAFile, "source-ca-file", "", "PEM CA file for the source registry")
 }
 
 func (opts *ImportOptions) addMirrorFlags(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&opts.Target, "target", "", "target registry prefix, e.g. harbor.internal/kubeclipper. Required.")
-	cmd.Flags().StringVar(&opts.ImageTarget, "image-target", "", "separate registry prefix for runtime images only")
-	cmd.Flags().StringVar(&opts.Arch, "arch", "all", "architecture: amd64, arm64 or all")
+	cmd.Flags().StringVar(&opts.Target, "target", "", "Destination registry prefix, e.g. harbor.internal/kubeclipper")
+	cmd.Flags().StringVar(&opts.ImageTarget, "image-target", "", "Destination registry prefix for runtime images")
+	cmd.Flags().StringVar(&opts.Arch, "arch", "all", "Architecture (amd64, arm64 or all)")
 	addTargetFlags(cmd, "target", "https", &opts.TargetFiles)
 	addTargetFlags(cmd, "image-target", "", &opts.ImageFiles)
 	utils.CheckErr(cmd.MarkFlagRequired("target"))
 }
 
 func addTargetFlags(cmd *cobra.Command, prefix, scheme string, files *deliveryregistry.FileOptions) {
-	cmd.Flags().StringVar(&files.Scheme, prefix+"-scheme", scheme, "registry transport scheme: https or http")
-	cmd.Flags().StringVar(&files.Username, prefix+"-username", "", "registry username or robot account")
-	cmd.Flags().StringVar(&files.PasswordFile, prefix+"-password-file", "", "file containing the registry password or token")
+	cmd.Flags().StringVar(&files.Scheme, prefix+"-scheme", scheme, "Registry protocol (https or http)")
+	cmd.Flags().StringVar(&files.Username, prefix+"-username", "", "Registry username or robot account")
+	cmd.Flags().StringVar(&files.PasswordFile, prefix+"-password-file", "", "File containing the registry password or token")
 	cmd.Flags().StringVar(&files.CAFile, prefix+"-ca-file", "", "PEM CA file used to verify the registry")
-	cmd.Flags().BoolVar(&files.SkipTLSVerify, prefix+"-skip-tls-verify", false, "skip TLS verification (not recommended)")
+	cmd.Flags().BoolVar(&files.SkipTLSVerify, prefix+"-skip-tls-verify", false, "Skip registry certificate verification (insecure)")
 }
 
 func (o *ImportOptions) ValidateArgs() error {

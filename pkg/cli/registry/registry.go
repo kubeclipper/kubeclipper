@@ -61,56 +61,30 @@ import (
 )
 
 const (
-	longDescription = `
-  Docker registry operation.
+	longDescription = `Manage a registry service and its images, or transfer KubeClipper releases.
+Use kcctl create registry to register an existing image registry with the platform.`
+	registryExample = `  # Deploy a registry on a remote host
+  kcctl registry deploy --node 192.168.10.10 --ssh-key-file ~/.ssh/id_ed25519
 
-  Deploy and manage a Registry. Sync between registries, export releases and import offline bundles.
-  Use docker engine API V2, visit the website(https://docs.docker.com/registry/spec/api/) for more information.`
-	registryExample = `
-  KCZONE=global kcctl registry deploy --node 10.0.0.10 --pk-file key
-  kcctl registry sync --target 10.0.0.10:5000/kubeclipper --target-scheme http
-  kcctl registry export
-  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle ./offline/registry-3.1.1.tar.gz
-  kcctl registry import --bundle ./offline/kubeclipper-offline-v2.0.0.tar.gz \
-    --target 10.0.0.10:5000/kubeclipper --target-scheme http`
-	deployLongDescription = `Deploy Registry from the bootstrap/registry package, online or from its offline OCI bundle.`
-	deployExample         = `
-  KCZONE=cn kcctl registry deploy --node 10.0.0.10 --pk-file key
-  kcctl registry deploy --node 10.0.0.10 --pk-file key --bundle registry-3.1.1.tar.gz`
-	cleanLongDescription = `
-  Clean docker registry by flags.`
-	cleanExample = `
-  # Clean docker registry
-  kcctl registry clean --pk-file key --node 10.0.0.111
-  # Clean docker registry using saved config (node from registry-config.yaml, access from ssh.yaml)
+  # Preview a release sync
+  kcctl registry sync --target registry.example.com/kubeclipper --dry-run`
+	deployLongDescription = `Deploy the registry service over SSH from an online package or an offline bootstrap archive.`
+	deployExample         = `  kcctl registry deploy --node 192.168.10.10 --ssh-key-file ~/.ssh/id_ed25519
+  kcctl registry deploy --node 192.168.10.10 --bundle ./offline/registry-3.1.1.tar.gz`
+	cleanLongDescription = `Remove the registry service and its data from the selected host.`
+	cleanExample         = `  # Remove the current registry using saved SSH settings
   kcctl registry clean
-  # Clean docker registry, specify data directory.
-  # If you used custom data directory when deploy,then must specify it in this cmd to clear data.
-  kcctl registry clean --pk-file key --node 10.0.0.111 --registry-volume /opt/registry --data-root /var/lib/docker
-  # Forced to clean docker registry
-  kcctl registry clean --pk-file key --node 10.0.0.111  --force
 
-  Please read 'kcctl registry clean -h' get more registry clean flags.`
-	listLongDescription = `
-  Lists docker repositories or images by flags.`
-	listExample = `
-  # Lists docker repositories (uses saved config or --node)
+  # Select a registry host explicitly
+  kcctl registry clean --node 192.168.10.10`
+	listLongDescription = `List repositories in the selected registry or list the tags for one image.`
+	listExample         = `  # List repositories in the current registry
   kcctl registry list
-  # Lists docker repositories with explicit node
-  kcctl registry list --node 10.0.0.111
-  # Lists docker images
-  kcctl registry list --type image --name etcd
 
-  Please read 'kcctl registry list -h' get more registry list flags.`
-	deleteLongDescription = `
-  Delete the docker image by name and tag.`
-	deleteExample = `
-  # Delete docker image
-  kcctl registry delete --pk-file key --node 10.0.0.111 --name etcd --tag 3.5.1-0
-  # Delete using saved config
-  kcctl registry delete --name etcd --tag 3.5.1-0
-
-  Please read 'kcctl registry delete -h' get more registry delete flags.`
+  # List the first ten tags of an image
+  kcctl registry list --type image --name etcd --number 10`
+	deleteLongDescription = `Delete an image from the selected registry by repository name and tag.`
+	deleteExample         = `  kcctl registry delete --name etcd --tag 3.5.1-0`
 )
 
 type RegistryOptions struct {
@@ -158,7 +132,7 @@ func NewCmdRegistry(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                   "registry",
 		DisableFlagsInUseLine: true,
-		Short:                 "Registry operation",
+		Short:                 "Manage registries, images and offline bundles",
 		Long:                  longDescription,
 		Example:               registryExample,
 		Args:                  cobra.NoArgs,
@@ -181,9 +155,9 @@ func NewCmdRegistry(streams options.IOStreams) *cobra.Command {
 
 func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "deploy --node <node> [--package-registry <registry> | --bundle <registry.tar.gz>] [flags]",
+		Use:                   "deploy --node HOST [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "registry deploy",
+		Short:                 "Deploy a registry",
 		Long:                  deployLongDescription,
 		Example:               deployExample,
 		Args:                  cobra.NoArgs,
@@ -203,17 +177,17 @@ func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 	}
 
 	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
-	cmd.Flags().StringVar(&o.Node, "node", o.Node, "node to deploy registry.")
-	cmd.Flags().StringVar(&o.PackageRegistry, "package-registry", "", "package registry prefix overriding the KCZONE preset")
-	cmd.Flags().StringVar(&o.BundlePath, "bundle", "", "separate Registry bootstrap OCI bundle")
-	cmd.Flags().StringVar(&o.Arch, "arch", "", "target architecture: amd64 or arm64; detected over SSH when omitted")
-	cmd.Flags().StringVar(&o.PackageRegistryFiles.Scheme, "package-registry-scheme", "", "package registry scheme: https or http")
-	cmd.Flags().StringVar(&o.PackageRegistryFiles.Username, "package-registry-username", "", "package registry username")
+	cmd.Flags().StringVar(&o.Node, "node", o.Node, "Host on which to install the registry")
+	cmd.Flags().StringVar(&o.PackageRegistry, "package-registry", "", "Package registry prefix overriding KCZONE")
+	cmd.Flags().StringVar(&o.BundlePath, "bundle", "", "Path to the registry bootstrap archive from kcctl registry export")
+	cmd.Flags().StringVar(&o.Arch, "arch", "", "Host architecture (amd64 or arm64), detected over SSH if omitted")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.Scheme, "package-registry-scheme", "", "Package registry protocol (https or http)")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.Username, "package-registry-username", "", "Package registry username")
 	cmd.Flags().StringVar(&o.PackageRegistryFiles.PasswordFile, "package-registry-password-file", "",
-		"file containing the package registry password")
-	cmd.Flags().StringVar(&o.PackageRegistryFiles.CAFile, "package-registry-ca-file", "", "package registry CA certificate file")
-	cmd.Flags().StringVar(&o.DataRoot, "data-root", o.DataRoot, "set registry data root directory.")
-	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "set registry port")
+		"File containing the package registry password or token")
+	cmd.Flags().StringVar(&o.PackageRegistryFiles.CAFile, "package-registry-ca-file", "", "PEM CA file for the package registry")
+	cmd.Flags().StringVar(&o.DataRoot, "data-root", o.DataRoot, "Absolute path for registry data")
+	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "Registry port")
 
 	utils.CheckErr(cmd.MarkFlagRequired("node"))
 	return cmd
@@ -221,9 +195,9 @@ func NewCmdRegistryDeploy(o *RegistryOptions) *cobra.Command {
 
 func NewCmdRegistryClean(o *RegistryOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "clean (--user | -u <user>) (--passwd <passwd>) (--pk-file <pk-file>) (--pk-passwd <pk-passwd>) [--node <node>]",
+		Use:                   "clean [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "registry clean",
+		Short:                 "Uninstall a registry",
 		Long:                  cleanLongDescription,
 		Example:               cleanExample,
 		Args:                  cobra.NoArgs,
@@ -243,36 +217,43 @@ func NewCmdRegistryClean(o *RegistryOptions) *cobra.Command {
 	}
 
 	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
-	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry node. If not specified, uses the current registry from config.")
+	cmd.Flags().StringVar(&o.Node, "node", o.Node, "Registry host (defaults to the saved registry)")
 	return cmd
 }
 
 func NewCmdRegistryList(o *RegistryOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "list [--node <node>] [--name <name>] [--registry-port <registry-port>] [--type <type>] [--number <number>] [flags]",
+		Use:                   "list [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "registry list repository or image",
+		Short:                 "List repositories or image tags",
 		Long:                  listLongDescription,
 		Example:               listExample,
 		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			o.trackChangedFlags(cmd)
-			utils.CheckErr(o.Complete(cmd))
-			utils.CheckErr(o.ValidateArgsList())
-			if !o.healthPreCheck() {
-				return
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
 			}
-			utils.CheckErr(o.List())
+			o.trackChangedFlags(cmd)
+			if err := o.Complete(cmd); err != nil {
+				return err
+			}
+			if err := o.ValidateArgsList(); err != nil {
+				return err
+			}
+			if err := o.healthz(); err != nil {
+				return err
+			}
+			return o.List()
 		},
 	}
 	o.PrintFlags.AddFlags(cmd)
-	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
-	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry node. If not specified, uses the current registry from config.")
-	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "registry port")
 
-	cmd.Flags().StringVar(&o.Type, "type", o.Type, "image or repository (default: repository)")
-	cmd.Flags().StringVar(&o.Name, "name", o.Name, "image name")
-	cmd.Flags().IntVar(&o.Number, "number", o.Number, "number of entries in each response. It not present, all entries will be returned.")
+	cmd.Flags().StringVar(&o.Node, "node", o.Node, "Registry host (defaults to the saved registry)")
+	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "Registry port")
+
+	cmd.Flags().StringVar(&o.Type, "type", o.Type, "List repositories (repository) or tags for --name (image)")
+	cmd.Flags().StringVar(&o.Name, "name", o.Name, "Repository name, e.g. library/nginx")
+	cmd.Flags().IntVar(&o.Number, "number", o.Number, "Maximum entries to print (0 for all)")
 
 	utils.CheckErr(cmd.RegisterFlagCompletionFunc("type", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return allowType.List(), cobra.ShellCompDirectiveNoFileComp
@@ -286,27 +267,31 @@ func NewCmdRegistryList(o *RegistryOptions) *cobra.Command {
 
 func NewCmdRegistryDelete(o *RegistryOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "delete [--node <node>] (--name <name>) (--tag <tag>) [flags]",
+		Use:                   "delete --name NAME --tag TAG [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "registry delete image",
+		Short:                 "Delete an image tag",
 		Long:                  deleteLongDescription,
 		Example:               deleteExample,
-		Run: func(cmd *cobra.Command, args []string) {
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			o.trackChangedFlags(cmd)
-			utils.CheckErr(o.Complete(cmd))
-			utils.CheckErr(o.ValidateArgsDelete(cmd))
-			if !o.healthPreCheck() {
-				return
+			if err := o.Complete(cmd); err != nil {
+				return err
 			}
-			utils.CheckErr(o.Delete())
+			if err := o.ValidateArgsDelete(cmd); err != nil {
+				return err
+			}
+			if err := o.healthz(); err != nil {
+				return err
+			}
+			return o.Delete()
 		},
 	}
 
-	options.AddFlagsToSSH(o.SSHConfig, cmd.Flags())
-	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "registry port")
-	cmd.Flags().StringVar(&o.Node, "node", o.Node, "registry node. If not specified, uses the current registry from config.")
-	cmd.Flags().StringVar(&o.Name, "name", o.Name, "image name")
-	cmd.Flags().StringVar(&o.Tag, "tag", o.Tag, "image tag")
+	cmd.Flags().IntVar(&o.RegistryPort, "registry-port", o.RegistryPort, "Registry port")
+	cmd.Flags().StringVar(&o.Node, "node", o.Node, "Registry host (defaults to the saved registry)")
+	cmd.Flags().StringVar(&o.Name, "name", o.Name, "Repository name, e.g. library/nginx")
+	cmd.Flags().StringVar(&o.Tag, "tag", o.Tag, "Tag of the image to delete")
 
 	utils.CheckErr(cmd.RegisterFlagCompletionFunc("name", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return o.listRepos(toComplete), cobra.ShellCompDirectiveNoFileComp
@@ -358,10 +343,6 @@ func (o *RegistryOptions) Complete(cmd *cobra.Command) error {
 	return nil
 }
 
-func (o *RegistryOptions) healthPreCheck() bool {
-	return o.healthz(true)
-}
-
 func (o *RegistryOptions) ValidateArgs() error {
 	if o.Node == "" {
 		return fmt.Errorf("--node must be specified, or run 'kcctl registry deploy' first to save registry config")
@@ -391,6 +372,9 @@ func (o *RegistryOptions) ValidateArgsDeploy() error {
 func (o *RegistryOptions) ValidateArgsList() error {
 	if o.Node == "" {
 		return fmt.Errorf("--node must be specified, or run 'kcctl registry deploy' first to save registry config")
+	}
+	if o.Number < 0 {
+		return fmt.Errorf("--number must be non-negative")
 	}
 	if o.Type != "image" && o.Type != "repository" {
 		return fmt.Errorf("--type must be one of image,repository")
@@ -429,7 +413,7 @@ func (o *RegistryOptions) deployRegistry() error {
 
 	// check registry health
 	err = wait.PollImmediate(time.Second, time.Second*15, func() (done bool, err error) {
-		ok := o.healthz(false)
+		ok := o.healthz() == nil
 		if ok {
 			logger.Info("registry is health.")
 		} else {
@@ -489,8 +473,8 @@ func (o *RegistryOptions) Install() error {
 		return fmt.Errorf("registry installed but saving local settings failed: %w", err)
 	}
 
-	o.printUsage()
-	return nil
+	_, err = fmt.Fprintf(o.Out, "Registry deployed at %s\nList repositories with kcctl registry list\n", o.registry())
+	return err
 }
 
 func (o *RegistryOptions) saveRegistryConfigAfterDeploy() error {
@@ -503,18 +487,6 @@ func (o *RegistryOptions) saveRegistryConfigAfterDeploy() error {
 	}
 	AddOrUpdateRegistry(cfg, RegistryEntry{Node: o.Node, Port: o.RegistryPort})
 	return SaveRegistryConfig(cfg)
-}
-
-func (o *RegistryOptions) printUsage() {
-	success := "deploy registry successfully.\nthere is some tips to visit your repository: \n"
-	usage1 := fmt.Sprintf("\t1. visit http://%s/v2/_catalog\n", o.registry())
-	usage2 := ""
-	if o.RegistryPort != 5000 {
-		usage2 = fmt.Sprintf("\t2. run cmd [kcctl registry list --node %s --registry-port %v]", o.Node, o.RegistryPort)
-	} else {
-		usage2 = "\t2. run cmd [kcctl registry list]"
-	}
-	fmt.Printf("\033[1;36;36m%s\033[0m\n", success+usage1+usage2)
 }
 
 func (o *RegistryOptions) Uninstall() error {
@@ -612,6 +584,9 @@ func (o *RegistryOptions) listRepositories() error {
 	if err != nil {
 		return err
 	}
+	if o.Number > 0 && o.Number < len(catalog) {
+		catalog = catalog[:o.Number]
+	}
 	repository := &Repositories{
 		Repositories: catalog,
 	}
@@ -619,32 +594,25 @@ func (o *RegistryOptions) listRepositories() error {
 }
 
 // healthz check is the node or port ok
-func (o *RegistryOptions) healthz(log bool) bool {
+func (o *RegistryOptions) healthz() error {
 	url := fmt.Sprintf("http://%s:%d/v2/", o.Node, o.RegistryPort)
-	_, code, respErr := httputil.CommonRequest(url, "GET", nil, nil, nil)
-	if respErr != nil {
-		if !log {
-			return false
-		}
-		logger.Error("health check failed,err:", respErr)
-		// if request failed and port is default，print a hit for user to specify registry-port
-		if isConnectErr(respErr) && o.RegistryPort == NewRegistryOptions(o.IOStreams).RegistryPort {
-			logger.Infof("connect failed, maybe the default registry port(%v) is wrong,if you used custom port when deploy,you can used --registry-port to specify it", o.RegistryPort)
-		}
-		return false
+	_, code, err := httputil.CommonRequest(url, http.MethodGet, nil, nil, nil)
+	if err != nil {
+		return fmt.Errorf("registry health check %s failed (check --registry-port): %w", url, err)
 	}
-	logger.V(2).Infof("registry health check,url [%s],http code is:%v", url, code)
-	return code == http.StatusOK
-}
-
-func isConnectErr(err error) bool {
-	return strings.Contains(err.Error(), "connect: connection refused")
+	if code != http.StatusOK {
+		return fmt.Errorf("registry health check %s returned HTTP %d", url, code)
+	}
+	return nil
 }
 
 func (o *RegistryOptions) listImages() error {
 	tags, err := client.ListTags(o.registry(), o.Name)
 	if err != nil {
 		return err
+	}
+	if o.Number > 0 && o.Number < len(tags) {
+		tags = tags[:o.Number]
 	}
 	image := &Image{
 		Name: o.Name,
