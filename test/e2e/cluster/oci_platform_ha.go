@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v2"
+
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,10 +45,10 @@ func checkOCIPlatformHA() {
 	Expect(os.Getenv("KC_E2E_DISPOSABLE_PLATFORM")).To(Equal("1"), "allocate three dedicated clean Server hosts")
 	configPath := os.Getenv("KC_E2E_PLATFORM_HA_CONFIG")
 	input := options.NewDeployOptions()
-	input.Config = configPath
 	Expect(configPath).To(BeAnExistingFile())
-	Expect(input.Complete()).To(Succeed())
-	Expect(input.TLS).To(BeTrue())
+	data, err := os.ReadFile(configPath) //nolint:gosec // The runner supplies the local fixture path.
+	Expect(err).NotTo(HaveOccurred())
+	Expect(yaml.Unmarshal(data, input)).To(Succeed()) //nolint:gosec // Trusted deployment fixture selected by the test runner.
 	hosts := input.ServerIPs
 	Expect(hosts).To(HaveLen(3))
 	Expect(input.EtcdConfig).NotTo(BeNil())
@@ -67,13 +69,9 @@ func checkOCIPlatformHA() {
 		names[name] = true
 		runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n test ! -e %q", input.EtcdConfig.DataDir))
 	}
-	data, err := os.ReadFile(configPath)
-	Expect(err).NotTo(HaveOccurred())
 	home, err := os.MkdirTemp("", "kc-e2e-platform-ha-")
 	Expect(err).NotTo(HaveOccurred())
 	defer os.RemoveAll(home)
-	spec := filepath.Join(home, "deploy.yaml")
-	Expect(os.WriteFile(spec, data, 0600)).To(Succeed())
 	cli := func(budget time.Duration, args ...string) (string, error) {
 		call, done := context.WithTimeout(ctx, budget)
 		defer done()
@@ -84,7 +82,7 @@ func checkOCIPlatformHA() {
 	}
 
 	ginkgo.By("Cold-deploying the actual candidate on three Server hosts")
-	_, err = cli(25*time.Minute, "deploy", "--deploy-config", spec, "-y")
+	_, err = cli(haDeployBudget, platformDeployArgs(input, home)...)
 	Expect(err).NotTo(HaveOccurred(), "the three-node candidate deployment must complete")
 	cfg, err := deployconfig.TryLoadFromFile(filepath.Join(home, options.DefaultPath, options.DefaultConfig))
 	Expect(err).NotTo(HaveOccurred())

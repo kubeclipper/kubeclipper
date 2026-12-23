@@ -20,132 +20,119 @@ package deploy
 
 import (
 	"fmt"
-	"net"
+	"io"
+	"net/netip"
+	"strconv"
 	"strings"
 
-	"github.com/pkg/errors"
-	"k8s.io/apimachinery/pkg/util/sets"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/spf13/pflag"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-
-	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
 )
 
-func BuildAgentRegion(agentRegions []string, defaultRegion string) (options.AgentRegions, error) {
-	m := make(options.AgentRegions)
-	for _, agentRegion := range agentRegions {
-		var region, agentStr string
-		// region:agent
-		// agent like: agent1,agent2,
-		// 	1. parse region and agentStr from input
-		region, agentStr, err := parseAgentRegion(agentRegion, defaultRegion)
-		if err != nil {
-			return nil, err
-		}
+// AgentFlags is shared by the deploy and join commands.
+type AgentFlags struct {
+	Hosts, FloatIPs, LogPorts []string
+}
 
-		// 	2.1 parse agents,spilt by ,
-		agents := strings.Split(agentStr, ",")
-		for _, v := range agents {
-			// 2.2 parse network segment,spilt by -
-			ips, err := parseAgent(v)
-			if err != nil {
+func (a *AgentFlags) AddFlags(flags *pflag.FlagSet, ipDetect, nodeIPDetect *string) {
+	flags.StringArrayVar(&a.Hosts, "agent", nil, "Agent addresses as [REGION:]IP[,IP...]. Repeat for multiple regions")
+	flags.StringArrayVar(
+		&a.FloatIPs,
+		"float-ip",
+		nil,
+		"Kubernetes API address reachable by kc-server (AGENT_IP:FLOATING_IP). Repeat per master",
+	)
+	flags.StringSliceVar(&a.LogPorts, "agent-log-port", nil, "Agent log port by management IP (IP:PORT, repeatable)")
+	flags.StringVar(ipDetect, "ip-detect", *ipDetect, "Select the IPv4 address the agent reports to KubeClipper")
+	flags.StringVar(nodeIPDetect, "node-ip-detect", *nodeIPDetect, "Select the Kubernetes node IPv4 address")
+}
+
+func (a AgentFlags) Parse(defaultRegion string) (options.Agents, error) {
+	agents := make(options.Agents)
+	for _, spec := range a.Hosts {
+		region, hosts, ok := strings.Cut(spec, ":")
+		if !ok {
+			region, hosts = defaultRegion, spec
+		}
+		if region == "" {
+			return nil, fmt.Errorf("empty region in --agent %q", spec)
+		}
+		for item := range strings.SplitSeq(hosts, ",") {
+			if err := addRange(agents, item, region); err != nil {
 				return nil, err
 			}
-			m[region] = append(m[region], ips...)
 		}
 	}
-	return m, nil
-}
-
-// BuildFIP parse ip and fip.
-func BuildFIP(fips []string) (options.FIPs, error) {
-	m := make(options.FIPs)
-
-	// ip:fip
-	for _, str := range fips {
-		// spilt by :
-		split := strings.Split(str, ":")
-		if len(split) != 2 {
-			return nil, fmt.Errorf("invalid fip %s", str)
-		}
-		ipStr := split[0]
-		fip := split[1]
-		if ip := net.ParseIP(ipStr); ip == nil {
-			return nil, fmt.Errorf("invalid ip %s", ipStr)
-		}
-		if ip := net.ParseIP(fip); ip == nil {
-			return nil, fmt.Errorf("invalid fip %s", fip)
-		}
-		if oldFip, ok := m[ipStr]; ok {
-			logger.Warnf("config %s repeat, %s already bind to %s", str, oldFip, ipStr)
-		}
-		m[ipStr] = fip
+	if err := a.applyOverrides(agents); err != nil {
+		return nil, err
 	}
-	return m, nil
+	return agents, nil
+}
+func (a AgentFlags) applyOverrides(agents options.Agents) error {
+	for _, entry := range a.FloatIPs {
+		host, raw, _ := strings.Cut(entry, ":")
+		ip, err := netip.ParseAddr(raw)
+		m, ok := agents[host]
+		if err != nil || !ok || !ip.Is4() || m.FloatIP != "" {
+			return fmt.Errorf("invalid or repeated --float-ip %q, expected AGENT_IP:FLOATING_IP for a selected agent", entry)
+		}
+		m.FloatIP = raw
+		agents[host] = m
+	}
+	for _, entry := range a.LogPorts {
+		host, raw, _ := strings.Cut(entry, ":")
+		port, err := strconv.ParseUint(raw, 10, 16)
+		m, ok := agents[host]
+		if !ok || err != nil || port == 0 || m.AgentLogPort != 0 {
+			return fmt.Errorf("invalid or repeated --agent-log-port %q, expected IP:PORT for a selected agent", entry)
+		}
+		m.AgentLogPort = int(port)
+		agents[host] = m
+	}
+	return nil
 }
 
-func BuildAgent(agentRegions, fips []string, defaultRegion string) (options.Agents, error) {
-	ipRegions, err := BuildAgentRegion(agentRegions, defaultRegion)
+func PrintAgentSettings(out io.Writer, m options.Metadata) {
+	port, err := m.LogPort()
 	if err != nil {
-		return nil, errors.WithMessage(err, "parse region")
+		fmt.Fprintf(out, " invalid port: %v", err)
+		return
 	}
-	ipFIPs, err := BuildFIP(fips)
-	if err != nil {
-		return nil, errors.WithMessage(err, "parse fip")
+	fmt.Fprintf(out, "  region=%s log-port=%d", m.Region, port)
+	if m.FloatIP != "" {
+		fmt.Fprintf(out, " control-plane=%s:6443", m.FloatIP)
 	}
-
-	var m = make(options.Agents)
-	for region, ips := range ipRegions {
-		for _, ip := range ips {
-			agent := options.Metadata{Region: region}
-			fip, ok := ipFIPs[ip]
-			if ok {
-				agent.FloatIP = fip
-			}
-			m[ip] = agent
-		}
+}
+func PrintNetwork(out io.Writer, agent, node string) {
+	if agent == "" {
+		agent = "first-found"
 	}
-	return m, nil
+	if node == "" {
+		node = agent + " (follows agent)"
+	}
+	fmt.Fprintf(out, "Agent IP rule %s, Kubernetes IP rule %s\n", agent, node)
 }
 
-func parseAgent(agent string) ([]string, error) {
-	set := sets.NewString()
-	split := strings.Split(agent, "-")
-	if len(split) == 1 { // basic ip
-		if !netutil.IsValidIP(split[0]) {
-			return nil, errors.New("invalid agent")
-		}
-		set.Insert(split[0])
-		return set.List(), nil
+func addRange(agents options.Agents, item, region string) error {
+	first, last, ranged := strings.Cut(item, "-")
+	if !ranged {
+		last = first
 	}
-
-	if len(split) == 2 { // network segment
-		if !netutil.IsValidIP(split[0]) || !netutil.IsValidIP(split[1]) {
-			return nil, errors.New("invalid agent")
-		}
-		start := netutil.InetAtoN(split[0])
-		end := netutil.InetAtoN(split[1])
-		for ; start <= end; start++ {
-			set.Insert(netutil.InetNtoA(start))
-		}
-		return set.List(), nil
+	start, startErr := netip.ParseAddr(first)
+	end, endErr := netip.ParseAddr(last)
+	if startErr != nil || endErr != nil || !start.Is4() || !end.Is4() || end.Less(start) {
+		return fmt.Errorf("invalid agent IPv4 address or range %q", item)
 	}
-
-	return nil, errors.New("invalid agent")
-}
-
-func parseAgentRegion(agentRegion, defaultRegion string) (region, agentStr string, err error) {
-	split := strings.Split(agentRegion, ":")
-	if len(split) == 1 { // not specify region
-		region = defaultRegion
-		agentStr = split[0]
-	} else if len(split) == 2 { // specified region
-		region = split[0]
-		agentStr = split[1]
-	} else { // invalid
-		return "", "", fmt.Errorf("invalid agent %s", agentRegion)
+	for ip := start; ; ip = ip.Next() {
+		host := ip.String()
+		if prior, exists := agents[host]; exists && prior.Region != region {
+			return fmt.Errorf("agent %s has conflicting regions %q and %q", host, prior.Region, region)
+		}
+		agents[host] = options.Metadata{Region: region}
+		if ip == end {
+			break
+		}
 	}
-	return region, agentStr, nil
+	return nil
 }

@@ -34,6 +34,10 @@ import (
 	"strings"
 	"time"
 
+	platformyaml "sigs.k8s.io/yaml"
+
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+
 	"github.com/kubeclipper/kubeclipper/pkg/authorization/authorizer"
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
 
@@ -700,7 +704,22 @@ func (h *handler) CreateClusters(request *restful.Request, response *restful.Res
 		timeoutSecs = v
 	}
 	c.Status = v1.ClusterStatus{}
-	if err := utils.CompleteClusterImageRegistry(request.Request.Context(), &c, h.coreOperator, h.clusterOperator); err != nil {
+	if c.CNI.Calico != nil && c.CNI.Calico.IPv4AutoDetection == "" {
+		cm, e := h.coreOperator.GetConfigMap(request.Request.Context(), membership.DefaultsName)
+		if e != nil && !apimachineryErrors.IsNotFound(e) {
+			restplus.HandleInternalError(response, request, e)
+			return
+		}
+		if e == nil && cm != nil {
+			var defaults membership.Defaults
+			if err := platformyaml.Unmarshal([]byte(cm.Data[membership.DefaultsKey]), &defaults); err != nil {
+				restplus.HandleInternalError(response, request, err)
+				return
+			}
+			c.CNI.Calico.IPv4AutoDetection = defaults.Networking.CalicoIPDetect
+		}
+	}
+	if err := utils.CompleteClusterImageRegistry(request.Request.Context(), &c, h.clusterOperator); err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
@@ -1191,6 +1210,20 @@ func (h *handler) CreateNode(request *restful.Request, response *restful.Respons
 			return
 		}
 	}
+	// Bind the SSH address to the installer-signed identity. Do not trust
+	// an agent-supplied annotation or substitute a detected Kubernetes IP.
+	if u, ok := apirequest.UserFrom(request.Request.Context()); ok && strings.HasPrefix(u.GetName(), "system:kc-agent:") {
+		delete(node.Annotations, membership.Management)
+		if tls := request.Request.TLS; tls != nil && len(tls.PeerCertificates) > 0 {
+			cert := tls.PeerCertificates[0]
+			if cert.Subject.CommonName == u.GetName() && len(cert.IPAddresses) == 1 {
+				if node.Annotations == nil {
+					node.Annotations = map[string]string{}
+				}
+				node.Annotations[membership.Management] = cert.IPAddresses[0].String()
+			}
+		}
+	}
 	created, err := h.clusterOperator.CreateNode(request.Request.Context(), node)
 	if err != nil {
 		restplus.HandleInternalError(response, request, err)
@@ -1362,7 +1395,18 @@ func (h *handler) DeleteNode(request *restful.Request, response *restful.Respons
 		return
 	}
 
-	err = h.clusterOperator.DeleteNode(ctx, name)
+	if uid := request.QueryParameter("uid"); uid != "" {
+		op, ok := h.clusterOperator.(interface {
+			DeleteNodeBound(context.Context, string, string) error
+		})
+		if !ok {
+			restplus.HandleInternalError(response, request, fmt.Errorf("conditional node deletion unavailable"))
+			return
+		}
+		err = op.DeleteNodeBound(ctx, name, uid)
+	} else {
+		err = h.clusterOperator.DeleteNode(ctx, name)
+	}
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			restplus.HandleNotFound(response, request, err)
@@ -2371,6 +2415,10 @@ func (h *handler) CreateLease(request *restful.Request, response *restful.Respon
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
+	if !allowLease(request.Request.Context(), leaseObj.Namespace, leaseObj.Name) {
+		restplus.HandleForbidden(response, request, fmt.Errorf("lease access denied"))
+		return
+	}
 	created, err := h.leaseOperator.CreateLease(request.Request.Context(), leaseObj)
 	if err != nil {
 		if apimachineryErrors.IsAlreadyExists(err) {
@@ -2392,6 +2440,10 @@ func (h *handler) UpdateLease(request *restful.Request, response *restful.Respon
 		return
 	}
 	leaseObj.Name = request.PathParameter(query.ParameterName)
+	if !allowLease(request.Request.Context(), leaseObj.Namespace, leaseObj.Name) {
+		restplus.HandleForbidden(response, request, fmt.Errorf("lease access denied"))
+		return
+	}
 	updated, err := h.leaseOperator.UpdateLease(request.Request.Context(), leaseObj)
 	if err != nil {
 		if apimachineryErrors.IsConflict(err) {
@@ -2425,6 +2477,10 @@ func (h *handler) DescribeLease(request *restful.Request, response *restful.Resp
 	name := request.PathParameter(query.ParameterName)
 	resourceVersion := request.QueryParameter(query.ParameterResourceVersion)
 	namespace := request.QueryParameter("namespace")
+	if !allowLease(request.Request.Context(), namespace, name) {
+		restplus.HandleForbidden(response, request, fmt.Errorf("lease access denied"))
+		return
+	}
 	var (
 		c   *coordinationv1.Lease
 		err error

@@ -20,7 +20,6 @@ package kubeadm
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -28,6 +27,9 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -43,14 +45,10 @@ import (
 	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 	k8sversion "k8s.io/component-base/version"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
-	agentconfig "github.com/kubeclipper/kubeclipper/pkg/agent/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
-	cliutils "github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/clustermanage"
-	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
@@ -58,7 +56,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
-	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 	tmplutil "github.com/kubeclipper/kubeclipper/pkg/utils/template"
 )
@@ -203,7 +200,7 @@ func (r *Kubeadm) Cleanup(ctx context.Context) error {
 
 	for _, node := range nodes {
 		log.Debugf("[cleanup] drain cluster %s's nodes:%v", clu.Name, node.Name)
-		// origin node use deployConfig.ssh,others use provider.ssh
+		// origin node use deployment.ssh,others use provider.ssh
 		if _, isOriginNode := node.Annotations[common.AnnotationOriginNode]; isOriginNode {
 			delete(node.Labels, common.LabelNodeRole)
 			_, err = r.Operator.NodeWriter.UpdateNode(ctx, node)
@@ -213,7 +210,7 @@ func (r *Kubeadm) Cleanup(ctx context.Context) error {
 			}
 			continue
 		}
-		if err = r.drainAgent(node.Status.Ipv4DefaultIP, node.Name, r.ssh()); err != nil {
+		if err = r.drainAgent(node.Annotations[membership.Management], node.Name, string(node.UID), r.ssh()); err != nil {
 			return errors.WithMessagef(err, "drain cluster %s's node %s", clu.Name, node.Name)
 		}
 	}
@@ -354,17 +351,21 @@ func (r *Kubeadm) syncNode(ctx context.Context, clu *v1.Cluster) error {
 			logger.Infof("sync cluster %s's node,mark origin node %s to free,because not in rancher", clu.Name, no.Name)
 			continue
 		}
-		err = r.drainAgent(no.Status.Ipv4DefaultIP, no.Name, r.ssh())
+		err = r.drainAgent(no.Annotations[membership.Management], no.Name, string(no.UID), r.ssh())
 		if err != nil {
 			return errors.WithMessagef(err, "node(%s) drain kc-agent in kc", no.Status.Ipv4DefaultIP)
 		}
 	}
 
 	for i := range clu.Masters {
-		r.replaceIDToIP(&clu.Masters[i])
+		if err := r.replaceIDToIP(&clu.Masters[i]); err != nil {
+			return err
+		}
 	}
 	for i := range clu.Workers {
-		r.replaceIDToIP(&clu.Workers[i])
+		if err := r.replaceIDToIP(&clu.Workers[i]); err != nil {
+			return err
+		}
 	}
 
 	logger.Debugf("sync cluster %s's node successfully", clu.Name)
@@ -387,201 +388,116 @@ func (r *Kubeadm) markToFree(ctx context.Context, node *v1.Node) error {
 // CA-signed agent certificate instead of NATS client certs).
 func (r *Kubeadm) deployKCAgent(ctx context.Context, node *v1.WorkerNode, region string) error {
 	ip := node.ID
-	node.ID = uuid.New().String()
-	log := logger.FromContext(ctx)
-	log.Debugf("beginning deploy kc agent to node agent:%s ip:%s", node.ID, ip)
-
-	deployConfig, err := r.getDeployConfig()
+	ssh := r.ssh()
+	release, err := bootstrap.ReserveAgent(ssh, ip)
 	if err != nil {
-		return errors.WithMessage(err, "getDeployConfig")
-	}
-
-	originalID, originalRegion, active := r.agentStatus(ip)
-	if originalID != "" {
-		// keep the existing agent identity instead of minting a new one
-		node.ID = originalID
-	}
-	no, nodeErr := r.Operator.NodeLister.Get(originalID)
-	if nodeErr != nil && !apimachineryErrors.IsNotFound(nodeErr) {
-		return nodeErr
-	}
-	if active && no != nil && no.Labels[common.LabelTopologyRegion] == originalRegion {
-		// agent already running and registered in the same region; only the
-		// deploy-config agent list may need updating
-		if !deployConfig.Agents.Exists(ip) {
-			meta := options.Metadata{Region: region, AgentID: node.ID}
-			if err = r.updateDeployConfigAgents(ip, &meta, "add"); err != nil {
-				logger.Errorf("add agent ip to deploy config failed: %v", err)
-				return err
-			}
-		}
-		return nil
-	}
-
-	// 1. install the agent binary for the running server's version tag
-	registryConfig, err := deliveryregistry.Resolve(deployConfig.PackageRegistry)
-	if err != nil {
-		return errors.WithMessage(err, "resolve package registry config")
-	}
-	if err := bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
-		Registry:       deployConfig.PackageRegistry,
-		Arch:           bootstrap.RuntimeArch(),
-		ServerVersion:  k8sversion.Get().GitVersion,
-		SSH:            r.ssh(),
-		Hosts:          []string{ip},
-		NeedAgent:      false,
-		RegistryConfig: registryConfig,
-		RemoteTempDir:  deployConfig.TempDir,
-	}); err != nil {
-		return errors.WithMessage(err, "install bootstrap agent from registry")
-	}
-
-	// 2. sign the agent certificate with the platform CA on this server node
-	// and send ca.crt/agent.crt/agent.key to the node
-	if err := r.sendAgentCerts(ip, node.ID); err != nil {
 		return err
 	}
-
-	// 3. write the agent config + systemd unit and start the agent
-	agentConfig, err := deployConfig.GetKcAgentConfigTemplateContent(options.Metadata{Region: region, AgentID: node.ID})
+	defer release()
+	caPath := filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath)
+	meta, err := bootstrap.InstalledAgent(ssh, ip, caPath)
 	if err != nil {
-		return errors.WithMessage(err, "GetKcAgentConfigTemplateContent")
+		return err
 	}
-	if installErr := sshutils.InstallConfig(r.ssh(), ip, "/etc/kubeclipper-agent/kubeclipper-agent.yaml", agentConfig); installErr != nil {
-		return installErr
+	nodes, err := r.Operator.NodeLister.List(labels.Everything())
+	if err != nil {
+		return err
 	}
-	if unitErr := sshutils.InstallUnit(r.ssh(), ip, "kc-agent", config.KcAgentService); unitErr != nil {
+	for _, n := range nodes {
+		if (n.Annotations[membership.Management] == ip) != (n.Name == meta.AgentID) {
+			return fmt.Errorf("conflicting agent binding on %s", ip)
+		}
+	}
+	if meta.AgentID == "" {
+		meta = options.Metadata{Region: region, AgentID: uuid.New().String()}
+		deployment, err := r.loadInventory()
+		if err != nil {
+			return err
+		}
+		registryConfig, err := deliveryregistry.LoadServer()
+		if err != nil {
+			return err
+		}
+		if err := bootstrap.StageAgent(ctx, ssh, ip, k8sversion.Get().GitVersion, caPath, deployment, meta, registryConfig); err != nil {
+			return err
+		}
+	} else if region != "" && meta.Region != region {
+		return fmt.Errorf("agent region mismatch on %s", ip)
+	}
+	node.ID = meta.AgentID
+	started := time.Now()
+	if unitErr := sshutils.InstallUnit(ssh, ip, "kc-agent", config.KcAgentService); unitErr != nil {
 		return unitErr
 	}
-	if _, serviceErr := sshutils.SSHCmdWithSudo(r.ssh(), ip,
-		"systemctl daemon-reload && systemctl enable kc-agent && systemctl restart kc-agent"); serviceErr != nil {
-		return serviceErr
-	}
-
-	// 4. record the agent in the deploy-config agent list
-	if !deployConfig.Agents.Exists(ip) {
-		meta := options.Metadata{Region: region}
-		if err = r.updateDeployConfigAgents(ip, &meta, "add"); err != nil {
-			logger.Errorf("add agent ip to deploy config failed: %v", err)
-			return err
-		}
-	}
-
-	log.Debugf("deploy kc agent to node agent:%s ip:%s successfully", node.ID, ip)
-	return nil
-}
-
-// sendAgentCerts signs an agent client certificate for the node with the
-// platform CA (read from this server node's PKI directory) and copies the
-// chain to the node's agent config directory.
-func (r *Kubeadm) sendAgentCerts(ip, agentID string) error {
-	caPath := filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath)
-	sources, err := signAgentCerts(caPath, ip, agentID)
-	if err != nil {
+	if err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, ip,
+		"systemctl daemon-reload && systemctl enable --now kc-agent && systemctl is-active --quiet kc-agent")); err != nil {
 		return err
 	}
-	destination := filepath.Join(options.DefaultKcAgentConfigPath, options.DefaultAgentPKIPath)
-	for _, source := range sources {
-		if err := cliutils.SendPackageV2WithTempDir(r.ssh(), source, []string{ip}, destination, nil, nil, r.deployTempDir()); err != nil {
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	for {
+		n, e := r.Operator.NodeLister.Get(node.ID)
+		if e == nil && n.Annotations[membership.Management] == ip {
+			for _, c := range n.Status.Conditions {
+				if c.Type == v1.NodeReady && c.Status == v1.ConditionTrue && c.LastHeartbeatTime.After(started) {
+					return nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("waiting for registered agent %s", node.ID)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// drainAgent removes the installed agent and its matching Node.
+func (r *Kubeadm) drainAgent(nodeIP, agentID, uid string, ssh *sshutils.SSH) error {
+	writer, ok := r.Operator.NodeWriter.(bootstrap.NodeRemover)
+	if !ok {
+		return fmt.Errorf("conditional node deletion unavailable")
+	}
+	return bootstrap.DrainAgent(ssh, nodeIP, agentID, uid, writer, func() error {
+		meta, err := bootstrap.InstalledAgent(ssh, nodeIP, filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath))
+		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func signAgentCerts(caPath, ip, agentID string) ([]string, error) {
-	caConfig := certutils.Config{Path: caPath, BaseName: options.Ca, CommonName: options.Ca}
-	caCert, caKey, err := certutils.LoadCaCertAndKeyFromDisk(caConfig)
-	if err != nil {
-		return nil, fmt.Errorf("load KubeClipper CA: %w", err)
-	}
-	altNames := certutils.AltNames{DNSNames: map[string]string{agentID: agentID}, IPs: map[string]net.IP{}}
-	if parsed := net.ParseIP(ip); parsed != nil {
-		altNames.IPs[parsed.String()] = parsed
-	}
-	certConfig := certutils.Config{
-		Path: filepath.Join(caPath, "agents", agentID), BaseName: "agent",
-		CAName: options.Ca, CommonName: "system:kc-agent:" + agentID, Organization: []string{"system:kc-agents"},
-		Year: 100, AltNames: altNames, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-	}
-	cert, key, err := certutils.NewCaCertAndKeyFromRoot(certConfig, caCert, caKey)
-	if err != nil {
-		return nil, err
-	}
-	if err := certutils.WriteCertAndKey(certConfig.Path, certConfig.BaseName, cert, key); err != nil {
-		return nil, err
-	}
-	return []string{
-		filepath.Join(caPath, options.Ca+".crt"),
-		filepath.Join(certConfig.Path, "agent.crt"),
-		filepath.Join(certConfig.Path, "agent.key"),
-	}, nil
-}
-
-func (r *Kubeadm) deployTempDir() string {
-	deployConfig, err := r.getDeployConfig()
-	if err != nil || strings.TrimSpace(deployConfig.TempDir) == "" {
-		return config.DefaultPkgPath
-	}
-	return deployConfig.TempDir
-}
-
-// drainAgent remote kc-agent for node,and delete node from kc-server
-func (r *Kubeadm) drainAgent(nodeIP, agentID string, ssh *sshutils.SSH) error {
-	// 1. remove agent
-	cmdList := []string{
-		"systemctl disable kc-agent --now || true", // 	// disable agent service
-		"rm -rf /usr/local/bin/kubeclipper-agent /etc/kubeclipper-agent /usr/lib/systemd/system/kc-agent.service ", // remove agent files
-	}
-
-	for _, cmd := range cmdList {
-		ret, err := sshutils.SSHCmdWithSudo(ssh, nodeIP, cmd)
-		if err != nil {
-			return errors.WithMessagef(err, "run cmd %s on %s failed", cmd, nodeIP)
+		if meta.AgentID != agentID {
+			return fmt.Errorf("agent identity mismatch on %s", nodeIP)
 		}
-		if err = ret.Error(); err != nil {
-			return errors.WithMessage(err, ret.String())
-		}
-	}
-
-	// 2. delete from etcd
-	err := r.Operator.NodeWriter.DeleteNode(context.TODO(), agentID)
-	if err != nil {
-		return errors.WithMessagef(err, "delete node %s failed", agentID)
-	}
-
-	// 1.download kc-agent binary from kc-server & get certs from configmap.
-	deployConfig, err := r.getDeployConfig()
-	if err != nil {
-		return errors.WithMessage(err, "getDeployConfig")
-	}
-
-	// Gate on the IP key: deploy-config entries written before the AgentID
-	// was recorded (or entries whose ID is unknown here) must still be
-	// removable, otherwise the orphan entry leaks into upgrade plans.
-	if deployConfig.Agents.Exists(nodeIP) {
-		err = r.updateDeployConfigAgents(nodeIP, nil, "del")
-		if err != nil {
-			logger.Errorf("add agent ip to deploy config failed: %v", err)
-			return err
-		}
-	}
-
-	return nil
+		return nil
+	}, func() error { return bootstrap.RemoveAgent(ssh, nodeIP, "") })
 }
 
-func (r *Kubeadm) getDeployConfig() (*options.DeployConfig, error) {
-	configMap, err := r.Operator.ConfigmapLister.Get("deploy-config")
+func (r *Kubeadm) loadInventory() (*options.Deployment, error) {
+	cm, err := r.Operator.ConfigmapLister.Get(membership.DefaultsName)
 	if err != nil {
 		return nil, err
 	}
-
-	var c options.DeployConfig
-	err = yaml.Unmarshal([]byte(configMap.Data["DeployConfig"]), &c)
+	leases, err := r.Operator.LeaseLister.Leases(membership.Namespace).List(labels.Everything())
 	if err != nil {
 		return nil, err
 	}
-	return &c, nil
+	var servers []membership.Server
+	for _, l := range leases {
+		item, e := membership.Decode(l, time.Now())
+		if e != nil {
+			return nil, e
+		}
+		servers = append(servers, item)
+	}
+	cfg, err := deliveryregistry.LoadServer()
+	if err != nil {
+		return nil, err
+	}
+	plan, err := options.RuntimePlan(cm.Data[membership.DefaultsKey], servers, cfg.Registry)
+	if err == nil && len(plan.APIEndpoints) == 0 {
+		return nil, fmt.Errorf("no ready KC server")
+	}
+	return plan, err
 }
 
 // PreCheck precheck import-cluster
@@ -662,71 +578,19 @@ func (r *Kubeadm) NodeDiff(clu *v1.Cluster) (addNodes []*v1.WorkerNode, delNodes
 	return
 }
 
-func (r *Kubeadm) agentStatus(ip string) (id, region string, active bool) {
-	// check if kc-agent is running
-	ret, err := sshutils.SSHCmdWithSudo(r.ssh(), ip,
-		"systemctl --all --type service | grep kc-agent | grep running | wc -l")
+func (r *Kubeadm) replaceIDToIP(no *v1.WorkerNode) error {
+	if net.ParseIP(no.ID) == nil {
+		return nil
+	}
+	meta, err := bootstrap.InstalledAgent(r.ssh(), no.ID, filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath))
 	if err != nil {
-		logger.Warnf("check node %s failed: %s", ip, err.Error())
-		return "", "", false
+		return err
 	}
-	if ret.StdoutToString("") == "0" {
-		logger.Debugf("kc-agent service not exist on %s", ip)
-		return "", "", false
+	if meta.AgentID == "" {
+		return fmt.Errorf("missing agent on %s", no.ID)
 	}
-
-	ret, err = sshutils.SSHCmdWithSudo(r.ssh(), ip,
-		"cat /etc/kubeclipper-agent/kubeclipper-agent.yaml")
-	if err != nil {
-		logger.Warnf("check node %s failed: %s", ip, err.Error())
-		return "", "", true
-	}
-
-	agentConf, err := agentconfig.LoadFromBytes([]byte(ret.Stdout))
-	if err != nil {
-		logger.Warnf("node(%s) agent agentConf unmarshal failed: %s", ip, err.Error())
-		return "", "", true
-	}
-
-	return agentConf.AgentID, agentConf.Metadata.Region, true
-}
-
-func (r *Kubeadm) updateDeployConfigAgents(ip string, meta *options.Metadata, action string) error {
-	deploy, err := r.Operator.ConfigmapLister.Get(constatns.DeployConfigConfigMapName)
-	if err != nil {
-		return fmt.Errorf("get deploy config failed: %v", err)
-	}
-	confString := deploy.Data[constatns.DeployConfigConfigMapKey]
-	deployConfig := &options.DeployConfig{}
-	err = yaml.Unmarshal([]byte(confString), deployConfig)
-	if err != nil {
-		return fmt.Errorf("deploy-config unmarshal failed: %v", err)
-	}
-
-	switch action {
-	case "add":
-		deployConfig.Agents.Add(ip, *meta)
-	case "del":
-		deployConfig.Agents.DeleteByIP(ip)
-	}
-
-	dcData, err := yaml.Marshal(deployConfig)
-	if err != nil {
-		return fmt.Errorf("deploy config marshal failed: %v", err)
-	}
-	deploy.Data[constatns.DeployConfigConfigMapKey] = string(dcData)
-	_, err = r.Operator.ConfigmapWriter.UpdateConfigMap(context.TODO(), deploy)
-	return err
-}
-
-func (r *Kubeadm) replaceIDToIP(no *v1.WorkerNode) {
-	address := net.ParseIP(no.ID)
-	if address != nil {
-		remoteID, _, _ := r.agentStatus(no.ID)
-		if remoteID != "" {
-			no.ID = remoteID
-		}
-	}
+	no.ID = meta.AgentID
+	return nil
 }
 
 func (r *Kubeadm) clusterAddon(ctx context.Context, action v1.StepAction) error {

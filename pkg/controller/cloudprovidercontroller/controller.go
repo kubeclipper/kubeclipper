@@ -82,6 +82,7 @@ type CloudProviderReconciler struct {
 	NodeLister listerv1.NodeLister
 	NodeWriter cluster.NodeWriter
 
+	LeaseLister     listerv1.LeaseLister
 	ConfigmapLister listerv1.ConfigMapLister
 	ConfigmapWriter core.ConfigMapWriter
 }
@@ -95,6 +96,7 @@ func (r *CloudProviderReconciler) toOperator() clustermanage.Operator {
 		CloudProviderWriter: r.CloudProviderWriter,
 		NodeLister:          r.NodeLister,
 		NodeWriter:          r.NodeWriter,
+		LeaseLister:         r.LeaseLister,
 		ConfigmapLister:     r.ConfigmapLister,
 		ConfigmapWriter:     r.ConfigmapWriter,
 	}

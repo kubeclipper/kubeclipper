@@ -109,3 +109,15 @@ func (l *leaseOperator) UpdateLease(ctx context.Context, lease *coordinationv1.L
 	}
 	return obj.(*coordinationv1.Lease), nil
 }
+
+// DeleteBound removes only the incarnation observed by the caller.
+func (l *leaseOperator) DeleteBound(ctx context.Context, obj *coordinationv1.Lease) error {
+	ctx = genericapirequest.WithNamespace(ctx, obj.Namespace)
+	_, _, err := l.storage.Delete(
+		ctx,
+		obj.Name,
+		rest.ValidateAllObjectFunc,
+		&metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &obj.UID, ResourceVersion: &obj.ResourceVersion}},
+	)
+	return err
+}

@@ -44,7 +44,7 @@ var _ = ginkgo.Describe("[OCI-Doctor] [Serial]", func() {
 		hasClientCredentials := auth.ClientCertificate != "" || len(auth.ClientCertificateData) != 0 || auth.ClientKey != "" || len(auth.ClientKeyData) != 0
 		Expect(hasToken && !hasClientCredentials).To(BeTrue(), "use a bearer-only context obtained via kcctl login")
 
-		deployed, err := deploy.GetDeployConfig(ctx, f.Client, false)
+		deployed, err := deploy.LoadInventory(ctx, f.Client)
 		Expect(err).NotTo(HaveOccurred(), "read the real deployment configuration")
 		Expect(deployed.ServerIPs).To(HaveLen(1))
 		Expect(deployed.EtcdConfig).NotTo(BeNil())

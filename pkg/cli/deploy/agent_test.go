@@ -25,104 +25,22 @@ import (
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 )
 
-func TestBuildAgentRegionPrinter(t *testing.T) {
-	// agents:=[]string{"192.168.1.1"}
-	// agents := []string{"192.168.1.1,192.168.1.2"}
-	// agents := []string{"192.168.1.1,192.168.1.2-"} // invalid
-	// agents := []string{"192.168.1.1,192.168.1.2,192.168.1.3-192.168.1.10"}
-	// agents := []string{"192.168.1.1-192.168.1.10"}
-	// agents := []string{"us-west-1:192.168.1.1-192.168.1.10"}
-	// agents := []string{"us-west-1:192.168.1.1,192.168.1.2"}
-	// agents := []string{"us-west-1:192.168.10.210,192.168.10.75,192.168.10.206"}
-	// agents := []string{"us-west-1:192.168.1.1,192.168.1.2,192.168.1.3-192.168.1.10"}
-	// agents := []string{"us-west-1:192.168.1.1,192.168.1.2,192.168.1.3-192.168.1.10", "us-west-2:192.168.1.11,192.168.1.12,192.168.1.13-192.168.1.20"}
-	agents := []string{"1.1.1.1-1.1.1.10", "us-west-1:192.168.1.1,192.168.1.2,192.168.1.3-192.168.1.10", "us-west-2:192.168.1.11,192.168.1.12,192.168.1.13-192.168.1.20"}
-	m, err := BuildAgentRegion(agents, "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Logf("ips:%#v", m.ListIP())
-	t.Logf("ips:%#v", m)
-	// t.Logf("region:%#v", set.List())
-}
-
-func TestBuildAgentRegion(t *testing.T) {
-	type args struct {
-		agentRegions  []string
-		defaultRegion string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    options.AgentRegions
-		wantErr bool
-	}{
-		{"1", args{agentRegions: []string{"192.168.1.1"}, defaultRegion: "default"},
-			map[string][]string{"default": {"192.168.1.1"}}, false},
-		{"2", args{agentRegions: []string{"192.168.1.1,192.168.1.2"}, defaultRegion: "default"},
-			map[string][]string{"default": {"192.168.1.1", "192.168.1.2"}}, false},
-		{"3", args{agentRegions: []string{"192.168.1.1-192.168.1.3"}, defaultRegion: "default"},
-			map[string][]string{"default": {"192.168.1.1", "192.168.1.2", "192.168.1.3"}}, false},
-		{"4", args{agentRegions: []string{"us-west-1:192.168.1.1-192.168.1.3"}, defaultRegion: "default"},
-			map[string][]string{"us-west-1": {"192.168.1.1", "192.168.1.2", "192.168.1.3"}}, false},
-		{"5", args{agentRegions: []string{"192.168.1.1,192.168.1.2-"}, defaultRegion: "default"}, nil, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := BuildAgentRegion(tt.args.agentRegions, tt.args.defaultRegion)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("BuildAgentRegion() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("BuildAgentRegion() got = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestBuildFIP(t *testing.T) {
-	type args struct {
-		fips []string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    options.FIPs
-		wantErr bool
-	}{
-		{
-			name: "1",
-			args: args{fips: []string{
-				"192.168.1.1:1.1.1.1",
-				"192.168.1.2:2.2.2.2",
-				"192.168.1.3:3.3.3.3"}},
-			want: options.FIPs{
-				"192.168.1.1": "1.1.1.1",
-				"192.168.1.2": "2.2.2.2",
-				"192.168.1.3": "3.3.3.3"},
-			wantErr: false,
-		},
-		{
-			name: "2",
-			args: args{fips: []string{
-				"192.168.1.3:3.3.3.333"}},
-			want:    nil,
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := BuildFIP(tt.args.fips)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("BuildFIP() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("BuildFIP() got = %v, want %v", got, tt.want)
-			}
-		})
+func TestAgentFlagsRejectInvalidMappings(t *testing.T) {
+	for _, flags := range []AgentFlags{
+		{Hosts: []string{"192.0.2.1-"}},
+		{Hosts: []string{"192.0.2.3-192.0.2.1"}},
+		{Hosts: []string{"a:192.0.2.1", "b:192.0.2.1"}},
+		{Hosts: []string{"192.0.2.1"}, FloatIPs: []string{"192.0.2.1:invalid"}},
+		{Hosts: []string{"192.0.2.1"}, FloatIPs: []string{"192.0.2.2:192.0.2.3"}},
+		{Hosts: []string{"192.0.2.1"}, FloatIPs: []string{"192.0.2.1:192.0.2.3", "192.0.2.1:192.0.2.4"}},
+		{Hosts: []string{"192.0.2.1"}, LogPorts: []string{"192.0.2.2:80"}},
+		{Hosts: []string{"192.0.2.1"}, LogPorts: []string{"192.0.2.1:0"}},
+		{Hosts: []string{"192.0.2.1"}, LogPorts: []string{"192.0.2.1:65536"}},
+		{Hosts: []string{"192.0.2.1"}, LogPorts: []string{"192.0.2.1:80", "192.0.2.1:81"}},
+	} {
+		if _, err := flags.Parse("default"); err == nil {
+			t.Errorf("accepted invalid flags: %+v", flags)
+		}
 	}
 }
 
@@ -141,7 +59,9 @@ func TestBuildAgent(t *testing.T) {
 		"192.168.1.3": options.Metadata{Region: "us-west-1", FloatIP: "3.3.3.3"},
 		"192.168.1.4": options.Metadata{Region: "us-west-1"},
 	}
-	agent, err := BuildAgent(agentRegions, fips, defaultRegion)
+	flags := AgentFlags{Hosts: append(agentRegions, "192.0.2.1"), FloatIPs: fips, LogPorts: []string{"192.0.2.1:1234"}}
+	want["192.0.2.1"] = options.Metadata{Region: defaultRegion, AgentLogPort: 1234}
+	agent, err := flags.Parse(defaultRegion)
 	if err != nil {
 		t.Fatal(err)
 	}

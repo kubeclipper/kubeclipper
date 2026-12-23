@@ -67,7 +67,7 @@ func (s *SSH) ValidateTarget(host string) error {
 		return nil
 	}
 	if !s.HasCredentials() {
-		return fmt.Errorf("node %s requires SSH credentials (use --pk-file or --passwd)", host)
+		return fmt.Errorf("node %s requires SSH credentials (use --ssh-key-file, --ssh-password or ~/.kc/ssh.yaml)", host)
 	}
 	_, port, err := net.SplitHostPort(s.addrReformat(host))
 	n, parseErr := strconv.Atoi(port)

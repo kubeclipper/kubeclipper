@@ -25,8 +25,8 @@ var _ = ginkgo.Describe("[OCI-PlatformSSH] [Serial]", func() {
 		revision := os.Getenv("KC_E2E_BACKEND_REVISION")
 		Expect(revision).To(MatchRegexp("^[0-9a-f]{40}$"))
 
-		var key, password options.DeployConfig
-		read := func(variable string, config *options.DeployConfig) []byte {
+		key, password := *options.NewDeployOptions(), *options.NewDeployOptions()
+		read := func(variable string, config *options.Deployment) {
 			data, err := os.ReadFile(os.Getenv(variable))
 			Expect(err == nil).To(BeTrue(), "provide the dedicated fixture file in %s", variable)
 			Expect(yaml.Unmarshal(data, config) == nil).To(BeTrue(), "%s must be valid deploy YAML", variable)
@@ -35,10 +35,9 @@ var _ = ginkgo.Describe("[OCI-PlatformSSH] [Serial]", func() {
 			Expect(config.Agents.ListIP()).To(Equal(config.ServerIPs))
 			Expect(config.SSHConfig).NotTo(BeNil())
 			Expect(config.PackageRegistry).NotTo(BeEmpty())
-			return data
 		}
-		keyData := read("KC_E2E_PLATFORM_SSH_KEY_CONFIG", &key)
-		passwordData := read("KC_E2E_PLATFORM_SSH_PASSWORD_CONFIG", &password)
+		read("KC_E2E_PLATFORM_SSH_KEY_CONFIG", &key)
+		read("KC_E2E_PLATFORM_SSH_PASSWORD_CONFIG", &password)
 		Expect(key.SSHConfig.PkFile).To(BeAnExistingFile())
 		Expect(key.SSHConfig.Password == "").To(BeTrue(), "the key variant must authenticate with its key")
 		Expect(password.SSHConfig.User).NotTo(BeEmpty())
@@ -49,13 +48,13 @@ var _ = ginkgo.Describe("[OCI-PlatformSSH] [Serial]", func() {
 		Expect(password.SSHConfig.Port).NotTo(Equal(22))
 
 		ginkgo.By("Deploying and cleaning the isolated platform using an SSH key")
-		checkOCIPlatformSSH(key, keyData, revision)
+		checkOCIPlatformSSH(&key, revision)
 		ginkgo.By("Deploying and cleaning with a non-root account, password sudo, and a custom SSH port")
-		checkOCIPlatformSSH(password, passwordData, revision)
+		checkOCIPlatformSSH(&password, revision)
 	})
 })
 
-func checkOCIPlatformSSH(input options.DeployConfig, data []byte, revision string) {
+func checkOCIPlatformSSH(input *options.Deployment, revision string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 23*time.Minute)
 	defer cancel()
 	server := input.ServerIPs[0]
@@ -64,8 +63,6 @@ func checkOCIPlatformSSH(input options.DeployConfig, data []byte, revision strin
 	home, err := os.MkdirTemp("", "kc-e2e-platform-ssh-")
 	Expect(err).NotTo(HaveOccurred())
 	defer os.RemoveAll(home)
-	configPath := filepath.Join(home, "deploy.yaml")
-	Expect(os.WriteFile(configPath, data, 0600)).To(Succeed())
 	run := func(timeout time.Duration, args ...string) (string, error) {
 		call, done := context.WithTimeout(ctx, timeout)
 		defer done()
@@ -74,7 +71,7 @@ func checkOCIPlatformSSH(input options.DeployConfig, data []byte, revision strin
 		output, err := command.CombinedOutput()
 		return string(output), err
 	}
-	_, err = run(16*time.Minute, "deploy", "--deploy-config", configPath, "-y")
+	_, err = run(sshDeployBudget, platformDeployArgs(input, home)...)
 	Expect(err).NotTo(HaveOccurred(), "kcctl deploy failed for SSH user %s on port %d", input.SSHConfig.User, input.SSHConfig.Port)
 	cfg, err := cliconfig.TryLoadFromFile(filepath.Join(home, options.DefaultPath, options.DefaultConfig))
 	Expect(err).NotTo(HaveOccurred())
@@ -84,7 +81,7 @@ func checkOCIPlatformSSH(input options.DeployConfig, data []byte, revision strin
 	Expect(err).NotTo(HaveOccurred())
 	Expect(info.GitCommit).To(Equal(revision))
 	Expect(client.Healthz(ctx)).To(Succeed())
-	baseline, err := deploy.GetDeployConfig(ctx, client, false)
+	baseline, err := deploy.LoadInventory(ctx, client)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(baseline.ServerIPs).To(Equal(input.ServerIPs))
 	agent := waitForOCIDrainAgent(ctx, client, baseline.Agents[server].AgentID)

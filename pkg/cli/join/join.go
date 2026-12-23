@@ -20,18 +20,13 @@ package join
 
 import (
 	"context"
-	"crypto/x509"
 	"fmt"
-	"net"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+	"time"
 
-	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v2"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
@@ -43,37 +38,41 @@ import (
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
-	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
 const (
-	longDescription = `Add one or more agents to an existing KubeClipper platform over SSH.
+	longDescription = `Add agents or servers to an existing KubeClipper platform over SSH.
+Use --agent with an SSH address, or --server with a new server address.
+Agent previews read the platform only. Server previews also check SSH and etcd.
+A server change requires trusted etcd client certificates on this machine.
 ` + options.AgentNetworkHelp + `
-Both rules inherit the saved platform settings from the deploy-config ConfigMap.
+Both rules inherit the saved platform settings from kubeclipper-config.
 If unset there, the agent uses first-found and Kubernetes follows the agent.
-Overrides apply only to this join. Flags take precedence over --join-config.`
-	joinExample = `  # Add two agents using the saved network and SSH settings
+Overrides apply only to this join.`
+	joinExample = `  # Check expansion from one to three servers
+  kcctl join --server 192.168.10.121,192.168.10.122 --dry-run
+
+  # Preview the effective IP rules for a new agent without connecting over SSH
+  kcctl join --agent 192.168.10.123 --dry-run
+
+  # Add two agents using the saved network and SSH settings
   kcctl join --agent 192.168.10.123,192.168.10.124
 
   # Use a private key and assign a region
   kcctl join --agent us-west-1:192.168.10.123 --ssh-key-file ~/.ssh/id_rsa
 
   # Report a management IP and use a separate network for Kubernetes
-  kcctl join --agent 192.168.10.124 --ip-detect 'interface=^ens160$' --node-ip-detect 'cidr=10.20.0.0/16'
-
-  # Add agents from a file with per-node settings
-  kcctl join --join-config join-config.yaml`
+  kcctl join --agent 192.168.10.124 --ip-detect 'interface=^ens160$' --node-ip-detect 'cidr=10.20.0.0/16'`
 )
 
 type JoinOptions struct {
 	options.IOStreams
-	deployConfig *options.DeployConfig
-	cliOpts      *options.CliOptions
-	client       *kc.Client
+	deployment *options.Deployment
+	cliOpts    *options.CliOptions
+	client     *kc.Client
 
-	agents       []string // user input agents,maybe with region,need to parse.
-	floatIPs     []string // format: ip:floatIP,e.g. 192.168.10.11:172.20.149.199
+	agentFlags   deploy.AgentFlags
 	ipDetect     string
 	nodeIPDetect string
 	parseAgent   options.Agents
@@ -82,46 +81,65 @@ type JoinOptions struct {
 	sshFlags  options.SSHFlags
 	targets   map[string]*sshutils.SSH
 
-	joinConfigPath string
-
 	packageRegistry       string
 	packageRegistryFiles  deliveryregistry.FileOptions
 	packageRegistryConfig *deliveryregistry.Config
 }
 
-type JoinConfig struct {
-	Agents                       options.Agents `json:"agents,omitempty"          yaml:"agents,omitempty"`
-	IPDetect                     string         `json:"ipDetect,omitempty"        yaml:"ipDetect,omitempty"`
-	NodeIPDetect                 string         `json:"nodeIPDetect,omitempty"    yaml:"nodeIPDetect,omitempty"`
-	PackageRegistry              string         `json:"packageRegistry,omitempty" yaml:"packageRegistry,omitempty"`
-	PackageRegistryScheme        string         `json:"packageRegistryScheme,omitempty" yaml:"packageRegistryScheme,omitempty"`
-	PackageRegistryUsername      string         `json:"packageRegistryUsername,omitempty" yaml:"packageRegistryUsername,omitempty"`
-	PackageRegistryPasswordFile  string         `json:"packageRegistryPasswordFile,omitempty" yaml:"packageRegistryPasswordFile,omitempty"`
-	PackageRegistryCAFile        string         `json:"packageRegistryCAFile,omitempty" yaml:"packageRegistryCAFile,omitempty"`
-	PackageRegistrySkipTLSVerify bool           `json:"packageRegistrySkipTLSVerify,omitempty" yaml:"packageRegistrySkipTLSVerify,omitempty"`
-	SSHConfig                    *sshutils.SSH  `json:"ssh,omitempty"             yaml:"ssh,omitempty"`
-}
-
 func NewJoinOptions(streams options.IOStreams) *JoinOptions {
 	return &JoinOptions{
-		cliOpts:      options.NewCliOptions(),
-		IOStreams:    streams,
-		deployConfig: options.NewDeployOptions(),
-		sshConfig:    sshutils.NewSSH(),
+		cliOpts:    options.NewCliOptions(),
+		IOStreams:  streams,
+		deployment: options.NewDeployOptions(),
+		sshConfig:  sshutils.NewSSH(),
 	}
 }
 
 func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 	o := NewJoinOptions(streams)
+	var change deploy.ServerChange
 	cmd := &cobra.Command{
-		Use:                   "join (--agent IP[,IP...] | --join-config FILE) [flags]",
+		Use:                   "join (--agent IP[,IP...] | --server IP[,IP...]) [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "Add agents to an existing platform",
+		Short:                 "Add agents or servers to an existing platform",
 		Long:                  longDescription,
 		Example:               joinExample,
 		Args:                  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("server") {
+				if cmd.Flags().Changed("package-registry") {
+					return fmt.Errorf("server joins inherit the platform package registry. Omit --package-registry")
+				}
+				for _, name := range []string{"agent", "agent-log-port", "float-ip", "ip-detect", "node-ip-detect"} {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--server cannot be combined with --%s", name)
+					}
+				}
+				return change.Run(cmd.Context(), o.cliOpts, o.sshFlags, streams)
+			}
 			if err := o.Complete(); err != nil {
+				return err
+			}
+			if change.DryRun {
+				out := cmd.OutOrStdout()
+				fmt.Fprintln(out, "Agent join preview (platform inventory only, no host or registry probes)")
+				for _, h := range o.parseAgent.ListIP() {
+					fmt.Fprint(out, h)
+					deploy.PrintAgentSettings(out, o.parseAgent[h])
+					if m, known := o.deployment.Agents[h]; known {
+						fmt.Fprintf(out, "  registered ID=%s (retry verifies installed identity and reuses existing settings)", m.AgentID)
+					}
+					fmt.Fprintln(out)
+				}
+				nodeRule := o.nodeIPDetect
+				if !cmd.Flags().Changed("node-ip-detect") && o.deployment.NodeIPDetect == "" {
+					nodeRule = ""
+				}
+				deploy.PrintNetwork(out, o.ipDetect, nodeRule)
+				fmt.Fprintf(out, "Package registry %s\n", o.deployment.PackageRegistry)
+				return nil
+			}
+			if err := o.resolveAccess(); err != nil {
 				return err
 			}
 			if err := o.ValidateArgs(cmd); err != nil {
@@ -130,68 +148,24 @@ func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 			if err := o.preCheck(); err != nil {
 				return err
 			}
-			return o.RunJoinFunc()
+			return o.runJoinAgentNode()
 		},
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
-	options.AddAgentFlags(cmd.Flags(), &o.agents, &o.floatIPs, &o.ipDetect, &o.nodeIPDetect)
+	o.agentFlags.AddFlags(cmd.Flags(), &o.ipDetect, &o.nodeIPDetect)
 	cmd.Flags().StringVar(&o.packageRegistry, "package-registry", "", "OCI package registry (inherits the deployment setting)")
 	options.AddPackageRegistryFlags(cmd.Flags(), &o.packageRegistryFiles)
-	cmd.Flags().StringVar(&o.joinConfigPath, "join-config", "", "YAML file defining agents and their node settings")
 
 	o.sshFlags.AddFlags(cmd.Flags())
+	change.Flags(cmd, false, &o.packageRegistryFiles)
 	return cmd
-}
-
-func readJoinConfig(path string) (*JoinConfig, error) {
-	joinConfig := &JoinConfig{}
-	fData, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	err = yaml.Unmarshal(fData, joinConfig)
-	return joinConfig, err
 }
 
 func (c *JoinOptions) Complete() error {
 	var err error
-	var joinSSH *sshutils.SSH
-	if c.joinConfigPath != "" {
-		joinConfig, err := readJoinConfig(c.joinConfigPath)
-		if err != nil {
-			return err
-		}
-		if len(joinConfig.Agents) == 0 {
-			return fmt.Errorf("join-config must specify at least one agent node")
-		}
-		if joinConfig.Agents != nil {
-			c.parseAgent = joinConfig.Agents
-		}
-		if c.ipDetect == "" {
-			c.ipDetect = joinConfig.IPDetect
-		}
-		if c.nodeIPDetect == "" {
-			c.nodeIPDetect = joinConfig.NodeIPDetect
-		}
-		if joinConfig.PackageRegistry != "" {
-			c.packageRegistry = joinConfig.PackageRegistry
-		}
-		c.packageRegistryFiles = deliveryregistry.FileOptions{
-			Scheme:        joinConfig.PackageRegistryScheme,
-			Username:      joinConfig.PackageRegistryUsername,
-			PasswordFile:  joinConfig.PackageRegistryPasswordFile,
-			CAFile:        joinConfig.PackageRegistryCAFile,
-			SkipTLSVerify: joinConfig.PackageRegistrySkipTLSVerify,
-		}
-		if joinConfig.SSHConfig != nil {
-			joinSSH = joinConfig.SSHConfig
-		}
-	} else {
-		if c.parseAgent, err = deploy.BuildAgent(c.agents, c.floatIPs, c.deployConfig.DefaultRegion); err != nil {
-			return err
-		}
+	if len(c.agentFlags.Hosts) == 0 {
+		return fmt.Errorf("specify --agent IP or --server IP. Run kcctl join --help for examples")
 	}
-
 	if validationErr := autodetection.ValidateAgentMethods(c.ipDetect, c.nodeIPDetect); validationErr != nil {
 		return validationErr
 	}
@@ -202,23 +176,25 @@ func (c *JoinOptions) Complete() error {
 	if err != nil {
 		return err
 	}
-	// deploy config Complete
-	c.deployConfig, err = deploy.GetDeployConfig(context.Background(), c.client, false)
+	c.deployment, _, err = deploy.LoadInventoryWithNodes(context.Background(), c.client)
 	if err != nil {
-		return errors.WithMessage(err, "get online deploy-config failed")
+		return errors.WithMessage(err, "read platform inventory")
 	}
-	if strings.TrimSpace(c.deployConfig.TempDir) == "" {
-		c.deployConfig.TempDir = config.DefaultPkgPath
+	c.parseAgent, err = c.agentFlags.Parse(c.deployment.DefaultRegion)
+	if err != nil {
+		return err
+	}
+	if len(c.deployment.APIEndpoints) == 0 {
+		return fmt.Errorf("no ready server endpoints")
+	}
+	if strings.TrimSpace(c.deployment.TempDir) == "" {
+		c.deployment.TempDir = config.DefaultPkgPath
 	}
 	if c.packageRegistry != "" {
-		c.deployConfig.PackageRegistry = c.packageRegistry
+		c.deployment.PackageRegistry = c.packageRegistry
 	}
-	if c.deployConfig.PackageRegistry != "" {
-		if c.packageRegistryFiles.Specified() {
-			c.packageRegistryConfig, err = c.packageRegistryFiles.Resolve(c.deployConfig.PackageRegistry)
-		} else {
-			c.packageRegistryConfig, err = deliveryregistry.Resolve(c.deployConfig.PackageRegistry)
-		}
+	if c.deployment.PackageRegistry != "" {
+		c.packageRegistryConfig, err = options.ResolvePackageRegistry(c.deployment.PackageRegistry, &c.packageRegistryFiles)
 		if err != nil {
 			return err
 		}
@@ -226,18 +202,18 @@ func (c *JoinOptions) Complete() error {
 	if networkErr := c.resolveNetwork(); networkErr != nil {
 		return networkErr
 	}
-	return c.resolveAccess(joinSSH)
+	return nil
 }
 
 func (c *JoinOptions) resolveNetwork() error {
 	if c.ipDetect == "" {
-		c.ipDetect = c.deployConfig.IPDetect
+		c.ipDetect = c.deployment.IPDetect
 	}
 	if c.ipDetect == "" {
 		c.ipDetect = autodetection.MethodFirst
 	}
 	if c.nodeIPDetect == "" {
-		c.nodeIPDetect = c.deployConfig.NodeIPDetect
+		c.nodeIPDetect = c.deployment.NodeIPDetect
 	}
 	if c.nodeIPDetect == "" {
 		c.nodeIPDetect = c.ipDetect
@@ -245,15 +221,15 @@ func (c *JoinOptions) resolveNetwork() error {
 	return autodetection.ValidateAgentMethods(c.ipDetect, c.nodeIPDetect)
 }
 
-// Render join overrides on a copy. UpdateDeployConfig persists the original defaults.
-func (c *JoinOptions) agentConfig(metadata options.Metadata) (string, error) {
-	cfg := *c.deployConfig
+// Render per-join overrides without mutating the shared defaults.
+func (c *JoinOptions) agentDeployment() *options.Deployment {
+	cfg := *c.deployment
 	cfg.IPDetect, cfg.NodeIPDetect = c.ipDetect, c.nodeIPDetect
-	return cfg.GetKcAgentConfigTemplateContent(metadata)
+	return &cfg
 }
 
-func (c *JoinOptions) resolveAccess(joinSSH *sshutils.SSH) error {
-	targets, err := c.sshFlags.Targets(c.parseAgent.ListIP(), joinSSH, false)
+func (c *JoinOptions) resolveAccess() error {
+	targets, err := c.sshFlags.ValidatedTargets(c.parseAgent.ListIP(), nil, false)
 	if err != nil {
 		return err
 	}
@@ -264,10 +240,13 @@ func (c *JoinOptions) resolveAccess(joinSSH *sshutils.SSH) error {
 
 func (c *JoinOptions) preCheck() error {
 	hosts := c.parseAgent.ListIP()
-	if err := sudo.PreCheckError("sudo", c.sshConfig, c.IOStreams, hosts); err != nil {
+	if err := sudo.CheckHosts(hosts, c.targets, c.IOStreams, sshutils.SSHCmdWithSudo); err != nil {
 		return err
 	}
 	err := sshutils.RunOnHosts("join preflight", hosts, func(host string) error {
+		if m, e := c.installed(host); e != nil || m.AgentID != "" {
+			return e
+		}
 		if err := deploy.PrecheckServiceFunc("kc-agent")(c.sshConfig, host); err != nil {
 			return err
 		}
@@ -285,37 +264,16 @@ func (c *JoinOptions) preCheck() error {
 
 func (c *JoinOptions) ValidateArgs(cmd *cobra.Command) error {
 	for host := range c.parseAgent {
-		if c.deployConfig.Agents.Exists(host) {
-			return fmt.Errorf("agent %s already deployed", host)
-		}
-		if !c.sshConfig.ForHost(host).HasCredentials() {
-			return utils.UsageErrorf(cmd, "joining %s requires SSH credentials: use --ssh-key-file or --ssh-password", host)
+		if c.deployment.Agents.Exists(host) && c.deployment.Agents[host].AgentID == "" {
+			return fmt.Errorf("ambiguous agent management address %s", host)
 		}
 		if strings.TrimSpace(host) == "" {
 			return fmt.Errorf("empty agent address")
 		}
 	}
-	if len(c.parseAgent) == 0 {
-		return utils.UsageErrorf(cmd, "specify at least one agent with --agent or --join-config")
+	if c.deployment.PackageRegistry == "" {
+		return utils.UsageErrorf(cmd, "joining an agent requires a package registry")
 	}
-	if len(c.deployConfig.ServerIPs) == 0 {
-		return utils.UsageErrorf(cmd, "no server found in the deployment configuration")
-	}
-	if c.deployConfig.PackageRegistry == "" {
-		return utils.UsageErrorf(cmd, "join an agent node requires packageRegistry in deploy-config")
-	}
-	return nil
-}
-
-func (c *JoinOptions) RunJoinFunc() error {
-	return c.RunJoinNode()
-}
-
-func (c *JoinOptions) RunJoinNode() error {
-	if err := c.runJoinAgentNode(); err != nil {
-		return fmt.Errorf("join agent node failed: %s", err.Error())
-	}
-
 	return nil
 }
 
@@ -327,123 +285,33 @@ func (c *JoinOptions) runJoinAgentNode() error {
 	if strings.TrimSpace(serverVersion.GitVersion) == "" {
 		return fmt.Errorf("running server has no package version")
 	}
-	hosts := c.parseAgent.ListIP()
-	sort.Strings(hosts)
-	for _, ip := range hosts {
-		metadata := c.parseAgent[ip]
-		metadata.AgentID = uuid.New().String()
-
-		c.parseAgent[ip] = metadata
-		if err := c.agentNodeFiles(ip, metadata, serverVersion.GitVersion); err != nil {
-			return err
-		}
-		if err := c.enableAgent(ip, metadata); err != nil {
+	for _, ip := range c.parseAgent.ListIP() {
+		if err := c.installOrResume(ip, serverVersion.GitVersion, c.parseAgent[ip]); err != nil {
 			return err
 		}
 		// Keep access information for successful nodes even if a later join fails.
 		saveErr := options.SaveSSH([]string{ip}, c.targets)
-		if err := deploy.UpdateDeployConfig(context.Background(), c.client, c.deployConfig, true); err != nil {
-			if saveErr != nil {
-				return fmt.Errorf("agent %s joined, but saving local SSH configuration failed: %w, updating deploy-config failed: %w", ip, saveErr, err)
-			}
-			return fmt.Errorf("agent %s joined, but updating deploy-config failed: %w", ip, err)
-		}
+
 		if saveErr != nil {
 			return fmt.Errorf("agent %s joined, but saving local SSH configuration failed: %w", ip, saveErr)
 		}
 	}
-	logger.Info("agent node join completed. show command: 'kcctl get node'")
+	logger.Info("agent node join completed. Check registration with kcctl get nodes")
 	return nil
 }
 
 func (c *JoinOptions) agentNodeFiles(node string, metadata options.Metadata, version string) error {
-	if err := bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
-		Registry:       c.deployConfig.PackageRegistry,
-		Arch:           bootstrap.RuntimeArch(),
-		ServerVersion:  version,
-		SSH:            c.sshConfig,
-		Hosts:          []string{node},
-		NeedAgent:      false,
-		RegistryConfig: c.packageRegistryConfig,
-		RemoteTempDir:  c.deployConfig.TempDir,
-	}); err != nil {
-		return errors.Wrap(err, "install bootstrap agent from registry")
-	}
-	if err := deploy.InstallPackageRegistryConfig(
-		c.sshConfig, []string{node}, c.packageRegistryConfig, deliveryregistry.AgentConfigPath, c.deployConfig.TempDir,
-	); err != nil {
-		return errors.Wrap(err, "install package registry config")
-	}
-	err := c.sendCerts(node, metadata.AgentID)
-	if err != nil {
-		return err
-	}
-	agentConfig, err := c.agentConfig(metadata)
-	if err != nil {
-		return err
-	}
-	if err := sshutils.InstallConfig(c.sshConfig, node, "/etc/kubeclipper-agent/kubeclipper-agent.yaml", agentConfig); err != nil {
-		return err
-	}
-	return nil
+	caPath := filepath.Join(options.HomeDIR, options.DefaultPath, options.DefaultCaPath)
+	return bootstrap.StageAgent(context.Background(), c.sshConfig, node, version, caPath,
+		c.agentDeployment(), metadata, c.packageRegistryConfig)
 }
 
 func (c *JoinOptions) enableAgent(node string, metadata options.Metadata) error {
-	if err := utils.PrepareService(c.sshConfig, node, "kc-agent", config.KcAgentService, true); err != nil {
+	started := time.Now()
+	if err := deploy.StartAgent(c.sshConfig, node, metadata, c.deployment.KCServerHealthCheckTimeout); err != nil {
 		return err
 	}
-	port, err := metadata.LogPort()
-	if err != nil {
-		return err
-	}
-	if err := utils.WaitAgent(c.sshConfig, node, port, c.deployConfig.KCServerHealthCheckTimeout); err != nil {
-		return fmt.Errorf("check journalctl -u kc-agent on %s: %w", node, err)
-	}
-	// add deploy-config
-	if c.deployConfig.Agents == nil {
-		c.deployConfig.Agents = make(options.Agents)
-	}
-	c.deployConfig.Agents.Add(node, metadata)
-	return nil
-}
-
-func (c *JoinOptions) sendCerts(ip, agentID string) error {
-	caPath := filepath.Join(options.HomeDIR, options.DefaultPath, options.DefaultCaPath)
-	caConfig := certutils.Config{Path: caPath, BaseName: options.Ca, CommonName: options.Ca}
-	caCert, caKey, err := certutils.LoadCaCertAndKeyFromDisk(caConfig)
-	if err != nil {
-		return fmt.Errorf("load KubeClipper CA: %w", err)
-	}
-	altNames := certutils.AltNames{DNSNames: map[string]string{agentID: agentID}, IPs: map[string]net.IP{}}
-	if parsed := net.ParseIP(ip); parsed != nil {
-		altNames.IPs[parsed.String()] = parsed
-	}
-	certConfig := certutils.Config{
-		Path: filepath.Join(options.HomeDIR, options.DefaultPath, "pki", "agents", agentID), BaseName: "agent",
-		CAName: options.Ca, CommonName: "system:kc-agent:" + agentID, Organization: []string{"system:kc-agents"},
-		Year: 100, AltNames: altNames, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-	}
-	cert, key, err := certutils.NewCaCertAndKeyFromRoot(certConfig, caCert, caKey)
-	if err != nil {
-		return err
-	}
-	if err := certutils.WriteCertAndKey(certConfig.Path, certConfig.BaseName, cert, key); err != nil {
-		return err
-	}
-	destination := filepath.Join(options.DefaultKcAgentConfigPath, options.DefaultAgentPKIPath)
-	sources := []string{
-		filepath.Join(caPath, options.Ca+".crt"),
-		filepath.Join(certConfig.Path, "agent.crt"),
-		filepath.Join(certConfig.Path, "agent.key"),
-	}
-	for _, source := range sources {
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return err
-		}
-		if err := sshutils.InstallConfig(c.sshConfig, ip, filepath.Join(destination, filepath.Base(source)), string(data)); err != nil {
-			return err
-		}
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return deploy.WaitRegistered(ctx, c.client, node, metadata, started)
 }

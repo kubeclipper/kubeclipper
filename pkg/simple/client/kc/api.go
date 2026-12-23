@@ -116,7 +116,14 @@ func (cli *Client) DescribeNode(ctx context.Context, name string) (*NodesList, e
 }
 
 func (cli *Client) DeleteNode(ctx context.Context, name string) error {
-	serverResp, err := cli.delete(ctx, fmt.Sprintf("%s/%s", ListNodesPath, name), nil, nil)
+	return cli.DeleteNodeBound(ctx, name, "")
+}
+func (cli *Client) DeleteNodeBound(ctx context.Context, name, uid string) error {
+	q := url.Values{}
+	if uid != "" {
+		q.Set("uid", uid)
+	}
+	serverResp, err := cli.delete(ctx, fmt.Sprintf("%s/%s", ListNodesPath, name), q, nil)
 	defer ensureReaderClosed(serverResp)
 	return err
 }

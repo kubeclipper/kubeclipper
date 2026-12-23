@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/spf13/cobra"
@@ -38,9 +40,12 @@ import (
 const (
 	tableFormat     = "table"
 	longDescription = `List resources or show one by name. Use the node ID to select a single node.
-Supported types are node, cluster, user, role, configmap and registry.
+Supported types are server, node, cluster, user, role, configmap and registry.
 Node columns are ID, HOSTNAME, REGION, IP, OS/ARCH, CPU and MEM.`
-	getExample = `  # List node IDs and IP addresses
+	getExample = `  # List servers, including hosts without an agent
+  kcctl get servers
+
+  # List node IDs and IP addresses
   kcctl get nodes -c id,ip
 
   # Print one IP per line
@@ -124,6 +129,9 @@ func (l *GetOptions) ValidateArgs(cmd *cobra.Command, args []string) error {
 		return utils.UsageErrorf(cmd, "expected TYPE and at most one NAME")
 	}
 	l.resource = resources.Singular(args[0])
+	if l.resource == "server" && (l.Watch || l.LabelSelector != "" || l.FieldSelector != "") {
+		return fmt.Errorf("server discovery does not support watch or selectors")
+	}
 	if len(args) == 2 {
 		if strings.TrimSpace(args[1]) == "" {
 			return utils.UsageErrorf(cmd, "resource name cannot be empty")
@@ -178,6 +186,18 @@ func (l *GetOptions) runGet(ctx context.Context) error {
 	}
 	if err != nil {
 		return err
+	}
+	if list, ok := result.(*kc.Servers); ok && l.name == "" && l.ErrOut != nil && l.PrintFlags.Format() == tableFormat && !l.noHeaders {
+		steady := true
+		for idx := range list.Items {
+			s := list.Items[idx]
+			if s.Phase != membership.Active {
+				steady = false
+			}
+		}
+		if advice := membership.Advice(len(list.Items)); steady && advice != "" {
+			fmt.Fprintln(l.ErrOut, "Topology advice:", advice)
+		}
 	}
 	if l.Watch {
 		l.trackSnapshot(r, result)

@@ -66,14 +66,12 @@ const KcCaddyTmpl = `{
 			health_interval 10s
 			health_timeout 5s
 			health_status 2xx
-{{- if .TLS }}
 			transport http {
 				tls_trust_pool file {
 					pem_file {{.CACert}}
 				}
 				tls_server_name {{.TLSServerName}}
 			}
-{{- end}}
 		}
 		try_files {path} {path}/ /index.html
 		file_server
@@ -104,7 +102,7 @@ const EtcdConfigTmpl = `name: {{printf "%q" .NodeName}}
 data-dir: {{printf "%q" .DataDIR}}
 initial-cluster: {{printf "%q" .InitialCluster}}
 initial-cluster-token: kc-etcd-cluster
-initial-cluster-state: new
+initial-cluster-state: {{.ClusterState}}
 listen-client-urls: {{printf "%q" .ClientURLs}}
 advertise-client-urls: "https://{{.AdvertiseAddress}}"
 listen-peer-urls: {{printf "%q" .PeerURLs}}
@@ -187,21 +185,14 @@ KillMode=control-group
 [Install]
 WantedBy=multi-user.target`
 
-const KcServerConfigTmpl = `generic:
+const KcServerConfigTmpl = `{{if .ServerID}}serverID: {{printf "%q" .ServerID}}
+{{end}}generic:
   bindAddress: {{.ServerAddress}}
-{{- if .TLS }}
   insecurePort: 0
   securePort: {{.ServerPort}}
   tlsCertFile: "{{.TLSCertFile}}"
   tlsPrivateKey: "{{.TLSPrivateKey}}"
   caCertFile: "{{.CACertFile}}"
-{{- else }}
-  insecurePort: {{.ServerPort}}
-  securePort: 0
-  tlsCertFile: ""
-  tlsPrivateKey: ""
-  caCertFile: ""
-{{- end}}
 authentication:
   authenticateRateLimiterMaxTries: {{.AuthenticateRateLimiterMaxTries}}
   authenticateRateLimiterDuration: {{.AuthenticateRateLimiterDuration}}
@@ -268,6 +259,8 @@ log:
   useLocalTime: true
 apiServer:
   endpoint: {{.APIServerEndpoint}}
+  endpoints:{{range .APIServerEndpoints}}
+  - {{printf "%q" .}}{{end}}
   caFile: {{.APIServerCAFile}}
   certFile: {{.AgentCertFile}}
   keyFile: {{.AgentKeyFile}}

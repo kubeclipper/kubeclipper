@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/platformstatus"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -56,22 +58,25 @@ func checkKCServer(_ context.Context, state *diagnosticState) Component {
 		})
 	}
 
-	if state.deployConfig == nil || state.remote == nil {
+	if state.deployment == nil || state.remote == nil {
 		component.Checks = append(component.Checks, Check{
 			Name: "remote-instances", Status: platformstatus.Skipped,
-			Message: "server SSH checks skipped because deployment configuration is unavailable",
+			Message: "server SSH checks skipped because host inventory is unavailable",
 		})
 		component.Message = statusMessage(statusComponent, "server status unavailable")
 		return component
 	}
 
-	servers := sortedStrings(state.deployConfig.ServerIPs)
+	servers := sortedStrings(state.deployment.ServerIPs)
 	checks := runParallel(servers, func(host string) []Check {
 		return checkServerNode(state, host)
 	})
 	component.Checks = append(component.Checks, checks...)
 	attachServerFailureDetails(state, &component, servers)
 	component.Message = serverSummary(servers, checks, statusComponent)
+	if advice := membership.Advice(len(servers)); advice != "" {
+		component.Message += ". " + advice
+	}
 	return component
 }
 
@@ -82,12 +87,8 @@ func checkServerNode(state *diagnosticState, host string) []Check {
 		return checks
 	}
 
-	scheme := "http"
-	if state.deployConfig.TLS {
-		scheme = "https"
-	}
 	checks = append(checks,
-		state.remote.httpHealth(host, "api-health", fmt.Sprintf("%s://%s/healthz", scheme, endpoint(host, state.deployConfig.ServerPort))),
+		state.remote.httpHealth(host, "api-health", fmt.Sprintf("https://%s/healthz", endpoint(host, state.deployment.ServerPort))),
 	)
 	for i := range checks {
 		if checks[i].Status != platformstatus.Healthy && len(checks[i].Logs) == 0 {
@@ -112,16 +113,16 @@ func checkKCEtcd(_ context.Context, state *diagnosticState) Component {
 			Status: platformstatus.Skipped, Message: "etcd platform status check skipped",
 		})
 	}
-	if state.deployConfig == nil || state.remote == nil {
+	if state.deployment == nil || state.remote == nil {
 		component.Checks = append(component.Checks, Check{
 			Name: "remote-members", Status: platformstatus.Skipped,
-			Message: "etcd SSH checks skipped because deployment configuration is unavailable",
+			Message: "etcd SSH checks skipped because host inventory is unavailable",
 		})
 		component.Message = statusMessage(statusComponent, "etcd status unavailable")
 		return component
 	}
 
-	servers := sortedStrings(state.deployConfig.ServerIPs)
+	servers := sortedStrings(state.deployment.ServerIPs)
 	serviceChecks := runParallel(servers, func(host string) []Check {
 		return []Check{state.remote.service(host, "kc-etcd")}
 	})
@@ -139,7 +140,7 @@ func checkKCEtcd(_ context.Context, state *diagnosticState) Component {
 			Message: "etcd endpoint checks skipped because no member service is available",
 		})
 	} else {
-		component.Checks = append(component.Checks, checkEtcdCluster(state.deployConfig, state.remote, healthyHost))
+		component.Checks = append(component.Checks, checkEtcdCluster(state.deployment, state.remote, healthyHost))
 		attachEtcdFailureDetails(state, &component, healthyHost)
 	}
 	component.Message = etcdSummary(servers, component.Checks, statusComponent)
@@ -148,9 +149,9 @@ func checkKCEtcd(_ context.Context, state *diagnosticState) Component {
 
 // Run the installed etcdctl on a server with its dedicated health-check
 // credentials. API login tokens do not provide etcd client certificates.
-func checkEtcdCluster(deployConfig *options.DeployConfig, remote *remoteRunner, host string) Check {
+func checkEtcdCluster(deployment *options.Deployment, remote *remoteRunner, host string) Check {
 	check := Check{Name: etcdEndpointHealthCheck, Target: "cluster"}
-	endpoints := etcdInitialEndpoints(deployConfig)
+	endpoints := etcdInitialEndpoints(deployment)
 	if len(endpoints) == 0 {
 		check.Status = platformstatus.Unknown
 		check.Message = "etcd endpoints are unavailable"
@@ -207,12 +208,16 @@ func checkEtcdCluster(deployConfig *options.DeployConfig, remote *remoteRunner, 
 		}
 	}
 
-	result, err = remote.runCommand(host, command+"status --cluster")
+	checkEtcdStatus(remote, host, command, &check)
+	return check
+}
+func checkEtcdStatus(remote *remoteRunner, host, command string, check *Check) {
+	result, err := remote.runCommand(host, command+"status --cluster")
 	check.Status = platformstatus.Degraded
 	check.Message = "etcd endpoints are healthy but member status is unavailable"
 	if err != nil || result.ExitCode != 0 {
 		check.Evidence = compactOutput(result.Stdout, result.Stderr, errorString(err))
-		return check
+		return
 	}
 	var statuses []struct {
 		Endpoint string
@@ -226,12 +231,12 @@ func checkEtcdCluster(deployConfig *options.DeployConfig, remote *remoteRunner, 
 	}
 	if err := json.Unmarshal([]byte(result.Stdout), &statuses); err != nil || len(statuses) == 0 {
 		check.Evidence = compactOutput(result.Stdout, result.Stderr, errorString(err))
-		return check
+		return
 	}
 	for _, member := range statuses {
 		if member.Endpoint == "" || member.Status.Header.MemberID == 0 || len(member.Status.Errors) != 0 {
 			check.Evidence = compactOutput(result.Stdout)
-			return check
+			return
 		}
 		if member.Status.Header.MemberID == member.Status.Leader {
 			check.Evidence = append(check.Evidence, "leader="+member.Endpoint)
@@ -239,16 +244,15 @@ func checkEtcdCluster(deployConfig *options.DeployConfig, remote *remoteRunner, 
 	}
 	check.Status = platformstatus.Healthy
 	check.Message = "etcd cluster endpoints are healthy"
-	return check
 }
 
-func etcdInitialEndpoints(deployConfig *options.DeployConfig) []string {
-	if deployConfig == nil || deployConfig.EtcdConfig == nil {
+func etcdInitialEndpoints(deployment *options.Deployment) []string {
+	if deployment == nil || deployment.EtcdConfig == nil {
 		return nil
 	}
-	endpoints := make([]string, 0, len(deployConfig.ServerIPs))
-	for _, host := range sortedStrings(deployConfig.ServerIPs) {
-		endpoints = append(endpoints, "https://"+endpoint(host, deployConfig.EtcdConfig.ClientPort))
+	endpoints := make([]string, 0, len(deployment.ServerIPs))
+	for _, host := range sortedStrings(deployment.ServerIPs) {
+		endpoints = append(endpoints, "https://"+endpoint(host, deployment.EtcdConfig.ClientPort))
 	}
 	return endpoints
 }
@@ -257,7 +261,6 @@ type agentTarget struct {
 	ID       string
 	IP       string
 	Node     *corev1.Node
-	Deployed bool
 	Disabled bool
 }
 
@@ -276,7 +279,7 @@ func checkKCAgents(_ context.Context, state *diagnosticState) Component {
 		})
 	}
 
-	targets := mergeAgentTargets(state.deployConfig, state.nodes)
+	targets := agentTargets(state.nodes)
 	if len(targets) == 0 {
 		component.Checks = append(component.Checks, Check{
 			Name: "agents", Status: platformstatus.Skipped, Message: "no agents discovered",
@@ -297,20 +300,8 @@ func checkAgent(state *diagnosticState, target agentTarget) []Check {
 	if target.Disabled {
 		return []Check{{Name: "disabled", Target: label, Status: platformstatus.Skipped, Message: fmt.Sprintf("agent %s is disabled", label)}}
 	}
-	var checks []Check
-	checks = append(checks, agentHeartbeat(target, state.nodesLoaded))
-	if !target.Deployed {
-		status := platformstatus.Degraded
-		if state.deployConfig == nil {
-			status = platformstatus.Skipped
-		}
-		checks = append(checks, Check{
-			Name: "remote-service", Target: label, Status: status,
-			Message: fmt.Sprintf("SSH check skipped for %s because it is absent from deployment configuration", label),
-		})
-		return checks
-	}
-	if state.remote == nil {
+	checks := []Check{agentHeartbeat(target)}
+	if state.remote == nil || target.IP == "" || state.deployment == nil || state.deployment.Agents[target.IP].AgentID != target.ID {
 		checks = append(checks, Check{Name: "remote-service", Target: label, Status: platformstatus.Skipped, Message: "agent SSH check skipped"})
 		return checks
 	}
@@ -323,20 +314,8 @@ func checkAgent(state *diagnosticState, target agentTarget) []Check {
 	return checks
 }
 
-func agentHeartbeat(target agentTarget, inventoryLoaded bool) Check {
+func agentHeartbeat(target agentTarget) Check {
 	label := targetLabel(target)
-	if target.Node == nil {
-		if !inventoryLoaded {
-			return Check{
-				Name: heartbeatCheck, Target: label, Status: platformstatus.Skipped,
-				Message: fmt.Sprintf("agent %s heartbeat check skipped because API inventory is unavailable", label),
-			}
-		}
-		return Check{
-			Name: heartbeatCheck, Target: label, Status: platformstatus.Unhealthy,
-			Message: fmt.Sprintf("agent %s is not registered", label),
-		}
-	}
 	condition := nodeReadyCondition(target.Node)
 	if condition == nil {
 		return Check{
@@ -375,44 +354,14 @@ func nodeReadyCondition(node *corev1.Node) *corev1.NodeCondition {
 	return nil
 }
 
-func mergeAgentTargets(deployConfig *options.DeployConfig, nodes []corev1.Node) []agentTarget {
-	byID := make(map[string]*corev1.Node, len(nodes))
-	byIP := make(map[string]*corev1.Node, len(nodes))
+func agentTargets(nodes []corev1.Node) []agentTarget {
+	targets := make([]agentTarget, len(nodes))
 	for i := range nodes {
 		node := &nodes[i]
-		byID[node.Name] = node
-		if node.Status.Ipv4DefaultIP != "" {
-			byIP[node.Status.Ipv4DefaultIP] = node
-		}
-	}
-	var targets []agentTarget
-	used := make(map[string]struct{})
-	if deployConfig != nil {
-		for ip, metadata := range deployConfig.Agents {
-			node := byID[metadata.AgentID]
-			if node == nil {
-				node = byIP[ip]
-			}
-			target := agentTarget{ID: metadata.AgentID, IP: ip, Node: node, Deployed: true}
-			if target.ID == "" && node != nil {
-				target.ID = node.Name
-			}
-			if node != nil {
-				_, target.Disabled = node.Labels[common.LabelNodeDisable]
-				used[node.Name] = struct{}{}
-			}
-			targets = append(targets, target)
-		}
-	}
-	for i := range nodes {
-		node := &nodes[i]
-		if _, found := used[node.Name]; found {
-			continue
-		}
 		_, disabled := node.Labels[common.LabelNodeDisable]
-		targets = append(targets, agentTarget{
-			ID: node.Name, IP: node.Status.Ipv4DefaultIP, Node: node, Disabled: disabled,
-		})
+		targets[i] = agentTarget{
+			ID: node.Name, IP: node.Annotations[membership.Management], Node: node, Disabled: disabled,
+		}
 	}
 	return targets
 }
@@ -460,9 +409,9 @@ func attachEtcdFailureDetails(state *diagnosticState, component *Component, host
 		if check.Name != etcdEndpointHealthCheck || check.Status == platformstatus.Healthy || check.Status == platformstatus.Skipped {
 			continue
 		}
-		if state.deployConfig.EtcdConfig != nil && state.deployConfig.EtcdConfig.DataDir != "" {
+		if state.deployment.EtcdConfig != nil && state.deployment.EtcdConfig.DataDir != "" {
 			diskCommand := fmt.Sprintf("timeout %d df -P %s", remoteCommandTimeout,
-				shellQuote(state.deployConfig.EtcdConfig.DataDir))
+				shellQuote(state.deployment.EtcdConfig.DataDir))
 			for _, evidence := range state.remote.capture(host, diskCommand) {
 				check.Evidence = append(check.Evidence, host+" "+evidence)
 			}

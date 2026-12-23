@@ -442,6 +442,9 @@ func SetupWebService(h *handler) *restful.WebService {
 			DataType("string")).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), nil))
 
+	webservice.Route(webservice.GET("/servers").To(h.servers).Doc("Registered KC servers"))
+	webservice.Route(webservice.GET("/serverendpoints").To(h.discoverServerEndpoints).Doc("Agent API discovery"))
+	webservice.Route(webservice.POST("/servers").To(h.changeServer).Doc("Register or update a KC server"))
 	webservice.Route(webservice.GET("/leases").
 		To(h.ListLeases).
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreRegionTag}).

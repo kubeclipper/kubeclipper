@@ -1,6 +1,9 @@
 package options
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/spf13/pflag"
 
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
@@ -25,13 +28,6 @@ Both accept first-found (first eligible address), interface=REGEX (match a
 device name) or cidr=CIDR (match an address in a subnet). On multi-NIC hosts,
 pick a rule that matches one address per host. Calico selects its IP separately.`
 
-func AddAgentFlags(flags *pflag.FlagSet, agents, floats *[]string, ipDetect, nodeIPDetect *string) {
-	flags.StringArrayVar(agents, "agent", *agents, "Agent addresses as [REGION:]IP[,IP...]. Repeat for multiple regions")
-	flags.StringArrayVar(floats, "float-ip", *floats, "Map an agent to a floating IP as AGENT_IP:FLOATING_IP. Repeat for each mapping")
-	flags.StringVar(ipDetect, "ip-detect", *ipDetect, "Select the IPv4 address the agent reports to KubeClipper")
-	flags.StringVar(nodeIPDetect, "node-ip-detect", *nodeIPDetect, "Select the Kubernetes node IPv4 address")
-}
-
 func AddPackageRegistryFlags(flags *pflag.FlagSet, files *deliveryregistry.FileOptions) {
 	flags.StringVar(&files.Scheme, "package-registry-scheme", files.Scheme, "Package registry protocol (https or http)")
 	flags.StringVar(&files.Username, "package-registry-username", files.Username, "Package registry username")
@@ -40,4 +36,17 @@ func AddPackageRegistryFlags(flags *pflag.FlagSet, files *deliveryregistry.FileO
 	flags.StringVar(&files.CAFile, "package-registry-ca-file", files.CAFile, "PEM CA file for the package registry")
 	flags.BoolVar(&files.SkipTLSVerify, "package-registry-skip-tls-verify", files.SkipTLSVerify,
 		"Skip package registry certificate verification (insecure)")
+}
+
+// ResolvePackageRegistry accepts an OCI prefix, with credentials supplied separately.
+func ResolvePackageRegistry(prefix string, files *deliveryregistry.FileOptions) (*deliveryregistry.Config, error) {
+	if strings.ContainsAny(prefix, "@?#") {
+		return nil, fmt.Errorf(
+			"--package-registry expects HOST[:PORT][/PATH]. Pass credentials with --package-registry-username and --package-registry-password-file",
+		)
+	}
+	if files != nil && files.Specified() {
+		return files.Resolve(prefix)
+	}
+	return deliveryregistry.Resolve(prefix)
 }

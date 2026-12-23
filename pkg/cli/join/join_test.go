@@ -19,18 +19,17 @@ import (
 
 func TestJoinOptionsValidateArgsRequiresPackageRegistry(t *testing.T) {
 	o := NewJoinOptions(options.IOStreams{})
-	o.deployConfig.ServerIPs = []string{"10.0.0.1"}
-	o.deployConfig.Config = "deploy-config.yaml"
+	o.deployment.ServerIPs = []string{"10.0.0.1"}
 	o.parseAgent = options.Agents{
 		"10.0.0.2": {Region: "default"},
 	}
-	o.sshConfig = &sshutils.SSH{Password: "secret"}
+	o.sshConfig = &sshutils.SSH{User: "ops", Port: 22, Password: "secret"}
 
 	if err := o.ValidateArgs(&cobra.Command{}); err == nil {
 		t.Fatalf("ValidateArgs() expected packageRegistry error")
 	}
 
-	o.deployConfig.PackageRegistry = "registry.local:5000"
+	o.deployment.PackageRegistry = "registry.local:5000"
 	if err := o.ValidateArgs(&cobra.Command{}); err != nil {
 		t.Fatalf("ValidateArgs() unexpected error: %+v", err)
 	}
@@ -43,32 +42,26 @@ func TestJoinCommandExposesPackageRegistryFlag(t *testing.T) {
 	}
 }
 
-func TestReadJoinConfigPackageRegistry(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "join-config.yaml")
-	if err := os.WriteFile(path, []byte("packageRegistry: registry.local:5000\nagents:\n  10.0.0.2: {}\n"), 0644); err != nil {
-		t.Fatalf("write join config: %+v", err)
-	}
-	cfg, err := readJoinConfig(path)
-	if err != nil {
-		t.Fatalf("readJoinConfig() error: %+v", err)
-	}
-	if cfg.PackageRegistry != "registry.local:5000" {
-		t.Fatalf("PackageRegistry = %q, want registry.local:5000", cfg.PackageRegistry)
+func TestJoinFlagsOnly(t *testing.T) {
+	cmd := NewCmdJoin(options.IOStreams{})
+	require.Nil(t, cmd.Flags().Lookup("join-config"))
+	for _, flag := range []string{"float-ip", "agent", "agent-log-port", "ip-detect", "node-ip-detect"} {
+		require.NotNil(t, cmd.Flags().Lookup(flag))
 	}
 }
+
 func TestJoinUsesSeparateLoginsAndKeepsAIO(t *testing.T) {
-	old := options.DefaultDeployConfigPath
+	old := options.DefaultSSHPath
 	dir := t.TempDir()
-	options.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
-	t.Cleanup(func() { options.DefaultDeployConfigPath = old })
+	options.DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
+	t.Cleanup(func() { options.DefaultSSHPath = old })
 	path := filepath.Join(dir, "ssh.yaml")
 	if err := os.WriteFile(path, []byte("hosts:\n  127.0.0.1: {connection: local}\n  192.0.2.1: {user: ops, privateKey: /key1}\n  192.0.2.2: {user: admin, port: 2222, privateKey: /key2}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	o := NewJoinOptions(options.IOStreams{})
 	o.parseAgent = options.Agents{"192.0.2.1": {}, "192.0.2.2": {}}
-	if err := o.resolveAccess(nil); err != nil {
+	if err := o.resolveAccess(); err != nil {
 		t.Fatal(err)
 	}
 	a, b := o.sshConfig.ForHost("192.0.2.1"), o.sshConfig.ForHost("192.0.2.2")
@@ -84,7 +77,7 @@ func TestJoinUsesSeparateLoginsAndKeepsAIO(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.parseAgent = options.Agents{"192.0.2.3": {}}
-	if err := o.resolveAccess(nil); err != nil {
+	if err := o.resolveAccess(); err != nil {
 		t.Fatal(err)
 	}
 	if err := options.SaveSSH(o.parseAgent.ListIP(), o.targets); err != nil {
@@ -102,12 +95,12 @@ func TestJoinUsesSeparateLoginsAndKeepsAIO(t *testing.T) {
 
 func TestRejectExistingAgentBeforeSSH(t *testing.T) {
 	o := NewJoinOptions(options.IOStreams{})
-	o.deployConfig.ServerIPs = []string{"192.0.2.10"}
-	o.deployConfig.PackageRegistry = "example.com/kc"
-	o.deployConfig.Agents = options.Agents{"192.0.2.1": {}}
+	o.deployment.ServerIPs = []string{"192.0.2.10"}
+	o.deployment.PackageRegistry = "example.com/kc"
+	o.deployment.Agents = options.Agents{"192.0.2.1": {}}
 	o.parseAgent = options.Agents{"192.0.2.1": {}}
 	o.sshConfig = &sshutils.SSH{User: "ops", Password: "new-login", Port: 22}
-	if err := o.ValidateArgs(&cobra.Command{}); err == nil || !strings.Contains(err.Error(), "already deployed") {
+	if err := o.ValidateArgs(&cobra.Command{}); err == nil || !strings.Contains(err.Error(), "ambiguous agent management address") {
 		t.Fatalf("unexpected validation result: %v", err)
 	}
 }
@@ -122,49 +115,51 @@ func TestJoinNetworkDefaults(t *testing.T) {
 		{mgmt, data, "", mgmt, mgmt, mgmt},
 	} {
 		o := NewJoinOptions(options.IOStreams{})
-		o.deployConfig.ServerIPs = []string{"10.1.2.3"}
-		o.deployConfig.IPDetect, o.deployConfig.NodeIPDetect = tc.saved, tc.node
+		o.deployment.ServerIPs = []string{"10.1.2.3"}
+		o.deployment.IPDetect, o.deployment.NodeIPDetect = tc.saved, tc.node
 		o.ipDetect, o.nodeIPDetect = tc.agentOverride, tc.nodeOverride
 		require.NoError(t, o.resolveNetwork())
-		cfg, err := o.agentConfig(options.Metadata{Region: "test"})
+		cfg, err := o.agentDeployment().GetKcAgentConfigTemplateContent(options.Metadata{Region: "test"})
 		require.NoError(t, err)
 		require.Contains(t, cfg, "ipDetect: \""+tc.want+"\"")
 		require.Contains(t, cfg, "nodeIPDetect: \""+tc.wantNode+"\"")
-		require.Equal(t, tc.saved, o.deployConfig.IPDetect)
-		require.Equal(t, tc.node, o.deployConfig.NodeIPDetect)
+		require.Equal(t, tc.saved, o.deployment.IPDetect)
+		require.Equal(t, tc.node, o.deployment.NodeIPDetect)
 	}
 }
 
 func TestJoinReadsPlatformNetworkSettings(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/configmaps/deploy-config") {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected write %s", r.Method)
 		}
-		fmt.Fprint(w, `{"data":{"DeployConfig":"serverIPs: [192.0.2.1]\nipDetect: interface=mgmt\nnodeIPDetect: interface=data\n"}}`)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/configmaps/kubeclipper-config"):
+			fmt.Fprint(w, `{"data":{"PlatformConfiguration":"consolePort: 80\ntempDir: /tmp/kc\netcd: {clientPort: 12379, peerPort: 12380, metricsPort: 12381, dataDir: /var/lib/kc-etcd}\nopLog: {dir: /var/log/kc-agent}\nnetworking:\n  ipDetect: interface=mgmt\n  nodeIPDetect: interface=data\ndefaultRegion: north"}}`)
+		case strings.HasSuffix(r.URL.Path, "/servers"):
+			fmt.Fprint(w, `{"items":[{"id":"11111111-1111-4111-8111-111111111111","phase":"active","ready":true,"hostname":"a","endpoint":"https://192.0.2.1:8080","managementAddress":"192.0.2.1","memberID":"1","clusterID":"2"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/nodes"):
+			fmt.Fprint(w, `{"items":[]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	old := options.DefaultDeployConfigPath
-	options.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
-	t.Cleanup(func() { options.DefaultDeployConfigPath = old })
-	require.NoError(t, os.WriteFile(options.DefaultDeployConfigPath, []byte("ipDetect: interface=stale"), 0600))
+	old := options.DefaultSSHPath
+	options.DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
+	t.Cleanup(func() { options.DefaultSSHPath = old })
 	auth := fmt.Sprintf(`{"servers":{"a":{"server":%q}},"users":{"a":{"token":"test"}},
 		"contexts":{"a":{"server":"a","user":"a"}},"current-context":"a"}`, server.URL)
 	cfg := filepath.Join(dir, "config")
 	require.NoError(t, os.WriteFile(cfg, []byte(auth), 0600))
-	input := filepath.Join(dir, "join.yaml")
-	require.NoError(t, os.WriteFile(input, []byte("agents:\n  192.0.2.2: {}\nipDetect: interface=file\n"), 0600))
-	for _, tc := range []struct{ file, flag, want string }{
-		{"", "", "interface=mgmt"},
-		{input, "", "interface=file"},
-		{input, "interface=flag", "interface=flag"},
-	} {
+	for _, tc := range []struct{ flag, want string }{{"", "interface=mgmt"}, {"interface=flag", "interface=flag"}, {"", "interface=mgmt"}} {
 		o := NewJoinOptions(options.IOStreams{})
-		o.cliOpts.Config, o.agents = cfg, []string{"192.0.2.2"}
-		o.joinConfigPath, o.ipDetect = tc.file, tc.flag
+		o.cliOpts.Config, o.agentFlags.Hosts = cfg, []string{"192.0.2.2"}
+		o.ipDetect = tc.flag
 		require.NoError(t, o.Complete())
 		require.Equal(t, tc.want, o.ipDetect)
 		require.Equal(t, "interface=data", o.nodeIPDetect)
-		require.Equal(t, "interface=mgmt", o.deployConfig.IPDetect)
+		require.Equal(t, "interface=mgmt", o.deployment.IPDetect)
 	}
 }

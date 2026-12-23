@@ -105,6 +105,9 @@ func (s *Server) PrepareRun(stopCh <-chan struct{}) error {
 		},
 		QPS: 20, Burst: 40,
 	}
+	if discoveryErr := s.discover(restConfig, stopCh); discoveryErr != nil {
+		return discoveryErr
+	}
 	client, err := clientset.NewForConfig(restConfig)
 	if err != nil {
 		return fmt.Errorf("create kc-server client: %w", err)

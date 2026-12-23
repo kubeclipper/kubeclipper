@@ -106,7 +106,7 @@ type sshFile struct {
 	Hosts    map[string]sshEntry `yaml:"hosts"`
 }
 
-func sshPath() string { return filepath.Join(filepath.Dir(DefaultDeployConfigPath), "ssh.yaml") }
+func sshPath() string { return DefaultSSHPath }
 
 func readSSHFile() (sshFile, error) {
 	var cfg sshFile
@@ -209,6 +209,20 @@ func (o SSHFlags) Targets(hosts []string, input *sshutils.SSH, aio bool) (map[st
 		result[host] = s
 	}
 	return result, nil
+}
+
+// ValidatedTargets checks credentials and addresses locally before a command starts host operations.
+func (o SSHFlags) ValidatedTargets(hosts []string, input *sshutils.SSH, aio bool) (map[string]*sshutils.SSH, error) {
+	targets, err := o.Targets(hosts, input, aio)
+	if err != nil {
+		return nil, err
+	}
+	for _, host := range hosts {
+		if err := targets[host].ValidateTarget(host); err != nil {
+			return nil, err
+		}
+	}
+	return targets, nil
 }
 
 func (o SSHFlags) changed(name string) bool {

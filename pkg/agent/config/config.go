@@ -59,12 +59,13 @@ type Config struct {
 }
 
 type APIServerOptions struct {
-	Endpoint   string `json:"endpoint" yaml:"endpoint" mapstructure:"endpoint"`
-	CAFile     string `json:"caFile" yaml:"caFile" mapstructure:"caFile"`
-	CertFile   string `json:"certFile" yaml:"certFile" mapstructure:"certFile"`
-	KeyFile    string `json:"keyFile" yaml:"keyFile" mapstructure:"keyFile"`
-	ServerName string `json:"serverName,omitempty" yaml:"serverName,omitempty" mapstructure:"serverName"`
-	LogAddress string `json:"logAddress,omitempty" yaml:"logAddress,omitempty" mapstructure:"logAddress"`
+	Endpoints  []string `json:"endpoints,omitempty" yaml:"endpoints,omitempty" mapstructure:"endpoints"`
+	Endpoint   string   `json:"endpoint" yaml:"endpoint" mapstructure:"endpoint"`
+	CAFile     string   `json:"caFile" yaml:"caFile" mapstructure:"caFile"`
+	CertFile   string   `json:"certFile" yaml:"certFile" mapstructure:"certFile"`
+	KeyFile    string   `json:"keyFile" yaml:"keyFile" mapstructure:"keyFile"`
+	ServerName string   `json:"serverName,omitempty" yaml:"serverName,omitempty" mapstructure:"serverName"`
+	LogAddress string   `json:"logAddress,omitempty" yaml:"logAddress,omitempty" mapstructure:"logAddress"`
 }
 
 var (

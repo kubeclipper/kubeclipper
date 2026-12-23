@@ -170,11 +170,6 @@ func sudoRejected(stderr string) bool {
 	return false
 }
 
-// MultiNIC check node has multi NIC but node specify ip-detect flag.
-func MultiNIC(name string, sshConfig *sshutils.SSH, streams options.IOStreams, allNodes []string, ipDetect string) bool {
-	return MultiNICError(name, sshConfig, streams, allNodes, ipDetect) == nil
-}
-
 // MultiNICError verifies IP detection safety and preserves the reason when the user declines to continue.
 func MultiNICError(name string, sshConfig *sshutils.SSH, streams options.IOStreams, allNodes []string, ipDetect string) error {
 	logger.Infof("============>%s PRECHECK ...", name)
@@ -185,18 +180,14 @@ func MultiNICError(name string, sshConfig *sshutils.SSH, streams options.IOStrea
 	var multiNICNodes []string
 	multi := make([]bool, len(allNodes))
 	errs := sshutils.HostErrorsIndexed(allNodes, func(i int, host string) error {
-		result, err := sshutils.SSHCmd(sshConfig, host, "ip -o link show")
+		result, err := sshutils.SSHCmd(sshConfig, host, "ip -o -4 addr show scope global")
 		if err != nil {
 			return fmt.Errorf("detect network interfaces on %s: %w", host, err)
 		}
-		var names []string
-		for line := range strings.SplitSeq(result.Stdout, "\n") {
-			if fields := strings.SplitN(line, ": ", 3); len(fields) >= 2 {
-				iface, _, _ := strings.Cut(fields[1], "@")
-				names = append(names, iface)
-			}
+		if err = result.Error(); err != nil {
+			return fmt.Errorf("detect network interfaces on %s: %w", host, err)
 		}
-		multi[i] = len(filterLogicIface(names)) > 1
+		multi[i] = multipleInterfaces(result.Stdout)
 		return nil
 	})
 	if err := errors.Join(errs...); err != nil {
@@ -214,38 +205,30 @@ func MultiNICError(name string, sshConfig *sshutils.SSH, streams options.IOStrea
 	return handleMultiNICWarning(name, streams, multiNICNodes)
 }
 
-func handleMultiNICWarning(name string, streams options.IOStreams, multiNICNodes []string) error {
-	logger.Warnf("node has multiple network interfaces, --ip-detect not specified (default: first-found may choose wrong interface):")
-	for _, host := range multiNICNodes {
-		logger.Warnf("  - [agent@%s]", host)
-	}
-	if options.AssumeYes {
-		logger.Infof("skip this error,continue exec cmd")
-		return nil
-	}
-	logger.Errorf("===========>%s PRECHECK FAILED!", name)
-	fmt.Fprintln(streams.Out, "node has multi nic,and --ip-detect flag not specified,default ip "+
-		"detect method is 'first-found',which maybe chose a wrong one,you can add --ip-detect flag to specify it.")
-	fmt.Fprint(streams.Out, "Ignore this error, still exec cmd? Please input (yes/no)")
-	if utils.AskForConfirmation() {
-		return nil
-	}
-	return fmt.Errorf(
-		"%s precheck failed: nodes have multiple network interfaces and "+
-			"--ip-detect is first-found: %s", name, strings.Join(multiNICNodes, ", "),
+func handleMultiNICWarning(name string, streams options.IOStreams, hosts []string) error {
+	logger.Warnf(
+		"Multiple IPv4 interfaces on %s. Check the agent address or specify --ip-detect interface=NAME or cidr=NETWORK/MASK.",
+		strings.Join(hosts, ", "),
 	)
+	if options.AssumeYes || utils.Confirm(streams.In, streams.ErrOut, "Continue with first-found?") {
+		return nil
+	}
+	return fmt.Errorf("%s precheck canceled. Select a network with --ip-detect", name)
 }
 
-func filterLogicIface(ifcaes []string) []string {
-	if len(autodetection.DefaultInterfacesToExclude) == 0 {
-		return ifcaes
-	}
-	excludeRegexp, _ := regexp.Compile("(" + strings.Join(autodetection.DefaultInterfacesToExclude, ")|(") + ")")
-	ret := make([]string, 0, len(ifcaes))
-	for _, ifcae := range ifcaes {
-		if !excludeRegexp.MatchString(ifcae) {
-			ret = append(ret, ifcae)
+func multipleInterfaces(output string) bool {
+	names := map[string]bool{}
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fields[2] != "inet" {
+			continue
+		}
+		name, _, _ := strings.Cut(fields[1], "@")
+		if !excludedInterface.MatchString(name) {
+			names[name] = true
 		}
 	}
-	return ret
+	return len(names) > 1
 }
+
+var excludedInterface = regexp.MustCompile("(" + strings.Join(autodetection.DefaultInterfacesToExclude, ")|(") + ")")

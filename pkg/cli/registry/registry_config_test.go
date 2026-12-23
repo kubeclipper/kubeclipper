@@ -240,10 +240,10 @@ func TestRemoveRegistry(t *testing.T) {
 
 func TestRegistryUsesLocalSSH(t *testing.T) {
 	dir := t.TempDir()
-	old, oldPath := options.DefaultDeployConfigPath, registryConfigPath
-	options.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
+	old, oldPath := options.DefaultSSHPath, registryConfigPath
+	options.DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
 	registryConfigPath = func() string { return filepath.Join(dir, "registry-config.yaml") }
-	t.Cleanup(func() { options.DefaultDeployConfigPath = old; registryConfigPath = oldPath })
+	t.Cleanup(func() { options.DefaultSSHPath = old; registryConfigPath = oldPath })
 	o := NewRegistryOptions(options.IOStreams{})
 	o.Node = "192.0.2.1"
 	o.RegistryPort = 6666

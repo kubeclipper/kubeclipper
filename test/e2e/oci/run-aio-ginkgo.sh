@@ -56,7 +56,7 @@ if [[ -n "${KC_E2E_PLATFORM_SPLIT_CONFIG:-}" ]]; then
   specs+=(PlatformDeploySplit)
 fi
 if [[ -n "${KC_E2E_PLATFORM_CLEAN_CONFIG:-}" || -n "${KC_E2E_PLATFORM_CLEAN_JOIN_IP:-}" ]]; then
-  specs+=(PlatformClean PlatformForceClean)
+  specs+=(PlatformClean PlatformCleanRetry)
 fi
 if [[ "${KC_E2E_DISPOSABLE_REGISTRY:-}" == "1" ]]; then
   specs+=(RegistryLifecycle)

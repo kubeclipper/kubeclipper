@@ -22,10 +22,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/clean"
@@ -51,6 +53,7 @@ import (
 )
 
 func NewKubeClipperCommand(in io.Reader, out, err io.Writer) *cobra.Command {
+	registerHelp()
 	cmds := &cobra.Command{
 		Use:           "kcctl",
 		Short:         "Manage KubeClipper platforms and Kubernetes clusters",
@@ -62,6 +65,7 @@ func NewKubeClipperCommand(in io.Reader, out, err io.Writer) *cobra.Command {
 		},
 	}
 
+	cmds.SetIn(in)
 	cmds.SetOut(out)
 	cmds.SetErr(err)
 	cmds.CompletionOptions.DisableDefaultCmd = true
@@ -117,9 +121,60 @@ Available Commands:{{range .Commands}}{{if .IsAvailableCommand}}
 Examples:
 {{.Example | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableLocalFlags}}
 
-Flags:
-{{.LocalFlags.FlagUsagesWrapped 110 | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
+{{kcctlFlags . | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
 
 Global Flags:
 {{.InheritedFlags.FlagUsagesWrapped 110 | trimTrailingWhitespaces}}{{end}}
 `
+
+var registerHelp = sync.OnceFunc(func() { cobra.AddTemplateFunc("kcctlFlags", commandFlags) })
+
+const helpWidth = 110
+
+// Group the longer installation help without maintaining a second flag list.
+func commandFlags(cmd *cobra.Command) string {
+	flags := cmd.LocalFlags()
+	switch cmd.Name() {
+	case "deploy", "join", "drain", "upgrade", "clean":
+	default:
+		return "Flags:\n" + flags.FlagUsagesWrapped(helpWidth)
+	}
+	titles := []string{"Targets and options", "SSH access", "Networking", "Package registry", "Ports and paths", "Login and auditing"}
+	groups := make([]pflag.FlagSet, len(titles))
+	flags.VisitAll(func(f *pflag.Flag) {
+		if f.Hidden {
+			return
+		}
+		n := f.Name
+		group := flagGroup(n)
+		groups[group].AddFlag(f)
+	})
+	var out strings.Builder
+	for i := range groups {
+		if !groups[i].HasAvailableFlags() {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		fmt.Fprintf(&out, "%s:\n%s", titles[i], groups[i].FlagUsagesWrapped(helpWidth))
+	}
+	return out.String()
+}
+
+func flagGroup(n string) int {
+	group := 0
+	switch {
+	case strings.HasPrefix(n, "ssh-") || n == "sudo-password-file":
+		group = 1
+	case strings.HasSuffix(n, "ip-detect") || n == "float-ip":
+		group = 2
+	case strings.HasPrefix(n, "package-registry"):
+		group = 3
+	case strings.HasSuffix(n, "-port") || strings.HasSuffix(n, "-dir") || n == "oplog-threshold":
+		group = 4
+	case strings.HasPrefix(n, "initial-password") || strings.HasPrefix(n, "audit-") || strings.HasPrefix(n, "login-"):
+		group = 5
+	}
+	return group
+}

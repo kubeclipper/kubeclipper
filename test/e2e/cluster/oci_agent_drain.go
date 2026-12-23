@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -19,11 +18,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/join"
 	"github.com/kubeclipper/kubeclipper/pkg/clusteroperation"
 	apierror "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -39,8 +36,8 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	address := os.Getenv("KC_E2E_DRAIN_AGENT_IP")
 	host := os.Getenv("KC_E2E_DRAIN_AGENT_SSH")
 	Expect(net.ParseIP(address).To4()).NotTo(BeNil())
-	readDeploy := func(call context.Context) *options.DeployConfig {
-		deployment, err := deploy.GetDeployConfig(call, client, false)
+	readDeploy := func(call context.Context) *options.Deployment {
+		deployment, err := deploy.LoadInventory(call, client)
 		Expect(err).NotTo(HaveOccurred())
 		return deployment
 	}
@@ -64,7 +61,7 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	Expect(baseline.OpLog.Dir).To(Equal("/var/log/kc-agent"), "use the dedicated Agent's standard log path")
 	expectedOthers := maps.Clone(baseline.Agents)
 	delete(expectedOthers, address)
-	stillOtherAgents := func(deployment *options.DeployConfig) {
+	stillOtherAgents := func(deployment *options.Deployment) {
 		current := maps.Clone(deployment.Agents)
 		delete(current, address)
 		Expect(current).To(Equal(expectedOthers))
@@ -85,22 +82,11 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	defer runOCIHostCommand(context.Background(), host, "sudo -n rm -rf -- "+saved)
 	runOCIHostCommand(ctx, host, "sudo -n install -m 0600 "+identity.pki+"/ca.crt "+identity.pki+"/agent.crt "+identity.pki+"/agent.key "+saved)
 
-	joinDir, err := os.MkdirTemp("", "kc-e2e-join-")
-	Expect(err).NotTo(HaveOccurred())
-	defer os.RemoveAll(joinDir)
-	joinPath := filepath.Join(joinDir, "join.yaml")
-	metadata := baseline.Agents[address]
-	metadata.AgentID = ""
-	joinConfig, err := yaml.Marshal(join.JoinConfig{
-		Agents:       options.Agents{address: metadata},
-		IPDetect:     baseline.IPDetect,
-		NodeIPDetect: baseline.NodeIPDetect,
-	})
-	Expect(err).NotTo(HaveOccurred())
-	Expect(os.WriteFile(joinPath, joinConfig, 0600)).To(Succeed())
+	args := append([]string{"join", platformYes}, platformAgentArgs(address, baseline.Agents[address])...)
 	rejoin := func(call context.Context) {
-		output, err := runOCIDrainCLI(call, "", 5*time.Minute, "join", "--join-config", joinPath, "-y")
-		Expect(err).NotTo(HaveOccurred())
+		const rejoinTimeout = 5 * time.Minute
+		output, stepErr := runOCIDrainCLI(call, "", rejoinTimeout, args...)
+		Expect(stepErr).NotTo(HaveOccurred())
 		Expect(output).To(ContainSubstring("agent node join completed"))
 	}
 	selector := kc.OperationListOptions{FieldSelector: "spec.targetRef.uid=" + string(target.UID)}

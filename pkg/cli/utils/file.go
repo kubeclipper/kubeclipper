@@ -30,10 +30,6 @@ func FileExist(path string) bool {
 }
 
 // WriteToFile atomically writes data to path as a private (0600) file.
-// The only current caller persists deploy-config.yaml, which embeds
-// registry credentials, so pre-existing wider-permission files are
-// tightened as well.
-//
 // The write goes through a 0600 temporary file in the target directory
 // that replaces the target only after a successful write, sync and
 // close; a failure anywhere keeps the original file intact and removes

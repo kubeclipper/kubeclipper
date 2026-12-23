@@ -193,30 +193,39 @@ kcctl version
 
 #### 开始安装
 
-在本快速入门教程中，您只需执行一个命令即可安装 KubeClipper：
-
-如果想运行 AIO 模式
+单机以 root 执行 `kcctl deploy` 即可在本机安装 Server 和 Agent，无需配置本机 SSH。
+多网卡机器建议先预览，确认地址可供后续加入的节点访问。
 
 ```bash
-# 安装默认版本
+kcctl deploy --dry-run
 kcctl deploy
+kcctl get servers
+kcctl get nodes
+kcctl doctor
 ```
 
-如果想安装多节点环境，可以使用 `kcctl deploy -h` 获取更多帮助信息。
+如需自定义初始管理员密码，请在首次部署时使用以下命令。
 
-执行该命令后，`kcctl` 将检查您的安装环境，若满足条件将会进入安装流程。在打印出如下的 KubeClipper
-banner 后即表示安装完成。
-
-```console
-_   __      _          _____ _ _
-| | / /     | |        /  __ \ (_)
-| |/ / _   _| |__   ___| /  \/ |_ _ __  _ __   ___ _ __
-|    \| | | | '_ \ / _ \ |   | | | '_ \| '_ \ / _ \ '__|
-| |\  \ |_| | |_) |  __/ \__/\ | | |_) | |_) |  __/ |
-\_| \_/\__,_|_.__/ \___|\____/_|_| .__/| .__/ \___|_|
-                                 | |   | |
-                                 |_|   |_|
+```bash
+kcctl deploy --initial-password-file ./admin.secret
 ```
+
+请限制密码文件的读取权限。文件只写一行，密码长度为 8 到 16 个字符，须包含大写字母、小写字母和数字。
+
+多机部署时分别列出 Server 和 Agent。同一地址出现在两组参数里表示混部。
+以下命令只在管理机校验参数。确认角色、网卡规则和端口后，去掉 `--dry-run` 执行安装。
+
+```bash
+kcctl deploy --server 192.0.2.1,192.0.2.2,192.0.2.3 \
+  --agent east:192.0.2.1,192.0.2.4 \
+  --ssh-user ops --ssh-key-file ~/.ssh/id_ed25519 --dry-run
+```
+
+安装成功时会显示平台 API 地址。
+使用 `kcctl get servers` 查看所有 Server，包括没有安装 Agent 的主机。
+使用 `kcctl get nodes` 查看已注册的 Agent。
+
+详见[常用命令与预览范围](docs/kcctl-operations.md)。
 
 #### 从 AIO 扩容（可选）
 

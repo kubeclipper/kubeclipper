@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -36,8 +37,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
-	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	delivery "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
+	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/models/core"
 	operationstore "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -227,6 +228,9 @@ func TestClusterCreateRechecksOCIPlanBeforeWriting(t *testing.T) {
 
 func configurePreflightTestDelivery(t *testing.T, h *handler, registryHost, kubeVersion, criVersion string) delivery.PackageEntry {
 	t.Helper()
+	path := filepath.Join(t.TempDir(), "package-registry.json")
+	t.Setenv(deliveryregistry.ConfigPathEnv, path)
+	require.NoError(t, deliveryregistry.Write(path, &deliveryregistry.Config{Registry: registryHost, Scheme: "https"}))
 	policy := delivery.NewSupportPolicy("test")
 	policy.Spec.Policies = []delivery.KubernetesSupportPolicy{{
 		Name: "test", Match: delivery.PolicyMatch{KubernetesVersion: "v1.36.*"},
@@ -244,7 +248,7 @@ func configurePreflightTestDelivery(t *testing.T, h *handler, registryHost, kube
 	require.NoError(t, err)
 	h.coreOperator = preflightConfigMaps{
 		configs: map[string]v1.ConfigMap{
-			constatns.DeployConfigConfigMapName:  {Data: map[string]string{constatns.DeployConfigConfigMapKey: "packageRegistry: " + registryHost}},
+
 			delivery.DeliveryPolicyConfigMapName: {Data: map[string]string{delivery.DeliveryPolicyConfigMapKey: string(policyData)}},
 		},
 	}

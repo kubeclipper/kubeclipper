@@ -195,7 +195,7 @@ if name == "sudo":
     if args == ["sshd", "-T"]:
         print(os.environ["SSHD_CONFIG"])
         sys.exit(int(os.environ["SSHD_EFFECTIVE_EXIT"]))
-    if args == ["test", "-f", "/root/.kc/deploy-config.yaml"]:
+    if args == ["test", "-f", "/root/.kc/config"]:
         sys.exit(0 if os.environ["HAS_CONFIG"] == "1" else 1)
     if args[:2] == ["kcctl", "deploy"]:
         sys.exit(int(os.environ["DEPLOY_EXIT"]))

@@ -134,7 +134,7 @@ kcctl registry verify --bundle "$BUNDLE" --deep \
   --target 10.0.0.10:5000/kubeclipper-release --target-scheme http
 
 # Install through the normal package Registry flow.
-kcctl deploy --deploy-config deploy.yaml \
+kcctl deploy \
   --package-registry 10.0.0.10:5000/kubeclipper-release \
   --package-registry-scheme http
 ```

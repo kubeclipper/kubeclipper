@@ -18,15 +18,12 @@ package doctor
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
@@ -59,42 +56,23 @@ func (e *ExitError) ExitCode() int { return e.code }
 
 type Options struct {
 	options.IOStreams
-	configPath       string
-	deployConfigPath string
-	now              func() time.Time
+	configPath string
+	now        func() time.Time
 }
 
 type diagnosticState struct {
-	client       *kc.Client
-	platform     *platformstatus.PlatformStatus
-	nodes        []corev1.Node
-	nodesLoaded  bool
-	deployConfig *options.DeployConfig
-	remote       *remoteRunner
-}
-
-type deployConfigFile struct {
-	Etcd            etcdConfigFile `json:"etcd" yaml:"etcd"`
-	ServerIPs       []string       `json:"serverIPs" yaml:"serverIPs"`
-	Agents          options.Agents `json:"agents" yaml:"agents"`
-	PackageRegistry string         `json:"packageRegistry" yaml:"packageRegistry"`
-	ServerPort      int            `json:"serverPort" yaml:"serverPort"`
-	TLS             bool           `json:"tls" yaml:"tls"`
-}
-
-type etcdConfigFile struct {
-	ClientPort  int    `json:"clientPort" yaml:"clientPort"`
-	PeerPort    int    `json:"peerPort" yaml:"peerPort"`
-	MetricsPort int    `json:"metricsPort" yaml:"metricsPort"`
-	DataDir     string `json:"dataDir" yaml:"dataDir"`
+	client     *kc.Client
+	platform   *platformstatus.PlatformStatus
+	nodes      []corev1.Node
+	deployment *options.Deployment
+	remote     *remoteRunner
 }
 
 func NewCmdDoctor(streams options.IOStreams) *cobra.Command {
 	o := &Options{
-		IOStreams:        streams,
-		configPath:       options.DefaultConfigPath,
-		deployConfigPath: options.DefaultDeployConfigPath,
-		now:              time.Now,
+		IOStreams:  streams,
+		configPath: options.DefaultConfigPath,
+		now:        time.Now,
 	}
 	cmd := &cobra.Command{
 		Use:          "doctor",
@@ -147,7 +125,7 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 	component := Component{Name: "kcctl"}
 	apiConfig, err := config.TryLoadFromFile(o.configPath)
 	if err != nil {
-		o.useLocalDeployConfig(ctx, state, &component, "cannot load API configuration")
+		inventoryUnavailable(&component, "cannot load API configuration")
 		component.Checks = append(component.Checks, Check{
 			Name: apiConfigCheck, Status: platformstatus.Unhealthy,
 			Message: fmt.Sprintf("cannot load API configuration %s", o.configPath), Evidence: []string{sanitize(err.Error())},
@@ -157,7 +135,7 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 	}
 	client, err := kc.FromConfigWithoutValidation(*apiConfig)
 	if err != nil {
-		o.useLocalDeployConfig(ctx, state, &component, "API configuration is invalid")
+		inventoryUnavailable(&component, "API configuration is invalid")
 		component.Checks = append(component.Checks, Check{
 			Name: apiConfigCheck, Status: platformstatus.Unhealthy,
 			Message: "API configuration is invalid", Evidence: []string{sanitize(err.Error())},
@@ -174,7 +152,7 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 	defer cancel()
 	healthErr := client.Healthz(apiCtx)
 	if healthErr != nil {
-		o.useLocalDeployConfig(ctx, state, &component, "API is unreachable")
+		inventoryUnavailable(&component, "API is unreachable")
 		component.Checks = append(component.Checks, Check{
 			Name: "api-health", Status: platformstatus.Unhealthy, Message: "KubeClipper API is unreachable",
 			Evidence: []string{sanitize(healthErr.Error())},
@@ -187,20 +165,20 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 	})
 	deployCtx, deployCancel := context.WithTimeout(ctx, apiTimeout)
 	defer deployCancel()
-	deployConfig, deployErr := deploy.GetDeployConfig(deployCtx, client, false)
+	deployment, nodes, deployErr := deploy.LoadInventoryWithNodes(deployCtx, client)
 	if deployErr != nil {
-		o.useLocalDeployConfig(ctx, state, &component, "cannot read deployment configuration from API")
+		inventoryUnavailable(&component, "cannot read host inventory from API")
 	} else {
-		state.deployConfig = deployConfig
-		state.remote = newRemoteRunner(ctx, deployConfig)
+		state.deployment = deployment
+		state.remote = newRemoteRunner(ctx, deployment)
 		if state.remote == nil {
 			component.Checks = append(component.Checks, Check{
-				Name: deployConfigCheck, Status: platformstatus.Degraded,
-				Message: "deployment configuration has no SSH settings; remote checks will be skipped",
+				Name: deploymentCheck, Status: platformstatus.Degraded,
+				Message: "host inventory has no SSH settings; remote checks will be skipped",
 			})
 		} else {
 			component.Checks = append(component.Checks, Check{
-				Name: deployConfigCheck, Status: platformstatus.Healthy, Message: "deployment configuration loaded from API",
+				Name: deploymentCheck, Status: platformstatus.Healthy, Message: "host inventory loaded from API",
 			})
 		}
 	}
@@ -222,85 +200,37 @@ func (o *Options) checkLocalAccess(ctx context.Context, state *diagnosticState) 
 		Message: "API is reachable and authenticated",
 	})
 
-	nodesCtx, nodesCancel := context.WithTimeout(ctx, apiTimeout)
-	defer nodesCancel()
-	nodes, err := client.ListNodes(nodesCtx, kc.Queries(*query.New()))
-	if err != nil {
-		component.Checks = append(component.Checks, Check{
-			Name: "node-inventory", Status: platformstatus.Degraded, Message: "cannot read agent inventory",
-			Evidence: []string{sanitize(err.Error())},
-		})
-	} else {
-		state.nodes = nodes.Items
-		state.nodesLoaded = true
-		component.Checks = append(component.Checks, Check{
-			Name: "node-inventory", Status: platformstatus.Healthy, Message: "agent inventory loaded",
-		})
-	}
 	component.Message = "connected to KubeClipper API"
+	// Node status can still be available without access to the platform defaults.
+	if deployErr != nil {
+		nodesCtx, nodesCancel := context.WithTimeout(ctx, apiTimeout)
+		defer nodesCancel()
+		list, listErr := client.ListNodes(nodesCtx, kc.Queries(*query.New()))
+		if listErr != nil {
+			component.Checks = append(component.Checks, Check{
+				Name: "node-inventory", Status: platformstatus.Degraded, Message: "cannot read agent inventory",
+				Evidence: []string{sanitize(listErr.Error())},
+			})
+			return component
+		}
+		nodes = list.Items
+	}
+	state.nodes = nodes
+	component.Checks = append(component.Checks, Check{
+		Name: "node-inventory", Status: platformstatus.Healthy, Message: "agent inventory loaded",
+	})
 	return component
 }
 
-func (o *Options) useLocalDeployConfig(ctx context.Context, state *diagnosticState, component *Component, reason string) {
-	deployConfig, err := loadDeployConfig(o.deployConfigPath)
-	if err != nil {
-		message := fmt.Sprintf("%s; cannot load local deployment configuration", reason)
-		if !errors.Is(err, os.ErrNotExist) {
-			message = fmt.Sprintf("%s; invalid local deployment configuration: %v", reason, err)
-		}
-		component.Checks = append(component.Checks, Check{
-			Name: deployConfigCheck, Status: platformstatus.Degraded, Message: message,
-			Evidence: []string{"remote service, network and journal checks will be skipped"},
-		})
-		return
-	}
-	state.deployConfig = deployConfig
-	state.remote = newRemoteRunner(ctx, deployConfig)
-	if state.remote == nil {
-		component.Checks = append(component.Checks, Check{
-			Name: deployConfigCheck, Status: platformstatus.Degraded,
-			Message: reason + "; local deployment configuration has no SSH settings; remote checks will be skipped",
-		})
-		return
-	}
-	component.Checks = append(component.Checks, Check{
-		Name: deployConfigCheck, Status: platformstatus.Degraded,
-		Message: reason + "; using local deployment configuration cache",
-	})
-}
-
-func loadDeployConfig(path string) (*options.DeployConfig, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defaults := options.NewDeployOptions()
-	fileConfig := deployConfigFile{
-
-		Etcd: etcdConfigFile{
-			ClientPort: defaults.EtcdConfig.ClientPort, PeerPort: defaults.EtcdConfig.PeerPort,
-			MetricsPort: defaults.EtcdConfig.MetricsPort, DataDir: defaults.EtcdConfig.DataDir,
+func inventoryUnavailable(component *Component, reason string) {
+	component.Checks = append(
+		component.Checks,
+		Check{
+			Name:    deploymentCheck,
+			Status:  platformstatus.Degraded,
+			Message: reason + "; remote checks skipped because the platform inventory is unavailable",
 		},
-		Agents: defaults.Agents, ServerPort: defaults.ServerPort, TLS: defaults.TLS,
-	}
-	if err := yaml.Unmarshal(data, &fileConfig); err != nil {
-		return nil, err
-	}
-	deployConfig := defaults
-	deployConfig.Config = path
-	deployConfig.EtcdConfig = &options.Etcd{
-		ClientPort: fileConfig.Etcd.ClientPort, PeerPort: fileConfig.Etcd.PeerPort,
-		MetricsPort: fileConfig.Etcd.MetricsPort, DataDir: fileConfig.Etcd.DataDir,
-	}
-	deployConfig.ServerIPs = fileConfig.ServerIPs
-	deployConfig.Agents = fileConfig.Agents
-	deployConfig.PackageRegistry = fileConfig.PackageRegistry
-	deployConfig.ServerPort = fileConfig.ServerPort
-	deployConfig.TLS = fileConfig.TLS
-	if len(deployConfig.ServerIPs) == 0 {
-		return nil, fmt.Errorf("serverIPs is empty")
-	}
-	return deployConfig, nil
+	)
 }
 
 func runParallel[T any](items []T, check func(T) []Check) []Check {

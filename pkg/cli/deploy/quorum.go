@@ -1,0 +1,34 @@
+package deploy
+
+import (
+	"fmt"
+
+	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+)
+
+// ConfirmSize is advisory. Actual membership operations must independently
+// prove both quorums with the live etcd member list, including on --yes.
+func ConfirmSize(io options.IOStreams, before, after int, yes, removing bool) error {
+	if after < 1 {
+		return fmt.Errorf("cannot remove the last server; use clean --all to retire the platform")
+	}
+	advice := membership.Advice(after)
+	if !removing && advice == "" {
+		return nil
+	}
+	if io.ErrOut != nil {
+		if before > 0 {
+			old, newQuorum := membership.Quorum(before), membership.Quorum(after)
+			fmt.Fprintf(io.ErrOut, "Quorum %d -> %d, tolerated failures %d -> %d.\n", old, newQuorum, before-old, after-newQuorum)
+		}
+		if advice != "" {
+			fmt.Fprintln(io.ErrOut, advice)
+		}
+	}
+	if !yes && !utils.Confirm(io.In, io.ErrOut, "Continue?") {
+		return fmt.Errorf("server change canceled; use --yes to confirm non-interactively")
+	}
+	return nil
+}

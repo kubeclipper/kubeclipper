@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
 	"github.com/kubeclipper/kubeclipper/pkg/platformstatus"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
@@ -110,7 +110,7 @@ func TestStoppedAgentDetectedBeforeHeartbeatExpires(t *testing.T) {
 			Type: corev1.NodeReady, Status: corev1.ConditionTrue, LastHeartbeatTime: now,
 		}}},
 	}
-	heartbeat := agentHeartbeat(agentTarget{ID: "worker-1", IP: "192.0.2.20", Node: node, Deployed: true}, true)
+	heartbeat := agentHeartbeat(agentTarget{ID: "worker-1", IP: "192.0.2.20", Node: node})
 	if heartbeat.Status != platformstatus.Healthy {
 		t.Fatalf("heartbeat status = %s", heartbeat.Status)
 	}
@@ -126,34 +126,21 @@ func TestStoppedAgentDetectedBeforeHeartbeatExpires(t *testing.T) {
 	}
 }
 
-func TestAgentRegistrationUnknownWhenAPIInventoryUnavailable(t *testing.T) {
-	target := agentTarget{ID: "worker-1", IP: "192.0.2.20", Deployed: true}
-	check := agentHeartbeat(target, false)
-	if check.Status != platformstatus.Skipped {
-		t.Fatalf("status = %s, want Skipped", check.Status)
+func TestAgentTargetsUseOnlyManagementAddresses(t *testing.T) {
+	nodes := make([]corev1.Node, 2)
+	for i := range nodes {
+		nodes[i].Status.Ipv4DefaultIP = "10.0.0.1"
 	}
-	check = agentHeartbeat(target, true)
-	if check.Status != platformstatus.Unhealthy {
-		t.Fatalf("status with loaded inventory = %s, want Unhealthy", check.Status)
+	nodes[0].Name = "worker-1"
+	nodes[0].Annotations = map[string]string{membership.Management: "192.0.2.10"}
+	nodes[1].Name = "worker-2"
+	nodes[1].Labels = map[string]string{common.LabelNodeDisable: "true"}
+	targets := agentTargets(nodes)
+	if targets[0].IP != "192.0.2.10" || targets[1].IP != "" || !targets[1].Disabled {
+		t.Fatalf("unexpected SSH targets: %+v", targets)
 	}
-}
-
-func TestMergeAgentTargets(t *testing.T) {
-	deployConfig := options.NewDeployOptions()
-	deployConfig.Agents["192.0.2.10"] = options.Metadata{AgentID: "worker-1"}
-	nodes := []corev1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.10"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "worker-2", Labels: map[string]string{common.LabelNodeDisable: "true"}}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.11"}},
-	}
-	targets := mergeAgentTargets(deployConfig, nodes)
-	if len(targets) != 2 {
-		t.Fatalf("targets = %d, want 2", len(targets))
-	}
-	if !targets[0].Deployed || targets[0].Node == nil {
-		t.Fatalf("deployed target was not reconciled: %#v", targets[0])
-	}
-	if !targets[1].Disabled {
-		t.Fatalf("disabled node was not preserved: %#v", targets[1])
+	if check := agentHeartbeat(targets[0]); check.Status != platformstatus.Unknown {
+		t.Fatalf("no heartbeat reported, got %s", check.Status)
 	}
 }
 
@@ -181,9 +168,9 @@ func TestEtcdSummaryUsesNativeEndpointHealth(t *testing.T) {
 }
 
 func TestEtcdClusterUsesServerHealthCheckCredentials(t *testing.T) {
-	deployConfig := options.NewDeployOptions()
-	deployConfig.ServerIPs = []string{"192.0.2.10"}
-	deployConfig.EtcdConfig.ClientPort = 12379
+	deployment := options.NewDeployOptions()
+	deployment.ServerIPs = []string{"192.0.2.10"}
+	deployment.EtcdConfig.ClientPort = 12379
 	var commands []string
 	runner := &remoteRunner{run: func(_ context.Context, _ *sshutils.SSH, host, command string) (sshutils.Result, error) {
 		if host != "192.0.2.10" {
@@ -205,7 +192,7 @@ func TestEtcdClusterUsesServerHealthCheckCredentials(t *testing.T) {
 
 	// A token-only login has no local etcd certificates. All credentials and
 	// etcdctl come from the server already used for SSH service checks.
-	check := checkEtcdCluster(deployConfig, runner, "192.0.2.10")
+	check := checkEtcdCluster(deployment, runner, "192.0.2.10")
 	if check.Status != platformstatus.Healthy {
 		t.Fatalf("check = %#v, want Healthy", check)
 	}
@@ -254,8 +241,8 @@ func TestEtcdClusterReportsRemoteProbeFailures(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			deployConfig := options.NewDeployOptions()
-			deployConfig.ServerIPs = []string{"192.0.2.10"}
+			deployment := options.NewDeployOptions()
+			deployment.ServerIPs = []string{"192.0.2.10"}
 			var stages []string
 			runner := &remoteRunner{run: func(_ context.Context, _ *sshutils.SSH, _, command string) (sshutils.Result, error) {
 				stage := "prerequisites"
@@ -274,7 +261,7 @@ func TestEtcdClusterReportsRemoteProbeFailures(t *testing.T) {
 				}
 				return sshutils.Result{}, nil
 			}}
-			check := checkEtcdCluster(deployConfig, runner, "192.0.2.10")
+			check := checkEtcdCluster(deployment, runner, "192.0.2.10")
 			if check.Status != test.wantStatus {
 				t.Fatalf("check = %#v, want %s", check, test.wantStatus)
 			}
@@ -365,7 +352,7 @@ func TestDoctorCommandHasNoBusinessFlags(t *testing.T) {
 }
 
 func TestAgentSummaryExplainsStaleAPIStatus(t *testing.T) {
-	targets := []agentTarget{{ID: "worker-1", Deployed: true}}
+	targets := []agentTarget{{ID: "worker-1"}}
 	checks := []Check{{Name: "kc-agent-service", Status: platformstatus.Unhealthy}}
 	status := &platformstatus.Component{
 		Name: "kc-agent", Status: platformstatus.Healthy, Message: "1/1 agents running",
@@ -378,58 +365,15 @@ func TestAgentSummaryExplainsStaleAPIStatus(t *testing.T) {
 	}
 }
 
-func TestLoadDeployConfigIgnoresUnrelatedDurations(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "deploy-config.yaml")
-	data := []byte(`
-serverIPs: [192.0.2.10]
-agents:
-  192.0.2.20:
-    agentID: worker-1
-ssh:
-  user: root
-  port: 22
-audit:
-  retentionPeriod: 168h
-`)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	config, err := loadDeployConfig(path)
-	if err != nil {
-		t.Fatalf("load deploy config: %v", err)
-	}
-	if len(config.ServerIPs) != 1 || config.ServerIPs[0] != "192.0.2.10" {
-		t.Fatalf("serverIPs = %v", config.ServerIPs)
-	}
-	if !config.Agents.ExistsByID("worker-1") {
-		t.Fatalf("agent was not loaded: %v", config.Agents)
-	}
-}
-
-func TestDoctorUsesLocalDeployConfigWhenAPIConfigIsUnavailable(t *testing.T) {
-	deployConfigPath := filepath.Join(t.TempDir(), "deploy-config.yaml")
-	data := []byte(`
-serverIPs: [192.0.2.10]
-ssh:
-  user: root
-  port: 22
-`)
-	if err := os.WriteFile(deployConfigPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	o := &Options{
-		configPath:       filepath.Join(t.TempDir(), "missing-config"),
-		deployConfigPath: deployConfigPath,
-	}
+func TestDoctorSkipsHostsWithoutAPIConfig(t *testing.T) {
+	o := &Options{configPath: filepath.Join(t.TempDir(), "missing")}
 	state := &diagnosticState{}
-	component := o.checkLocalAccess(context.Background(), state)
-
-	if state.deployConfig == nil || state.remote == nil {
-		t.Fatalf("local deploy config was not loaded: state=%#v", state)
+	component := o.checkLocalAccess(t.Context(), state)
+	if state.remote != nil || state.deployment != nil {
+		t.Fatal("unexpected offline host access")
 	}
-	if check := componentCheck(component, deployConfigCheck); check == nil || check.Status != platformstatus.Degraded {
-		t.Fatalf("deploy config fallback check = %#v", check)
+	if check := componentCheck(component, deploymentCheck); check == nil || check.Status != platformstatus.Degraded {
+		t.Fatalf("missing inventory warning: %#v", check)
 	}
 }
 

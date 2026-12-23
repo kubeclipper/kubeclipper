@@ -63,6 +63,7 @@ var joinBootstrapAssets = []bootstrapAsset{
 }
 
 type BootstrapInstallOptions struct {
+	ServerOnly     bool
 	Registry       string
 	Arch           string
 	ServerVersion  string
@@ -79,7 +80,14 @@ func RuntimeArch() string {
 
 func InstallBootstrapAssetsFromRegistry(ctx context.Context, opts BootstrapInstallOptions) error {
 	assets := deployBootstrapAssets
-	if !opts.NeedAgent {
+	if opts.ServerOnly {
+		assets = nil
+		for _, a := range deployBootstrapAssets {
+			if a.Name != "kubeclipper-agent" && a.Name != "registry" {
+				assets = append(assets, a)
+			}
+		}
+	} else if !opts.NeedAgent {
 		assets = joinBootstrapAssets
 	}
 	if strings.TrimSpace(opts.Registry) == "" {

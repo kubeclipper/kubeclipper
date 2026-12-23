@@ -20,6 +20,7 @@ package utils
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -44,4 +45,17 @@ func AskForConfirmation() bool {
 		fmt.Println("I'm sorry but I didn't get what you meant, please type (y)es or (n)o and then press enter:")
 		return AskForConfirmation()
 	}
+}
+
+// Confirm accepts only an explicit yes. Empty or closed input cancels the operation.
+func Confirm(in io.Reader, out io.Writer, prompt string) bool {
+	if out != nil {
+		fmt.Fprint(out, prompt, " [y/N] ")
+	}
+	if in == nil {
+		return false
+	}
+	var answer string
+	_, err := fmt.Fscanln(in, &answer)
+	return err == nil && (strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"))
 }

@@ -61,10 +61,10 @@ func TestCheckHostsChecksEffectiveUIDAndCollectsFailures(t *testing.T) {
 }
 
 func TestRejectedCredentialsKeepLastVerifiedValue(t *testing.T) {
-	old := options.DefaultDeployConfigPath
+	old := options.DefaultSSHPath
 	dir := t.TempDir()
-	options.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
-	t.Cleanup(func() { options.DefaultDeployConfigPath = old })
+	options.DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
+	t.Cleanup(func() { options.DefaultSSHPath = old })
 	hosts := []string{"192.0.2.1", "192.0.2.2"}
 	access := map[string]*sshutils.SSH{
 		hosts[0]: {User: "ops", Port: 22, Password: "previous"},
@@ -110,4 +110,14 @@ func TestDoNotPromptForNetworkOrAuthorizationFailures(t *testing.T) {
 	require.Contains(t, err.Error(), "connection refused")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "sudoers")
+}
+
+func TestMultipleInterfaces(t *testing.T) {
+	one := "2: ens3 inet 192.0.2.1/24 scope global ens3\n2: ens3 inet 192.0.2.2/24 scope global secondary ens3\n"
+	if multipleInterfaces(one + "3: br-ddbf3386d4cd inet 172.19.0.1/16 scope global br-ddbf3386d4cd\n") {
+		t.Fatal("Docker bridge or secondary address counted as a second NIC")
+	}
+	if !multipleInterfaces(one + "4: br-office inet 198.51.100.1/24 scope global br-office\n") {
+		t.Fatal("ordinary bridge should remain eligible")
+	}
 }
