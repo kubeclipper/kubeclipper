@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/kubeclipper/kubeclipper/pkg/authentication/oauth"
@@ -96,9 +97,9 @@ func TestMetadataLogPort(t *testing.T) {
 	}
 }
 
-func TestAgentsLookupByID(t *testing.T) {
-	agents := Agents{"10.0.0.1": {AgentID: "agent-1"}, "10.0.0.2": {}}
-	if agents.IPForID("agent-1") != "10.0.0.1" || agents.ExistsByID("10.0.0.1") || agents.ExistsByID("") {
-		t.Fatal("expected only a registered ID to match")
+func TestAgentAddressesAreStable(t *testing.T) {
+	a := Agents{"192.0.2.2": {}, "192.0.2.1": {}}
+	if got := a.ListIP(); !slices.Equal(got, []string{"192.0.2.1", "192.0.2.2"}) {
+		t.Fatal(got)
 	}
 }

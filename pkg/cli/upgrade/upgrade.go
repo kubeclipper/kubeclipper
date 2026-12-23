@@ -190,16 +190,11 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("no registered servers")
 	}
 	hosts := o.targetHosts()
-	targets, err := o.sshFlags.Targets(hosts, nil, false)
+	targets, err := o.sshFlags.ValidatedTargets(hosts, nil, false)
 	if err != nil {
 		return err
 	}
 	o.targets = targets
-	for _, host := range hosts {
-		if targetErr := targets[host].ValidateTarget(host); targetErr != nil {
-			return targetErr
-		}
-	}
 	if err := o.loadManifest(); err != nil {
 		return err
 	}

@@ -18,10 +18,10 @@ const (
 	drainTimeout  = 75 * time.Second
 )
 
-func (t *topology) peer(host string) string {
+func (t *DeployOptions) peer(host string) string {
 	return "https://" + net.JoinHostPort(host, strconv.Itoa(t.deployment.EtcdConfig.PeerPort))
 }
-func (t *topology) clientAddress(host string) string {
+func (t *DeployOptions) clientAddress(host string) string {
 	return net.JoinHostPort(host, strconv.Itoa(t.deployment.EtcdConfig.ClientPort))
 }
 func (t *topology) members(ctx context.Context) (map[string]*clientv3.Member, error) {
@@ -116,7 +116,11 @@ func (t *topology) check(ctx context.Context, retire, promote string) error {
 	return checkQuorums(voters, live, retire != "", liveTarget, promote != "")
 }
 func (t *topology) addServer(ctx context.Context, h string) error {
-	if err := t.stage(ctx, h); err != nil {
+	if err := t.cleanTarget(h); err != nil {
+		return err
+	}
+	d := t.single(h)
+	if err := d.stageServer(ctx, t.version); err != nil {
 		return err
 	}
 	if err := t.check(ctx, "", ""); err != nil {
@@ -129,13 +133,13 @@ func (t *topology) addServer(ctx context.Context, h string) error {
 	id := resp.Member.ID
 	record := t.registration(h, fmt.Sprintf("%x", id), t.clusterID)
 	t.current[h] = record
-	if startErr := t.startEtcd(h); startErr != nil {
+	if startErr := d.startEtcd(h); startErr != nil {
 		return startErr
 	}
 	if promoteErr := t.promote(ctx, h, id); promoteErr != nil {
 		return promoteErr
 	}
-	if startErr := t.startServer(ctx, h); startErr != nil {
+	if startErr := t.startServer(ctx, h, d); startErr != nil {
 		return startErr
 	}
 	saved, err := t.api.ChangeServer(ctx, &record, false)
@@ -148,7 +152,7 @@ func (t *topology) addServer(ctx context.Context, h string) error {
 	if stepErr := t.waitServers(wait, t.api, len(t.current)); stepErr != nil {
 		return stepErr
 	}
-	t.single(h).removeTempFile()
+	d.removeTempFile()
 	return nil
 }
 

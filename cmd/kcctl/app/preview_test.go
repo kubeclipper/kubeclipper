@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
@@ -83,6 +84,7 @@ func TestDeployPreview(t *testing.T) {
 func TestAgentPreviewsOnlyReadPlatform(t *testing.T) {
 	const id = "22222222-2222-4222-8222-222222222222"
 	const node = `{"metadata":{"name":"` + id + `","annotations":{"kubeclipper.io/management-address":"192.0.2.2"}}}`
+	var lists atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("unexpected %s", r.Method)
@@ -95,9 +97,8 @@ func TestAgentPreviewsOnlyReadPlatform(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/servers"):
 			fmt.Fprint(w, `{"packageRegistry":"registry.example.com/kc","items":[{"id":"11111111-1111-4111-8111-111111111111","phase":"active","ready":true,"hostname":"a","endpoint":"https://192.0.2.1:8080","managementAddress":"192.0.2.1","memberID":"1","clusterID":"2"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/nodes"):
+			lists.Add(1)
 			fmt.Fprint(w, `{"items":[`+node+`]}`)
-		case strings.HasSuffix(r.URL.Path, "/nodes/"+id):
-			fmt.Fprint(w, node)
 		default:
 			t.Errorf("unexpected endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -115,11 +116,15 @@ func TestAgentPreviewsOnlyReadPlatform(t *testing.T) {
 		want string
 	}{
 		{[]string{"join", "--agent", "192.0.2.3"}, "region=east"},
-		{[]string{"drain", "--agent", id}, "Would remove agent " + id + " on 192.0.2.2"},
+		{[]string{"drain", "--agent", id + ",192.0.2.2"}, "Would remove agent " + id + " on 192.0.2.2"},
 		{[]string{"clean", "--all"}, "agent=" + id},
 	} {
+		lists.Store(0)
 		out, err := runPreview(t, append(tc.args, "--dry-run", "--config", cfg)...)
-		if err != nil || !strings.Contains(out, tc.want) {
+		if lists.Load() != 1 {
+			t.Errorf("%s made %d node lists", tc.args[0], lists.Load())
+		}
+		if err != nil || strings.Count(out, tc.want) != 1 {
 			t.Errorf("%s: %v %s", tc.args[0], err, out)
 		}
 	}

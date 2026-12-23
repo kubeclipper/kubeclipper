@@ -8,16 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"sigs.k8s.io/yaml"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
-
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	"google.golang.org/grpc"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	registry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
@@ -129,50 +126,42 @@ func (o *ServerChange) Run(parent context.Context, cli *options.CliOptions, flag
 
 func (t *topology) runChange(ctx context.Context, cli *options.CliOptions, flags options.SSHFlags, o *ServerChange) error {
 	streams := t.IOStreams
-	tlsConfig, err := t.etcdHealthTLSConfig()
-	if err != nil {
-		return err
-	}
-	cfg := clientv3.Config{
-		Endpoints:   t.etcdEndpoints(),
-		TLS:         tlsConfig,
-		DialTimeout: 5 * time.Second,
-		DialOptions: []grpc.DialOption{grpc.WithContextDialer(dialDirect)},
-	}
-	db, err := clientv3.New(cfg)
+	db, err := t.etcdClient()
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	t.db = db
-	if prepErr := t.prepare(ctx, o, streams, flags); prepErr != nil {
+	if prepErr := t.prepare(ctx, o, flags); prepErr != nil {
 		return prepErr
 	}
 	before := len(t.current)
 	after := before + len(t.add) - len(t.remove)
-	fmt.Fprintf(streams.Out, "Servers %d -> %d, add %v, retire %v\n", before, after, t.add, t.remove)
-	if err = ConfirmSize(streams, before, after, options.AssumeYes || o.DryRun, o.remove); err != nil || o.DryRun {
-		return err
+	fmt.Fprintf(streams.Out, "Servers %d -> %d\n", before, after)
+	for _, host := range t.add {
+		fmt.Fprintf(streams.Out, "  Add %s\n", host)
 	}
-	if err = t.apply(ctx, cli); err != nil {
+	for _, host := range t.remove {
+		fmt.Fprintf(streams.Out, "  Remove %s on %s\n", t.current[host].ID, host)
+	}
+	if confirmErr := ConfirmSize(streams, before, after, options.AssumeYes || o.DryRun, o.remove); confirmErr != nil || o.DryRun {
+		return confirmErr
+	}
+	if err := t.apply(ctx, cli); err != nil {
 		return fmt.Errorf("server change stopped, inspect kcctl get servers and etcd membership before retrying: %w", err)
 	}
 	return nil
 }
 
-func (t *topology) prepare(ctx context.Context, o *ServerChange, streams options.IOStreams, flags options.SSHFlags) error {
+func (t *topology) prepare(ctx context.Context, o *ServerChange, flags options.SSHFlags) error {
+	streams := t.IOStreams
 	hosts := slices.Concat(t.deployment.ServerIPs, t.add)
-	targets, err := flags.Targets(hosts, nil, false)
+	targets, err := flags.ValidatedTargets(hosts, nil, false)
 	if err != nil {
 		return err
 	}
 	t.targets = targets
 	t.sshConfig = sshutils.ForHosts(targets)
-	for _, host := range hosts {
-		if validateErr := targets[host].ValidateTarget(host); validateErr != nil {
-			return validateErr
-		}
-	}
 	if o.DryRun {
 		// Read-only preflight must not persist credentials or prompt for replacements.
 		streams.In = nil
@@ -180,7 +169,7 @@ func (t *topology) prepare(ctx context.Context, o *ServerChange, streams options
 			access.RememberCredentials = false
 		}
 	}
-	if stepErr := sudo.PreCheckError("sudo", t.sshConfig, streams, hosts); stepErr != nil {
+	if stepErr := sudo.CheckHosts(hosts, targets, streams, sshutils.SSHCmdWithSudo); stepErr != nil {
 		return stepErr
 	}
 	if len(t.add) > 0 {

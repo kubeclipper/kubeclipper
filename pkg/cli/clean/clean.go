@@ -184,16 +184,11 @@ func (c *CleanOptions) validateTargets() error {
 	if c.dry {
 		return nil
 	}
-	access, err := c.sshFlags.Targets(c.allNodes, nil, false)
+	access, err := c.sshFlags.ValidatedTargets(c.allNodes, nil, false)
 	if err != nil {
 		return err
 	}
 	c.access = access
-	for _, host := range c.allNodes {
-		if err := c.access[host].ValidateTarget(host); err != nil {
-			return err
-		}
-	}
 	if !c.cleanAll {
 		return nil
 	}
@@ -240,7 +235,7 @@ func (c *CleanOptions) RunClean() error {
 		return nil
 	}
 	servers := sets.NewString(c.deployment.ServerIPs...).List()
-	agents := sets.NewString(c.deployment.Agents.ListIP()...).List()
+	agents := c.deployment.Agents.ListIP()
 	logger.Infof("cleaning KubeClipper servers %v and agents %v", servers, agents)
 
 	if err := errors.Join(sshutils.HostErrors(c.allNodes, c.cleanNode)...); err != nil {

@@ -25,8 +25,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -129,9 +127,7 @@ func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 			if change.DryRun {
 				out := cmd.OutOrStdout()
 				fmt.Fprintln(out, "Agent join preview (platform inventory only, no host or registry probes)")
-				hosts := o.parseAgent.ListIP()
-				slices.Sort(hosts)
-				for _, h := range hosts {
+				for _, h := range o.parseAgent.ListIP() {
 					fmt.Fprint(out, h)
 					deploy.PrintAgentSettings(out, o.parseAgent[h])
 					if m, known := o.deployment.Agents[h]; known {
@@ -237,7 +233,7 @@ func (c *JoinOptions) agentConfig(metadata options.Metadata) (string, error) {
 }
 
 func (c *JoinOptions) resolveAccess() error {
-	targets, err := c.sshFlags.Targets(c.parseAgent.ListIP(), nil, false)
+	targets, err := c.sshFlags.ValidatedTargets(c.parseAgent.ListIP(), nil, false)
 	if err != nil {
 		return err
 	}
@@ -248,7 +244,7 @@ func (c *JoinOptions) resolveAccess() error {
 
 func (c *JoinOptions) preCheck() error {
 	hosts := c.parseAgent.ListIP()
-	if err := sudo.PreCheckError("sudo", c.sshConfig, c.IOStreams, hosts); err != nil {
+	if err := sudo.CheckHosts(hosts, c.targets, c.IOStreams, sshutils.SSHCmdWithSudo); err != nil {
 		return err
 	}
 	err := sshutils.RunOnHosts("join preflight", hosts, func(host string) error {
@@ -275,9 +271,6 @@ func (c *JoinOptions) ValidateArgs(cmd *cobra.Command) error {
 		if c.deployment.Agents.Exists(host) && c.deployment.Agents[host].AgentID == "" {
 			return fmt.Errorf("agent %s already deployed", host)
 		}
-		if err := c.sshConfig.ForHost(host).ValidateTarget(host); err != nil {
-			return err
-		}
 		if strings.TrimSpace(host) == "" {
 			return fmt.Errorf("empty agent address")
 		}
@@ -296,9 +289,7 @@ func (c *JoinOptions) runJoinAgentNode() error {
 	if strings.TrimSpace(serverVersion.GitVersion) == "" {
 		return fmt.Errorf("running server has no package version")
 	}
-	hosts := c.parseAgent.ListIP()
-	sort.Strings(hosts)
-	for _, ip := range hosts {
+	for _, ip := range c.parseAgent.ListIP() {
 		if err := c.installOrResume(ip, serverVersion.GitVersion, c.parseAgent[ip]); err != nil {
 			return err
 		}

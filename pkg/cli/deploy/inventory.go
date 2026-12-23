@@ -7,12 +7,11 @@ import (
 	"strconv"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
-
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
@@ -34,22 +33,28 @@ func loadServers(ctx context.Context, cli *kc.Client) (*options.Deployment, []me
 
 // LoadInventory projects the current membership and platform defaults for the installer.
 func LoadInventory(ctx context.Context, cli *kc.Client) (*options.Deployment, error) {
+	d, _, err := LoadInventoryWithNodes(ctx, cli)
+	return d, err
+}
+
+// LoadInventoryWithNodes retains the same Node list for commands that resolve user-supplied addresses.
+func LoadInventoryWithNodes(ctx context.Context, cli *kc.Client) (*options.Deployment, []v1.Node, error) {
 	d, _, err := loadServers(ctx, cli)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	nodes, e := cli.ListNodes(ctx, kc.Queries(*query.New()))
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	for idx := range nodes.Items {
-		n := nodes.Items[idx]
+		n := &nodes.Items[idx]
 		host := n.Annotations[membership.Management]
 		if net.ParseIP(host) == nil {
-			return nil, fmt.Errorf("node %s lacks verified SSH address; reconcile its registration", n.Name)
+			return nil, nil, fmt.Errorf("node %s lacks verified SSH address; reconcile its registration", n.Name)
 		}
 		if d.Agents.Exists(host) {
-			return nil, fmt.Errorf("ambiguous management address %s; distinct SSH routes required", host)
+			return nil, nil, fmt.Errorf("ambiguous management address %s; distinct SSH routes required", host)
 		}
 		d.Agents[host] = options.Metadata{
 			AgentID:      n.Name,
@@ -58,7 +63,7 @@ func LoadInventory(ctx context.Context, cli *kc.Client) (*options.Deployment, er
 			AgentLogPort: int(n.Status.AgentLogPort),
 		}
 	}
-	return d, nil
+	return d, nodes.Items, nil
 }
 
 func (d *DeployOptions) registration(host, member, cluster string) membership.Server {
@@ -76,30 +81,19 @@ func (d *DeployOptions) registration(host, member, cluster string) membership.Se
 func (d *DeployOptions) registerServers(c *kc.Client) error {
 	ctx, cancel := context.WithTimeout(context.Background(), d.deployment.KCServerHealthCheckTimeout)
 	defer cancel()
-	cfg, err := d.etcdHealthTLSConfig()
+	client, err := d.etcdClient()
 	if err != nil {
 		return err
 	}
-	clients, err := newEtcdHealthClients(d.etcdEndpoints(), cfg)
-	if err != nil {
-		return err
-	}
-	defer closeEtcdHealthClients(clients)
-	if len(clients) == 0 {
-		return fmt.Errorf("no etcd clients")
-	}
-	client, ok := clients[0].(*clientv3.Client)
-	if !ok {
-		return fmt.Errorf("missing etcd membership client")
-	}
+	defer client.Close()
 	members, err := client.MemberList(ctx)
 	if err != nil {
 		return err
 	}
 	for _, host := range d.deployment.ServerIPs {
 		id := ""
+		peer := d.peer(host)
 		for _, m := range members.Members {
-			peer := "https://" + net.JoinHostPort(host, strconv.Itoa(d.deployment.EtcdConfig.PeerPort))
 			if m.Name == d.servers[host] && !m.IsLearner && len(m.PeerURLs) == 1 && m.PeerURLs[0] == peer {
 				id = fmt.Sprintf("%x", m.ID)
 			}

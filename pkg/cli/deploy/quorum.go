@@ -20,18 +20,12 @@ func ConfirmSize(io options.IOStreams, before, after int, yes, removing bool) er
 	}
 	if io.ErrOut != nil {
 		if before > 0 {
-			fmt.Fprintf(
-				io.ErrOut,
-				"Servers %d -> %d, quorum %d -> %d, tolerated failures %d -> %d. ",
-				before,
-				after,
-				membership.Quorum(before),
-				membership.Quorum(after),
-				before-membership.Quorum(before),
-				after-membership.Quorum(after),
-			)
+			old, newQuorum := membership.Quorum(before), membership.Quorum(after)
+			fmt.Fprintf(io.ErrOut, "Quorum %d -> %d, tolerated failures %d -> %d.\n", old, newQuorum, before-old, after-newQuorum)
 		}
-		fmt.Fprintln(io.ErrOut, advice)
+		if advice != "" {
+			fmt.Fprintln(io.ErrOut, advice)
+		}
 	}
 	if yes {
 		return nil

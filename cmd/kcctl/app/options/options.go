@@ -23,9 +23,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -146,31 +148,12 @@ type OpLog = membership.OpLog
 type Agents map[string]Metadata // key:ip
 
 func (a Agents) ListIP() []string {
-	list := make([]string, 0, len(a))
-	for ip := range a {
-		list = append(list, ip)
-	}
-	return list
+	return slices.Sorted(maps.Keys(a))
 }
 
 func (a Agents) Exists(ip string) bool {
 	_, ok := a[ip]
 	return ok
-}
-
-func (a Agents) ExistsByID(id string) bool {
-	return a.IPForID(id) != ""
-}
-
-func (a Agents) IPForID(id string) string {
-	if id != "" {
-		for host, m := range a {
-			if m.AgentID == id {
-				return host
-			}
-		}
-	}
-	return ""
 }
 
 type Metadata struct {

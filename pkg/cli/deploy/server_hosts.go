@@ -134,15 +134,11 @@ func (t *topology) single(h string) *DeployOptions {
 	return &d
 }
 
-func (t *topology) stage(ctx context.Context, h string) error {
+func (d *DeployOptions) stageServer(ctx context.Context, version string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	d := t.single(h)
-	if err := t.cleanTarget(h); err != nil {
-		return err
-	}
-	if err := d.installPackages(ctx, t.version); err != nil {
+	if err := d.installPackages(ctx, version); err != nil {
 		return err
 	}
 	if err := d.sendPackageRegistryConfig(); err != nil {
@@ -160,25 +156,24 @@ func (t *topology) stage(ctx context.Context, h string) error {
 	return d.sendServerCertificates(ca, key, dir)
 }
 
-func (t *topology) startEtcd(h string) error {
-	d := t.single(h)
+func (d *DeployOptions) startEtcd(h string) error {
 	data, err := d.renderEtcdConfig(h, false, "existing")
 	if err != nil {
 		return err
 	}
-	if err := sshutils.InstallConfig(t.sshConfig, h, "/etc/kubeclipper-server/etcd.yaml", data); err != nil {
+	if err := sshutils.InstallConfig(d.sshConfig, h, "/etc/kubeclipper-server/etcd.yaml", data); err != nil {
 		return err
 	}
-	return utils.PrepareService(t.sshConfig, h, etcdUnitName, config.EtcdServiceTmpl, true)
+	return utils.PrepareService(d.sshConfig, h, etcdUnitName, config.EtcdServiceTmpl, true)
 }
-func (t *topology) startServer(ctx context.Context, h string) error {
+func (t *topology) startServer(ctx context.Context, h string, d *DeployOptions) error {
 	if err := t.writeServer(h, t.source); err != nil {
 		return err
 	}
 	if err := t.startServerService(ctx, h); err != nil {
 		return err
 	}
-	return t.single(h).deployKcConsole()
+	return d.deployKcConsole()
 }
 func (t *topology) reconcile(ctx context.Context) error {
 	data, err := t.getKcConsoleTemplateContent()

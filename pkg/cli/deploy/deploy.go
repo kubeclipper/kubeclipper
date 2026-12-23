@@ -421,14 +421,9 @@ func (d *DeployOptions) ValidateArgs() error {
 	if d.deployment.CalicoIPDetect != "" && !autodetection.CheckCalicoMethod(d.deployment.CalicoIPDetect) {
 		return fmt.Errorf("invalid --calico-ip-detect %q, use first-found, interface=REGEX or can-reach=IP", d.deployment.CalicoIPDetect)
 	}
-	targets, err := d.sshFlags.Targets(d.allNodes, d.deployment.SSHConfig, d.aio)
+	targets, err := d.sshFlags.ValidatedTargets(d.allNodes, d.deployment.SSHConfig, d.aio)
 	if err != nil {
 		return err
-	}
-	for _, host := range d.allNodes {
-		if err := targets[host].ValidateTarget(host); err != nil {
-			return err
-		}
 	}
 	d.targets = targets
 	d.sshConfig = sshutils.ForHosts(targets)
@@ -445,7 +440,7 @@ func (d *DeployOptions) preRun() error {
 	for _, host := range d.deployment.ServerIPs {
 		d.deployment.ServerIDs[host] = uuid.New().String()
 	}
-	if err := sudo.PreCheckError("sudo", d.sshConfig, d.IOStreams, d.allNodes); err != nil {
+	if err := sudo.CheckHosts(d.allNodes, d.targets, d.IOStreams, sshutils.SSHCmdWithSudo); err != nil {
 		return err
 	}
 	for agent, metadata := range d.deployment.Agents {
@@ -1046,7 +1041,7 @@ func (d *DeployOptions) waitEtcdReady() error {
 func (d *DeployOptions) etcdEndpoints() []string {
 	endpoints := make([]string, 0, len(d.deployment.ServerIPs))
 	for _, host := range d.deployment.ServerIPs {
-		endpoints = append(endpoints, net.JoinHostPort(host, strconv.Itoa(d.deployment.EtcdConfig.ClientPort)))
+		endpoints = append(endpoints, d.clientAddress(host))
 	}
 	return endpoints
 }
@@ -1086,15 +1081,26 @@ func dialDirect(ctx context.Context, addr string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", addr)
 }
 
+// Membership requests can use any available endpoint. Health checks probe each endpoint separately.
+func (d *DeployOptions) etcdClient() (*clientv3.Client, error) {
+	cfg, err := d.etcdHealthTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	return newEtcdClient(d.etcdEndpoints(), cfg)
+}
+
+func newEtcdClient(endpoints []string, tlsConfig *tls.Config) (*clientv3.Client, error) {
+	return clientv3.New(clientv3.Config{
+		Endpoints: endpoints, TLS: tlsConfig, DialTimeout: serviceHealthCheckTimeout,
+		DialOptions: []grpc.DialOption{grpc.WithContextDialer(dialDirect)},
+	})
+}
+
 func newEtcdHealthClients(endpoints []string, tlsConfig *tls.Config) ([]etcdHealthClient, error) {
 	clients := make([]etcdHealthClient, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		client, err := clientv3.New(clientv3.Config{
-			Endpoints:   []string{endpoint},
-			DialTimeout: serviceHealthCheckTimeout,
-			DialOptions: []grpc.DialOption{grpc.WithContextDialer(dialDirect)},
-			TLS:         tlsConfig,
-		})
+		client, err := newEtcdClient([]string{endpoint}, tlsConfig)
 		if err != nil {
 			closeEtcdHealthClients(clients)
 			return nil, err

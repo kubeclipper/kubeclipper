@@ -24,24 +24,20 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
-
+	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
-
-	"github.com/kubeclipper/kubeclipper/pkg/query"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
-
-	"github.com/spf13/cobra"
-
-	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
 const (
@@ -95,20 +91,17 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 			if len(o.agents) == 0 {
 				return fmt.Errorf("specify --agent NODE_ID or --server SERVER_ID")
 			}
-			if err := o.Complete(); err != nil {
+			if err := o.connect(); err != nil {
 				return err
 			}
-			if err := o.ValidateArgs(cmd); err != nil {
+			targets, err := o.selectAgents(cmd.Context())
+			if err != nil {
 				return err
 			}
-			o.agents = sets.NewString(o.agents...).List()
 			if change.DryRun {
-				for _, id := range o.agents {
-					node, err := o.checkAgentNode(id)
-					if err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "Would remove agent %s on %s (platform inventory only, no SSH checks)\n", id, o.agentHost(node))
+				for _, node := range targets {
+					fmt.Fprintf(cmd.OutOrStdout(), "Would remove agent %s on %s (platform inventory only, no SSH checks)\n",
+						node.Name, node.Annotations[membership.Management])
 				}
 				return nil
 			}
@@ -123,7 +116,7 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 					return fmt.Errorf("drain canceled")
 				}
 			}
-			return o.runDrainAgentNode()
+			return o.runDrainAgentNode(cmd.Context(), targets)
 		},
 	}
 
@@ -141,168 +134,136 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 }
 
 func (c *DrainOptions) listNode(toComplete string) []string {
-	if err := c.Complete(); err != nil {
+	if err := c.connect(); err != nil {
 		return nil
 	}
 
 	q := query.New()
-	if !c.force { // without force flag only can delete node which is not in used
-		q.LabelSelector = fmt.Sprintf("!%s", common.LabelNodeRole)
+	if !c.force {
+		q.LabelSelector = fmt.Sprintf("!%s", common.LabelClusterName)
 	}
 	nodes, err := c.client.ListNodes(context.TODO(), kc.Queries(*q))
 	if err != nil {
 		return nil
 	}
 	set := sets.NewString()
-	for _, node := range nodes.Items {
-		if strings.HasPrefix(node.Name, toComplete) {
-			set.Insert(node.Name)
+	for i := range nodes.Items {
+		name := nodes.Items[i].Name
+		if strings.HasPrefix(name, toComplete) {
+			set.Insert(name)
 		}
 	}
 
 	return set.List()
 }
 
-func (c *DrainOptions) Complete() error {
+func (c *DrainOptions) connect() error {
+	if err := c.cliOpts.Complete(); err != nil {
+		return err
+	}
 	var err error
-
-	// config Complete
-	if err = c.cliOpts.Complete(); err != nil {
-		return err
-	}
 	c.client, err = kc.FromConfig(c.cliOpts.ToRawConfig())
-	if err != nil {
-		return err
-	}
-
-	c.deployment, err = deploy.LoadInventory(context.Background(), c.client)
-	if err != nil {
-		return errors.WithMessage(err, "read platform inventory")
-	}
-	return nil
+	return err
 }
 
-func (c *DrainOptions) ValidateArgs(cmd *cobra.Command) error {
-	if c.cliOpts.Config == "" {
-		return utils.UsageErrorf(cmd, "config path cannot be empty")
+func (c *DrainOptions) selectAgents(ctx context.Context) ([]*v1.Node, error) {
+	d, nodes, err := deploy.LoadInventoryWithNodes(ctx, c.client)
+	if err != nil {
+		return nil, err
 	}
-
-	if len(c.agents) == 0 {
-		return utils.UsageErrorf(cmd, "--agent is required")
+	c.deployment = d
+	seen := sets.NewString()
+	var selected []*v1.Node
+	for _, arg := range c.agents {
+		node, resolveErr := resolveAgent(nodes, arg)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if checkErr := c.checkAssignment(node); checkErr != nil {
+			return nil, checkErr
+		}
+		if !seen.Has(node.Name) {
+			selected = append(selected, node)
+			seen.Insert(node.Name)
+		}
 	}
+	return selected, nil
+}
 
-	for i, agent := range c.agents {
-		if isAgentID(agent) {
+func resolveAgent(nodes []v1.Node, arg string) (*v1.Node, error) {
+	if arg == "" {
+		return nil, fmt.Errorf("empty --agent value")
+	}
+	var match *v1.Node
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Name == arg {
+			return n, nil
+		}
+		if !matchesIP(n, arg) {
 			continue
 		}
-		id, err := c.resolveNodeID(agent)
-		if err != nil {
-			return err
+		if match != nil {
+			return nil, fmt.Errorf("IP %s matches multiple nodes, use a node ID", arg)
 		}
-		c.agents[i] = id
+		match = n
 	}
-	for _, id := range c.agents {
-		if !c.deployment.Agents.ExistsByID(id) {
-			return fmt.Errorf("agent %s not found in current platform inventory", id)
+	if match == nil {
+		return nil, fmt.Errorf("agent %q not found, check kcctl get nodes", arg)
+	}
+	return match, nil
+}
+
+func matchesIP(n *v1.Node, ip string) bool {
+	if n.Annotations[membership.Management] == ip || n.Status.Ipv4DefaultIP == ip || n.Status.NodeIpv4DefaultIP == ip {
+		return true
+	}
+	for _, a := range n.Status.Addresses {
+		if a.Address == ip {
+			return true
 		}
+	}
+	return false
+}
+
+func (c *DrainOptions) checkAssignment(n *v1.Node) error {
+	if cluster, ok := n.Labels[common.LabelClusterName]; ok && !c.force {
+		return fmt.Errorf("agent %s is used by cluster %s", n.Name, cluster)
 	}
 	return nil
 }
 
-func (c *DrainOptions) resolveNodeID(ip string) (string, error) {
-	q := query.New()
-	nodes, err := c.client.ListNodes(context.TODO(), kc.Queries(*q))
-	if err != nil {
-		return "", fmt.Errorf("failed to list nodes: %w", err)
+func (c *DrainOptions) runDrainAgentNode(ctx context.Context, targets []*v1.Node) error {
+	hosts := make([]string, len(targets))
+	for i, n := range targets {
+		hosts[i] = n.Annotations[membership.Management]
 	}
-	var matched []string
-	for i := range nodes.Items {
-		switch {
-		case nodes.Items[i].Status.Ipv4DefaultIP == ip:
-			matched = append(matched, nodes.Items[i].Name)
-		case nodes.Items[i].Status.NodeIpv4DefaultIP == ip:
-			matched = append(matched, nodes.Items[i].Name)
-		default:
-			for _, addr := range nodes.Items[i].Status.Addresses {
-				if addr.Address == ip {
-					matched = append(matched, nodes.Items[i].Name)
-					break
-				}
-			}
-		}
-	}
-	if len(matched) == 0 {
-		return "", fmt.Errorf("node with ip %s not found, please use node id instead", ip)
-	}
-	if len(matched) > 1 {
-		return "", fmt.Errorf("ip %s matches multiple nodes, please use node id instead", ip)
-	}
-	return matched[0], nil
-}
-
-func isAgentID(id string) bool {
-	return len(id) == 36
-}
-
-func (c *DrainOptions) runDrainAgentNode() error {
-	targets := make([]*v1.Node, 0, len(c.agents))
-	hosts := make([]string, 0, len(c.agents))
-	seen := sets.NewString()
-
-	for _, node := range c.agents {
-		nodeInfo, err := c.checkAgentNode(node)
-		if err != nil {
-			return err
-		}
-		host := c.agentHost(nodeInfo)
-		if host == "" {
-			return fmt.Errorf("agent %s has no management address", node)
-		}
-		if seen.Has(host) {
-			return fmt.Errorf("multiple agents use management address %s", host)
-		}
-		seen.Insert(host)
-		hosts = append(hosts, host)
-
-		targets = append(targets, nodeInfo)
-	}
-	access, err := c.sshFlags.Targets(hosts, nil, false)
+	access, err := c.sshFlags.ValidatedTargets(hosts, nil, false)
 	if err != nil {
 		return err
 	}
 	if err := sudo.CheckHosts(hosts, access, c.IOStreams, sshutils.SSHCmdWithSudo); err != nil {
 		return err
 	}
-	for i, nodeInfo := range targets {
-		if err := c.removeAgentData(nodeInfo, access[hosts[i]]); err != nil {
-			return err
+	for i, n := range targets {
+		// Approval or SSH prompts can take time. Stop if the selected installation changed.
+		current, e := c.client.DescribeNode(ctx, n.Name)
+		if e != nil {
+			return e
+		}
+		if len(current.Items) != 1 || current.Items[0].Name != n.Name || current.Items[0].UID != n.UID ||
+			current.Items[0].Annotations[membership.Management] != hosts[i] {
+			return fmt.Errorf("agent %s changed, verify the target before draining", n.Name)
+		}
+		if checkErr := c.checkAssignment(&current.Items[0]); checkErr != nil {
+			return checkErr
+		}
+		if removeErr := c.removeAgentData(n, access[hosts[i]]); removeErr != nil {
+			return removeErr
 		}
 	}
 	logger.Info("agent node drain completed. Check remaining agents with kcctl get nodes")
 	return nil
-}
-
-func (c *DrainOptions) checkAgentNode(id string) (*v1.Node, error) {
-	nodeList, err := c.client.DescribeNode(context.TODO(), id)
-	if err != nil {
-		return nil, err
-	}
-	if len(nodeList.Items) == 0 {
-		return nil, fmt.Errorf("the node could not be drained. reason: %s does not exist", id)
-	}
-	node := nodeList.Items[0]
-	clusterName, ok := node.Labels[common.LabelClusterName]
-	if !ok || c.force {
-		return &node, nil
-	}
-	return nil, fmt.Errorf("the node could not be drained. reason: %s is used by the cluster %s", id, clusterName)
-}
-
-func (c *DrainOptions) agentHost(node *v1.Node) string {
-	if host := c.deployment.Agents.IPForID(node.Name); host != "" {
-		return host
-	}
-	return ""
 }
 
 func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
@@ -313,8 +274,8 @@ func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
 		"systemctl daemon-reload",
 	}
 
-	host := c.agentHost(node)
-	if host == "" {
+	host := node.Annotations[membership.Management]
+	if host == "" || c.deployment.Agents[host].AgentID != node.Name {
 		return fmt.Errorf("missing verified management address for %s", node.Name)
 	}
 	if node.UID == "" {
