@@ -301,7 +301,7 @@ func checkAgent(state *diagnosticState, target agentTarget) []Check {
 		return []Check{{Name: "disabled", Target: label, Status: platformstatus.Skipped, Message: fmt.Sprintf("agent %s is disabled", label)}}
 	}
 	checks := []Check{agentHeartbeat(target)}
-	if state.remote == nil || target.IP == "" {
+	if state.remote == nil || target.IP == "" || state.deployment == nil || state.deployment.Agents[target.IP].AgentID != target.ID {
 		checks = append(checks, Check{Name: "remote-service", Target: label, Status: platformstatus.Skipped, Message: "agent SSH check skipped"})
 		return checks
 	}

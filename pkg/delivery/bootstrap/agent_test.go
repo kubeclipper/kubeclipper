@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -83,4 +84,41 @@ func TestInstallRegistryConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "registry.example.test", got.Registry)
 	require.Equal(t, cfg.Password, got.Password)
+}
+
+func TestConcurrentHostReservation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "membership")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	done := make(chan struct{})
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			release, err := ReserveHost(&sshutils.SSH{}, "localhost", path)
+			results <- err
+			if err == nil {
+				<-done
+				release()
+			}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	close(done)
+	wg.Wait()
+	if (a == nil) == (b == nil) {
+		t.Fatalf("expected one reservation, got %v and %v", a, b)
+	}
+}
+
+func TestInstalledAgentUsesOriginalPort(t *testing.T) {
+	meta, err := agentMetadata([]byte("agentID: original\napiServer:\n  logAddress: ':11223'\n"))
+	require.NoError(t, err)
+	require.Equal(t, "original", meta.AgentID)
+	require.Equal(t, 11223, meta.AgentLogPort)
+	_, err = agentMetadata([]byte("agentID: original\napiServer:\n  logAddress: ':0'\n"))
+	require.Error(t, err)
 }

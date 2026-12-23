@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,13 +102,17 @@ func (h *handler) changeServer(req *restful.Request, resp *restful.Response) {
 			return
 		}
 		current, e := membership.Decode(old, time.Now())
-		if e != nil || current.UID != input.UID || current.ClusterID != input.ClusterID || current.MemberID != input.MemberID {
+		if e != nil || !current.SameInstallation(&input) {
 			restplus.HandleConflict(resp, req, fmt.Errorf("server binding changed"))
 			return
 		}
 		const retireRequested = "true"
 		if req.QueryParameter("retire") == retireRequested {
 			h.retireServer(req, resp, old, &current)
+			return
+		}
+		if !h.canTransition(req, &current, input.Phase) {
+			restplus.HandleConflict(resp, req, fmt.Errorf("invalid server transition or no other ready server"))
 			return
 		}
 		current.Phase = input.Phase
@@ -150,4 +155,17 @@ func (h *handler) retireServer(req *restful.Request, resp *restful.Response, old
 		return
 	}
 	writeServerResponse(resp, current)
+}
+
+func (h *handler) canTransition(req *restful.Request, current *membership.Server, phase string) bool {
+	if phase == membership.Active {
+		return current.Phase == membership.Joining
+	}
+	if phase != membership.Draining || current.Phase != membership.Active {
+		return false
+	}
+	items, err := h.serverMembers(req)
+	return err == nil && slices.ContainsFunc(items, func(s membership.Server) bool {
+		return s.ID != current.ID && s.Phase == membership.Active && s.Ready
+	})
 }

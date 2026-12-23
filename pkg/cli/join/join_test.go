@@ -100,7 +100,7 @@ func TestRejectExistingAgentBeforeSSH(t *testing.T) {
 	o.deployment.Agents = options.Agents{"192.0.2.1": {}}
 	o.parseAgent = options.Agents{"192.0.2.1": {}}
 	o.sshConfig = &sshutils.SSH{User: "ops", Password: "new-login", Port: 22}
-	if err := o.ValidateArgs(&cobra.Command{}); err == nil || !strings.Contains(err.Error(), "already deployed") {
+	if err := o.ValidateArgs(&cobra.Command{}); err == nil || !strings.Contains(err.Error(), "ambiguous agent management address") {
 		t.Fatalf("unexpected validation result: %v", err)
 	}
 }

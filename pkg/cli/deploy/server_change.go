@@ -16,6 +16,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	registry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
@@ -56,22 +57,35 @@ type topology struct {
 	switchAPI                  bool
 }
 
+func (o *ServerChange) accepts(s *membership.Server) bool {
+	switch s.Phase {
+	case membership.Active:
+		return s.Ready
+	case membership.Joining:
+		return !o.remove && len(o.hosts) == 1 && o.hosts[0] == s.Address
+	case membership.Draining:
+		return o.remove && len(o.hosts) == 1 && o.hosts[0] == s.ID
+	}
+	return false
+}
+
 func (t *topology) selectHosts(items []membership.Server, endpoint string, o *ServerChange) error {
 	t.current = make(map[string]membership.Server, len(items))
 	for i := range items {
 		s := items[i]
-		if !s.Ready || s.Phase != membership.Active {
+		retire := o.remove && slices.Contains(o.hosts, s.ID)
+		if !o.accepts(&s) {
 			return fmt.Errorf("server %s is not ready and active", s.ID)
 		}
 		t.current[s.Address] = s
 		t.clusterID = s.ClusterID
 		t.servers[s.Address] = s.Hostname
-		if o.remove && slices.Contains(o.hosts, s.ID) {
+		if retire {
 			t.remove = append(t.remove, s.Address)
 			if strings.TrimRight(endpoint, "/") == s.Endpoint {
 				t.switchAPI = true
 			}
-		} else {
+		} else if s.Phase == membership.Active {
 			t.source = s.Address
 		}
 	}
@@ -85,6 +99,9 @@ func (t *topology) selectHosts(items []membership.Server, endpoint string, o *Se
 		return nil
 	}
 	for _, h := range o.hosts {
+		if t.current[h].Phase == membership.Joining {
+			continue
+		}
 		if !validServerIP(h) || net.ParseIP(h).IsLoopback() || t.deployment.ServerIDs[h] != "" {
 			return fmt.Errorf("invalid or duplicate server address %q", h)
 		}
@@ -132,10 +149,14 @@ func (t *topology) runChange(ctx context.Context, cli *options.CliOptions, flags
 	}
 	defer db.Close()
 	t.db = db
+	t.db.SetEndpoints(t.addresses(t.source)...)
 	if prepErr := t.prepare(ctx, o, flags); prepErr != nil {
 		return prepErr
 	}
 	before := len(t.current)
+	if len(t.add) == 1 && t.current[t.add[0]].Phase == membership.Joining {
+		before--
+	}
 	after := before + len(t.add) - len(t.remove)
 	fmt.Fprintf(streams.Out, "Servers %d -> %d\n", before, after)
 	for _, host := range t.add {
@@ -155,7 +176,12 @@ func (t *topology) runChange(ctx context.Context, cli *options.CliOptions, flags
 
 func (t *topology) prepare(ctx context.Context, o *ServerChange, flags options.SSHFlags) error {
 	streams := t.IOStreams
-	hosts := slices.Concat(t.deployment.ServerIPs, t.add)
+	hosts := slices.Clone(t.deployment.ServerIPs)
+	for _, h := range t.add {
+		if !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
 	targets, err := flags.ValidatedTargets(hosts, nil, false)
 	if err != nil {
 		return err
@@ -172,7 +198,7 @@ func (t *topology) prepare(ctx context.Context, o *ServerChange, flags options.S
 	if stepErr := sudo.CheckHosts(hosts, targets, streams, sshutils.SSHCmdWithSudo); stepErr != nil {
 		return stepErr
 	}
-	if len(t.add) > 0 {
+	if len(t.add) > 0 && t.current[t.add[0]].Phase != membership.Joining {
 		v, e := t.api.Version(ctx)
 		if e != nil {
 			return e
@@ -218,7 +244,14 @@ func (t *topology) switchClient(ctx context.Context, cli *options.CliOptions) er
 }
 
 func (t *topology) apply(ctx context.Context, cli *options.CliOptions) error {
-	if err := t.check(ctx, t.remove, ""); err != nil {
+	// All clients with the same membership select the same host, including
+	// clients retiring different servers. Recheck the snapshot after confirmation.
+	release, err := bootstrap.ReserveHost(t.sshConfig, slices.Min(t.deployment.ServerIPs), "/run/kcctl-server-change.lock")
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := t.verifyRoster(ctx); err != nil {
 		return err
 	}
 	if t.switchAPI {
@@ -231,6 +264,9 @@ func (t *topology) apply(ctx context.Context, cli *options.CliOptions) error {
 		if err := t.addServer(ctx, host); err != nil {
 			return fmt.Errorf("add %s: %w", host, err)
 		}
+		if err := t.reconcile(ctx, host); err != nil {
+			return err
+		}
 		fmt.Fprintf(t.Out, "Added server %s\n", host)
 		if err := options.SaveSSH([]string{host}, t.targets); err != nil {
 			return fmt.Errorf("server added, saving SSH failed: %w", err)
@@ -240,6 +276,30 @@ func (t *topology) apply(ctx context.Context, cli *options.CliOptions) error {
 		if err := t.retireHost(ctx, host); err != nil {
 			return fmt.Errorf("remove %s: %w", host, err)
 		}
+		if err := t.reconcile(ctx, ""); err != nil {
+			return err
+		}
 	}
-	return t.reconcile(ctx)
+	return nil
+}
+
+func (t *topology) verifyRoster(ctx context.Context) error {
+	list, err := t.api.Servers(ctx)
+	if err != nil {
+		return err
+	}
+	return t.matchRoster(list.Items)
+}
+func (t *topology) matchRoster(items []membership.Server) error {
+	if len(items) != len(t.current) {
+		return fmt.Errorf("server count changed; repeat preflight")
+	}
+	for i := range items {
+		s := items[i]
+		old := t.current[s.Address]
+		if !old.SameInstallation(&s) || old.Phase != s.Phase || s.Phase == membership.Active && !s.Ready {
+			return fmt.Errorf("server %s changed or unavailable; repeat preflight", s.ID)
+		}
+	}
+	return nil
 }

@@ -31,10 +31,48 @@ func loadServers(ctx context.Context, cli *kc.Client) (*options.Deployment, []me
 	return d, servers.Items, err
 }
 
-// LoadInventory projects the current membership and platform defaults for the installer.
 func LoadInventory(ctx context.Context, cli *kc.Client) (*options.Deployment, error) {
-	d, _, err := LoadInventoryWithNodes(ctx, cli)
+	d, _, err := LoadAllHosts(ctx, cli)
 	return d, err
+}
+
+// LoadAllHosts fails closed for operations covering every agent.
+func LoadAllHosts(ctx context.Context, cli *kc.Client) (*options.Deployment, []v1.Node, error) {
+	d, err := LoadStableServers(ctx, cli)
+	if err != nil {
+		return nil, nil, err
+	}
+	nodes, err := loadAgents(ctx, cli, d)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range nodes {
+		if err := CheckAgentAddress(d, &nodes[i]); err != nil {
+			return nil, nil, err
+		}
+	}
+	return d, nodes, nil
+}
+
+func CheckAgentAddress(d *options.Deployment, n *v1.Node) error {
+	host := n.Annotations[membership.Management]
+	if host == "" || d.Agents[host].AgentID != n.Name {
+		return fmt.Errorf("node %s has missing or ambiguous management address %q", n.Name, host)
+	}
+	return nil
+}
+
+func LoadStableServers(ctx context.Context, cli *kc.Client) (*options.Deployment, error) {
+	d, servers, err := loadServers(ctx, cli)
+	if err != nil {
+		return nil, err
+	}
+	for i := range servers {
+		if servers[i].Phase != membership.Active {
+			return nil, fmt.Errorf("server %s is %s; finish membership changes before continuing", servers[i].ID, servers[i].Phase)
+		}
+	}
+	return d, nil
 }
 
 // LoadInventoryWithNodes retains the same Node list for commands that resolve user-supplied addresses.
@@ -43,18 +81,24 @@ func LoadInventoryWithNodes(ctx context.Context, cli *kc.Client) (*options.Deplo
 	if err != nil {
 		return nil, nil, err
 	}
+	nodes, e := loadAgents(ctx, cli, d)
+	return d, nodes, e
+}
+
+func loadAgents(ctx context.Context, cli *kc.Client, d *options.Deployment) ([]v1.Node, error) {
 	nodes, e := cli.ListNodes(ctx, kc.Queries(*query.New()))
 	if e != nil {
-		return nil, nil, e
+		return nil, e
 	}
 	for idx := range nodes.Items {
 		n := &nodes.Items[idx]
 		host := n.Annotations[membership.Management]
 		if net.ParseIP(host) == nil {
-			return nil, nil, fmt.Errorf("node %s lacks verified SSH address; reconcile its registration", n.Name)
+			continue
 		}
 		if d.Agents.Exists(host) {
-			return nil, nil, fmt.Errorf("ambiguous management address %s; distinct SSH routes required", host)
+			d.Agents[host] = options.Metadata{} // Never pick a winner for an ambiguous SSH route.
+			continue
 		}
 		d.Agents[host] = options.Metadata{
 			AgentID:      n.Name,
@@ -63,7 +107,7 @@ func LoadInventoryWithNodes(ctx context.Context, cli *kc.Client) (*options.Deplo
 			AgentLogPort: int(n.Status.AgentLogPort),
 		}
 	}
-	return d, nodes.Items, nil
+	return nodes.Items, nil
 }
 
 func (d *DeployOptions) registration(host, member, cluster string) membership.Server {

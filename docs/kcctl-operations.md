@@ -63,4 +63,8 @@ kcctl clean --all --dry-run
 
 换管理机后，平台登录只提供当前账号获准的 API 访问。实际安装还需要目标主机访问权限、签发证书所需的材料和包源访问权限。API 不可用时先恢复访问，批量清理不会从本机 SSH 地址簿推断目标。
 
+例如，在新管理机上用 `kcctl login --host https://kc.example.org:8080 --username admin --certificate-authority ./ca.crt` 登录。请用证书覆盖的实际 API 地址。
+
+`clean --all` 先清理独立 Agent，再处理 Server 及同机 Agent。独立 Agent 失败时先修复该主机，再重跑命令。若首次安装在登记前中断，请对照原安装参数逐台确认主机服务，平台无法列出尚未登记的安装。
+
 升级前先运行 `kcctl doctor`。用 `kcctl upgrade --help` 核对组件和版本来源。升级没有 `--dry-run`，不要用安装预览代替升级检查。

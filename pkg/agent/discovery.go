@@ -65,11 +65,9 @@ func (p *routePool) install(items []membership.Endpoint) bool {
 	if len(ready) > 0 && !slices.Contains(ready, p.preferred) {
 		p.preferred = ""
 	}
-	if len(ready) > 0 {
-		p.urls = ready
-	} else {
-		p.urls = standby
-	}
+	// Discovery only returns active installations. Keep temporarily
+	// unavailable peers behind ready peers for failover.
+	p.urls = slices.Concat(ready, standby)
 	return true
 }
 
@@ -158,15 +156,9 @@ func (s *Server) discover(c *rest.Config, stop <-chan struct{}) error {
 	for _, endpoint := range append([]string{a.Endpoint}, a.Endpoints...) {
 		initial = append(initial, membership.Endpoint{URL: endpoint, Ready: true})
 	}
-	if !p.install(initial) {
-		return fmt.Errorf("invalid HTTPS API endpoints")
-	}
 	path := filepath.Join(filepath.Dir(a.CAFile), "server-endpoints.json")
-	if data, err := os.ReadFile(path); err == nil {
-		var items []membership.Endpoint
-		if json.Unmarshal(data, &items) == nil {
-			p.install(append(items, initial...))
-		}
+	if !p.seed(path, initial) {
+		return fmt.Errorf("invalid HTTPS API endpoints")
 	}
 	if c.Dial == nil {
 		c.Dial = (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -190,4 +182,13 @@ func (s *Server) discover(c *rest.Config, stop <-chan struct{}) error {
 		}
 	}()
 	return nil
+}
+
+func (p *routePool) seed(path string, initial []membership.Endpoint) bool {
+	data, err := os.ReadFile(path)
+	var cached []membership.Endpoint
+	if err == nil && json.Unmarshal(data, &cached) == nil && p.install(cached) {
+		return true
+	}
+	return p.install(initial)
 }

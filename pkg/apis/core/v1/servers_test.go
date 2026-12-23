@@ -51,9 +51,22 @@ func TestAgentDiscoveryIsLimited(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &items) != nil || len(items) != 1 || !items[0].Ready || strings.Contains(w.Body.String(), "managementAddress") || strings.Contains(w.Body.String(), "memberID") {
 		t.Fatalf("bad discovery response: %d %s", w.Code, w.Body.String())
 	}
-	s.UID = "old"
+	s.UID = "new"
 	s.Phase = membership.Draining
 	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := httptest.NewRequestWithContext(t.Context(), http.MethodPost, membership.Path+"/servers", strings.NewReader(string(data)))
+	last.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, last)
+	if w.Code != 409 {
+		t.Fatalf("allowed draining last server: %d", w.Code)
+	}
+	s.UID = "old"
+	s.Phase = membership.Draining
+	data, err = json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
 	}

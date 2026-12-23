@@ -37,6 +37,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
@@ -82,6 +83,8 @@ done`
 )
 
 type CleanOptions struct {
+	client *kc.Client
+	uids   map[string]string
 	options.IOStreams
 	cliOpts    *options.CliOptions
 	deployment *options.Deployment
@@ -151,9 +154,15 @@ func (c *CleanOptions) Complete() error {
 	if err != nil {
 		return err
 	}
-	c.deployment, err = deploy.LoadInventory(context.Background(), client)
+	d, nodes, err := deploy.LoadAllHosts(context.Background(), client)
 	if err != nil {
 		return fmt.Errorf("read online host inventory: %w", err)
+	}
+	c.deployment = d
+	c.client = client
+	c.uids = map[string]string{}
+	for i := range nodes {
+		c.uids[nodes[i].Name] = string(nodes[i].UID)
 	}
 	return c.prepareTargets()
 }
@@ -225,8 +234,17 @@ func (c *CleanOptions) RunClean() error {
 	if err := sudo.CheckHosts(c.allNodes, c.access, c.IOStreams, c.runCommand); err != nil {
 		return err
 	}
+	var independent []string
 	for _, host := range c.allNodes {
+		server := slices.Contains(c.deployment.ServerIPs, host)
+		if !server {
+			independent = append(independent, host)
+		}
 		if err := deploy.VerifyHost(c.deployment, host, c.access[host], c.runCommand); err != nil {
+			id := c.deployment.Agents[host].AgentID
+			if !server && c.cleanAll && c.uids[id] != "" && bootstrap.AgentRemoved(c.access[host], host, id, c.uids[id]) {
+				continue
+			}
 			return err
 		}
 	}
@@ -238,7 +256,10 @@ func (c *CleanOptions) RunClean() error {
 	agents := c.deployment.Agents.ListIP()
 	logger.Infof("cleaning KubeClipper servers %v and agents %v", servers, agents)
 
-	if err := errors.Join(sshutils.HostErrors(c.allNodes, c.cleanNode)...); err != nil {
+	if err := errors.Join(sshutils.HostErrors(independent, c.cleanAgent)...); err != nil {
+		return err
+	}
+	if err := errors.Join(sshutils.HostErrors(servers, c.cleanNode)...); err != nil {
 		return err
 	}
 	if c.cliOpts.Config == options.DefaultConfigPath {
@@ -250,6 +271,16 @@ func (c *CleanOptions) RunClean() error {
 	}
 	logger.Info("clean successful")
 	return nil
+}
+
+func (c *CleanOptions) cleanAgent(host string) error {
+	if c.client == nil {
+		return c.cleanNode(host)
+	}
+	id := c.deployment.Agents[host].AgentID
+	return bootstrap.DrainAgent(c.access[host], host, id, c.uids[id], c.client, func() error {
+		return deploy.VerifyHost(c.deployment, host, c.access[host], c.runCommand)
+	}, func() error { return c.cleanNode(host) })
 }
 
 func (c *CleanOptions) cleanNode(host string) error {

@@ -176,7 +176,7 @@ func (c *JoinOptions) Complete() error {
 	if err != nil {
 		return err
 	}
-	c.deployment, err = deploy.LoadInventory(context.Background(), c.client)
+	c.deployment, _, err = deploy.LoadInventoryWithNodes(context.Background(), c.client)
 	if err != nil {
 		return errors.WithMessage(err, "read platform inventory")
 	}
@@ -244,7 +244,7 @@ func (c *JoinOptions) preCheck() error {
 		return err
 	}
 	err := sshutils.RunOnHosts("join preflight", hosts, func(host string) error {
-		if id, e := c.installed(host); e != nil || id != "" {
+		if m, e := c.installed(host); e != nil || m.AgentID != "" {
 			return e
 		}
 		if err := deploy.PrecheckServiceFunc("kc-agent")(c.sshConfig, host); err != nil {
@@ -265,7 +265,7 @@ func (c *JoinOptions) preCheck() error {
 func (c *JoinOptions) ValidateArgs(cmd *cobra.Command) error {
 	for host := range c.parseAgent {
 		if c.deployment.Agents.Exists(host) && c.deployment.Agents[host].AgentID == "" {
-			return fmt.Errorf("agent %s already deployed", host)
+			return fmt.Errorf("ambiguous agent management address %s", host)
 		}
 		if strings.TrimSpace(host) == "" {
 			return fmt.Errorf("empty agent address")

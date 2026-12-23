@@ -800,7 +800,7 @@ func (d *DeployOptions) RunDeploy() error {
 	}
 	d.workDir = filepath.Join(d.deployment.TempDir, "kc-deploy-"+uuid.New().String())
 	defer d.removeTempFile()
-	var agentsStartedAt time.Time
+	var client *kc.Client
 	for _, step := range []struct {
 		name, unit string
 		run        func() error
@@ -811,9 +811,21 @@ func (d *DeployOptions) RunDeploy() error {
 		{"start kc-etcd", etcdUnitName, d.deployEtcd},
 		{"wait for etcd quorum and members", etcdUnitName, d.waitEtcdReady},
 		{"start kc-server", serverUnitName, d.deployKcServer},
-		{"start kc-agent", agentUnitName, func() error { agentsStartedAt = time.Now(); return d.deployKcAgent() }},
+		{"upload configuration", serverUnitName, func() error {
+			var err error
+			client, err = d.uploadConfig()
+			return err
+		}},
+		{"start kc-agent", agentUnitName, func() error {
+			started := time.Now()
+			if err := d.deployKcAgent(); err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), d.deployment.KCServerHealthCheckTimeout)
+			defer cancel()
+			return d.waitAgentsReady(ctx, client, started, d.agentServiceRunning)
+		}},
 		{"start kc-console", consoleUnitName, d.deployKcConsole},
-		{"upload configuration", serverUnitName, func() error { return d.uploadConfig(agentsStartedAt) }},
 	} {
 		if err := deploymentStage(step.name, step.unit, step.run); err != nil {
 			return err
@@ -1301,7 +1313,7 @@ func (d *DeployOptions) waitAgentsReady(
 			lastErr = fmt.Errorf("read kc-agent readiness: %w", err)
 			return false, nil
 		}
-		lastErr = agentsReady(d.deployment.Agents, nodes.Items, startedAt)
+		lastErr = agentsReady(d.deployment.Agents, nodes.Items, startedAt.Add(-5*time.Second))
 		if lastErr != nil {
 			return false, nil
 		}
@@ -1348,13 +1360,12 @@ func agentsReady(agents options.Agents, nodes []v1.Node, startedAt time.Time) er
 		ready := false
 		for i := range nodes {
 			node := &nodes[i]
-			if metadata.AgentID != "" && node.Name != metadata.AgentID ||
-				metadata.AgentID == "" && node.Status.Ipv4DefaultIP != ip {
+			if metadata.AgentID == "" || node.Name != metadata.AgentID || node.Annotations[membership.Management] != ip {
 				continue
 			}
 			for _, condition := range node.Status.Conditions {
 				if condition.Type == v1.NodeReady && condition.Status == v1.ConditionTrue &&
-					!condition.LastHeartbeatTime.Time.Before(startedAt.Add(-5*time.Second).Truncate(time.Second)) {
+					!condition.LastHeartbeatTime.Time.Before(startedAt) {
 					ready = true
 				}
 			}
@@ -1401,7 +1412,7 @@ func (d *DeployOptions) sendConsoleCert(contents []certutils.Config, pki string)
 	return nil
 }
 
-func (d *DeployOptions) uploadConfig(agentsStartedAt time.Time) error {
+func (d *DeployOptions) uploadConfig() (*kc.Client, error) {
 	const scheme = "https"
 	host := fmt.Sprintf("%s://%s:%d", scheme, d.deployment.ServerIPs[0],
 		d.deployment.ServerPort)
@@ -1439,29 +1450,27 @@ func (d *DeployOptions) uploadConfig(agentsStartedAt time.Time) error {
 	}
 	c, err := kc.FromConfig(cfg)
 	if err != nil {
-		return err
-	}
-	if err := uploadDefaultRegistry(c, d.packageRegistryConfig); err != nil {
-		return err
-	}
-	if err := initializePlatformDefaults(c, d.deployment); err != nil {
-		return err
-	}
-	if err := uploadDeliveryPolicy(c); err != nil {
-		return err
-	}
-	if err := d.registerServers(c); err != nil {
-		return err
+		return nil, err
 	}
 	if err := cfg.Dump(); err != nil {
-		return err
+		return nil, err
+	}
+	if err := initializePlatformDefaults(c, d.deployment); err != nil {
+		return nil, err
+	}
+	if err := d.registerServers(c); err != nil {
+		return nil, err
+	}
+	if err := uploadDefaultRegistry(c, d.packageRegistryConfig); err != nil {
+		return nil, err
+	}
+	if err := uploadDeliveryPolicy(c); err != nil {
+		return nil, err
 	}
 	if err := d.sendDefaultAdminConf(); err != nil {
-		return err
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), d.deployment.KCServerHealthCheckTimeout)
-	defer cancel()
-	return d.waitAgentsReady(ctx, c, agentsStartedAt, d.agentServiceRunning)
+	return c, nil
 }
 
 func (d *DeployOptions) sendDefaultAdminConf() error {

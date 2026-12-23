@@ -130,7 +130,7 @@ func NewCmdUpgrade(stream cmdoptions.IOStreams) *cobra.Command {
 		Example:               upgradeExample,
 		Args:                  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := o.Complete(); err != nil {
+			if err := o.Complete(args[0]); err != nil {
 				return err
 			}
 			if err := o.Validate(cmd, args); err != nil {
@@ -150,7 +150,7 @@ func NewCmdUpgrade(stream cmdoptions.IOStreams) *cobra.Command {
 	return cmd
 }
 
-func (o *UpgradeOptions) Complete() error {
+func (o *UpgradeOptions) Complete(component string) error {
 	var err error
 	if err = o.CliOpts.Complete(); err != nil {
 		return err
@@ -160,7 +160,11 @@ func (o *UpgradeOptions) Complete() error {
 		return err
 	}
 
-	o.deployment, err = deploy.LoadInventory(context.Background(), o.client)
+	if component == cmdoptions.UpgradeAll || component == cmdoptions.UpgradeAgent {
+		o.deployment, err = deploy.LoadInventory(context.Background(), o.client)
+	} else {
+		o.deployment, err = deploy.LoadStableServers(context.Background(), o.client)
+	}
 	if err != nil {
 		return errors.WithMessage(err, "read platform inventory")
 	}

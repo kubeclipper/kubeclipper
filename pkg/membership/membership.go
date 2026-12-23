@@ -21,6 +21,7 @@ const (
 	Record       = "kubeclipper.io/server"
 	Active       = "active"
 	Draining     = "draining"
+	Joining      = "joining"
 	DefaultsName = "kubeclipper-config"
 	DefaultsKey  = "PlatformConfiguration"
 	Management   = "kubeclipper.io/management-address"
@@ -76,6 +77,12 @@ type Endpoint struct {
 	Ready bool   `json:"ready"`
 }
 
+// SameInstallation excludes heartbeat, version and lifecycle changes.
+func (s *Server) SameInstallation(other *Server) bool {
+	return s.ID == other.ID && s.UID == other.UID && s.ClusterID == other.ClusterID && s.MemberID == other.MemberID &&
+		s.Address == other.Address && s.Hostname == other.Hostname && s.Endpoint == other.Endpoint
+}
+
 func (s *Server) Validate() error {
 	if _, err := uuid.Parse(s.ID); err != nil || net.ParseIP(s.Address) == nil || s.Hostname == "" {
 		return fmt.Errorf("invalid server identity or management IP")
@@ -89,7 +96,7 @@ func (s *Server) Validate() error {
 		}
 	}
 	switch s.Phase {
-	case Active, Draining:
+	case Active, Draining, Joining:
 		return nil
 	}
 	return fmt.Errorf("invalid server phase")

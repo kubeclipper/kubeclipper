@@ -22,7 +22,7 @@ func TestForceDrainStopsOnSSHFailure(t *testing.T) {
 	s := &sshutils.SSH{User: "ops", Port: 22, PkFile: filepath.Join(t.TempDir(), "missing")}
 	err := c.removeAgentData(node, s)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "cannot verify agentID on 192.0.2.1")
+	require.Contains(t, err.Error(), "cannot reserve 192.0.2.1")
 }
 
 func TestResolveAgent(t *testing.T) {

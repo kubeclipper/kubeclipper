@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/util/sets"
 
@@ -174,6 +173,9 @@ func (c *DrainOptions) selectAgents(ctx context.Context) ([]*v1.Node, error) {
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
+		if err := deploy.CheckAgentAddress(d, node); err != nil {
+			return nil, err
+		}
 		if checkErr := c.checkAssignment(node); checkErr != nil {
 			return nil, checkErr
 		}
@@ -262,55 +264,13 @@ func (c *DrainOptions) runDrainAgentNode(ctx context.Context, targets []*v1.Node
 }
 
 func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
-	// 1. remove agent
-	cmdList := []string{
-		"sh -c " + sshutils.ShellArg(utils.StopAndDisableUnit) + " sh kc-agent.service /usr/lib/systemd/system/kc-agent.service",
-		"rm -rf /usr/local/bin/kubeclipper-agent /etc/kubeclipper-agent /usr/lib/systemd/system/kc-agent.service " + c.checkOplogDir(),
-		"systemctl daemon-reload",
-	}
-
 	host := node.Annotations[membership.Management]
 	if host == "" || c.deployment.Agents[host].AgentID != node.Name {
 		return fmt.Errorf("missing verified management address for %s", node.Name)
 	}
-	if node.UID == "" {
-		return fmt.Errorf("missing UID on node %s", node.Name)
-	}
-	// Preserve proof of the checked installation until the UID-conditional
-	// API deletion commits. A retry after uninstall must not run rm again.
-	const marker = "/var/lib/kcctl/agent-drain"
-	receipt := node.Name + " " + string(node.UID)
-	if err := deploy.VerifyHost(c.deployment, host, ssh, sshutils.SSHCmdWithSudo); err != nil {
-		probe := "test ! -e " + bootstrap.AgentFile + " && test ! -e /usr/local/bin/kubeclipper-agent && " +
-			"test ! -e /usr/lib/systemd/system/kc-agent.service && test \"$(cat " + marker + ")\" = " + sshutils.ShellArg(
-			receipt,
-		)
-		if e := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, probe)); e != nil {
-			return err
-		}
-		cmdList = nil
-	} else if err := sshutils.InstallConfig(ssh, host, marker, receipt); err != nil {
-		return fmt.Errorf("remove agent on %s failed to save node identity: %w", host, err)
-	}
-	for _, v := range cmdList {
-		err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, v))
-		if err != nil {
-			return errors.WithMessagef(err, "remove agent on %s failed", host)
-		}
-	}
-
-	// 2. delete from etcd
-	err := c.client.DeleteNodeBound(context.TODO(), node.Name, string(node.UID))
-	if err != nil {
-		return errors.WithMessagef(err, "delete node %s failed", node.Name)
-	}
-
-	if cleanupErr := sshutils.DefaultWalk(
-		sshutils.SSHCmdWithSudo(ssh, host, "test \"$(cat "+marker+")\" = "+sshutils.ShellArg(receipt)+" && rm -f "+marker),
-	); cleanupErr != nil {
-		logger.Warnf("Failed to clear drain receipt on %s: %v", host, cleanupErr)
-	}
-	return nil
+	return bootstrap.DrainAgent(ssh, host, node.Name, string(node.UID), c.client,
+		func() error { return deploy.VerifyHost(c.deployment, host, ssh, sshutils.SSHCmdWithSudo) },
+		func() error { return bootstrap.RemoveAgent(ssh, host, c.checkOplogDir()) })
 }
 
 // checkOplogDir return oplog dir, avoid removing illegal folders

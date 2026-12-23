@@ -611,7 +611,7 @@ func TestLiveTimeLagPrecheck(t *testing.T) {
 func TestWaitAgentsReady(t *testing.T) {
 	started := time.Now().UTC().Truncate(time.Second)
 	readyNode := func(id, ip string, status v1.ConditionStatus, heartbeat time.Time) v1.Node {
-		return v1.Node{ObjectMeta: metav1.ObjectMeta{Name: id}, Status: v1.NodeStatus{
+		return v1.Node{ObjectMeta: metav1.ObjectMeta{Name: id, Annotations: map[string]string{"kubeclipper.io/management-address": ip}}, Status: v1.NodeStatus{
 			Ipv4DefaultIP: ip,
 			Conditions:    []v1.NodeCondition{{Type: v1.NodeReady, Status: status, LastHeartbeatTime: metav1.NewTime(heartbeat)}},
 		}}
@@ -633,6 +633,7 @@ func TestWaitAgentsReady(t *testing.T) {
 		{name: "missing agent", nodes: []v1.Node{first}, wantErr: "192.0.2.11"},
 		{name: "stale readiness after process exit", nodes: []v1.Node{first, readyNode("agent-b", "192.0.2.11", v1.ConditionTrue, started.Add(-time.Minute))}, wantErr: "192.0.2.11"},
 		{name: "agent not ready", nodes: []v1.Node{first, readyNode("agent-b", "192.0.2.11", v1.ConditionFalse, started.Add(time.Second))}, wantErr: "192.0.2.11"},
+		{name: "wrong management address", nodes: []v1.Node{first, readyNode("agent-b", "192.0.2.12", v1.ConditionTrue, started)}, wantErr: "agent-b"},
 		{name: "wrong agent identity", nodes: []v1.Node{first, readyNode("old-agent-b", "192.0.2.11", v1.ConditionTrue, started.Add(time.Second))}, wantErr: "agent-b"},
 		{name: "API unavailable", apiStatus: http.StatusServiceUnavailable, wantErr: "read kc-agent readiness"},
 	} {

@@ -36,7 +36,7 @@ func (t *topology) preflight(ctx context.Context) error {
 			return err
 		}
 	}
-	if len(t.add) > 0 {
+	if len(t.add) > 0 && t.current[t.add[0]].Phase != membership.Joining {
 		if _, _, err := certutils.LoadCaCertAndKeyFromDisk(caList()[0]); err != nil {
 			return err
 		}
@@ -171,14 +171,17 @@ func (t *topology) startServer(ctx context.Context, h string, d *DeployOptions) 
 	}
 	return d.deployKcConsole()
 }
-func (t *topology) reconcile(ctx context.Context) error {
-	data, err := t.getKcConsoleTemplateContent()
+func (t *topology) reconcile(ctx context.Context, added string) error {
+	if err := t.confirmMembership(ctx); err != nil {
+		return err
+	}
+	data, err := t.single(t.source).getKcConsoleTemplateContent()
 	if err != nil {
 		return err
 	}
 	for h := range t.current {
-		// The last addition already started with the complete membership.
-		if len(t.add) > 0 && h == t.add[len(t.add)-1] {
+		// A newly added server already has the current membership.
+		if h == added {
 			continue
 		}
 		if stepErr := t.check(ctx, nil, ""); stepErr != nil {
@@ -205,6 +208,9 @@ func (t *topology) reconcile(ctx context.Context) error {
 
 func (t *topology) checkNewServers(names map[string]bool) error {
 	for _, h := range t.add {
+		if t.current[h].Phase == membership.Joining {
+			continue
+		}
 		name, err := sshutils.GetRemoteHostName(t.sshConfig, h)
 		if err != nil {
 			return err

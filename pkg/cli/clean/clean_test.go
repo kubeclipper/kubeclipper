@@ -340,3 +340,22 @@ func TestShellArgPreservesLiteralPath(t *testing.T) {
 		t.Fatalf("quoted path prints %q, want %q: %v", output, value, err)
 	}
 }
+
+func TestCleanAgentFailureLeavesServerRunning(t *testing.T) {
+	c := cleanFixture(t, multiNodeConfig)
+	require.NoError(t, c.prepareTargets())
+	c.runCommand = func(_ *sshutils.SSH, host, cmd string) (sshutils.Result, error) {
+		switch {
+		case cmd == "id -u":
+			return sshutils.Result{Stdout: "0"}, nil
+		case strings.HasPrefix(cmd, "cat /etc/kubeclipper-"):
+			return sshutils.Result{Stdout: "serverID: server-one\nagentID: agent-one\n"}, nil
+		case host == "192.0.2.10":
+			t.Error("server cleanup started before independent agents completed")
+		}
+		return sshutils.Result{}, errors.New("agent stop failed")
+	}
+	err := c.RunClean()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "agent stop failed")
+}

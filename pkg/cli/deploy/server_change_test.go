@@ -102,3 +102,35 @@ func TestServerRemovalSelectsSurvivingAPI(t *testing.T) {
 		t.Fatal("accepted offline member")
 	}
 }
+
+func TestServerChangeRejectsStaleRoster(t *testing.T) {
+	items := []membership.Server{
+		{ID: "a", Address: "192.0.2.1", Phase: membership.Active, Ready: true},
+		{ID: "b", Address: "192.0.2.2", Phase: membership.Active, Ready: true},
+	}
+	topo := testTopology(items)
+	change := &ServerChange{hosts: []string{"a"}, remove: true}
+	if err := topo.selectHosts(items, "", change); err != nil {
+		t.Fatal(err)
+	}
+	items[1].Phase = membership.Draining
+	items[1].Ready = false
+	if topo.matchRoster(items) == nil {
+		t.Fatal("accepted stale removal of the last active server")
+	}
+	if testTopology(items).selectHosts(items, "", change) == nil {
+		t.Fatal("allowed a different drain")
+	}
+	change.hosts = []string{"b"}
+	if err := testTopology(items).selectHosts(items, "", change); err != nil {
+		t.Fatal(err)
+	}
+	items[1].Phase = membership.Joining
+	retry := testTopology(items)
+	if err := retry.selectHosts(items, "", &ServerChange{hosts: []string{items[1].Address}}); err != nil {
+		t.Fatal(err)
+	}
+	if retry.source != items[0].Address || retry.deployment.ServerIDs[items[1].Address] != "b" {
+		t.Fatal("retry replaced identity or used incomplete server")
+	}
+}

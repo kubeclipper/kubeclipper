@@ -148,7 +148,7 @@ Key properties:
 
 - Release kcctl binaries use their verified release inventory's GHCR prefix by
   default. `KCZONE=cn` selects `registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`.
-  `--package-registry` and a saved deploy configuration take precedence over this
+  `--package-registry` takes precedence over this
   preset. The effective value and its source are logged.
 - Before touching any node, deploy sends a HEAD request for the exact
   `package-kubeclipper` tag in the embedded manifest. This check requires
@@ -165,11 +165,11 @@ Key properties:
 
 ### Default cluster image registry
 
-Deploy resolves its package registry from the explicit flag, deployment configuration,
-or zone preset. It creates the `kc-package-registry` Registry with the configured
-host, repository prefix, authentication and TLS settings, and records its name
-as `defaultImageRegistry` in the deploy configuration. An identical Registry
-is reused; a conflicting resource is rejected without deleting or replacing it.
+Deploy resolves its package registry from the explicit flag or zone preset.
+It creates the `kc-package-registry` Registry with the configured
+host, repository prefix, authentication and TLS settings. The platform uses this
+fixed Registry name by default. Deploy reuses an identical Registry and rejects
+a conflicting resource without deleting or replacing it.
 
 New clusters use the platform default unless an explicit `--image-registry`
 Registry name is given. The resolved reference is saved on the cluster.
