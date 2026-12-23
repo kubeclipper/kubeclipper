@@ -20,7 +20,6 @@ package kubeadm
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -50,7 +49,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	agentconfig "github.com/kubeclipper/kubeclipper/pkg/agent/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
-	cliutils "github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/clustermanage"
 	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
@@ -59,7 +57,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
-	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 	tmplutil "github.com/kubeclipper/kubeclipper/pkg/utils/template"
 )
@@ -410,50 +407,21 @@ func (r *Kubeadm) deployKCAgent(ctx context.Context, node *v1.WorkerNode, region
 		return nil
 	}
 
-	// 1. install the agent binary for the running server's version tag
 	registryConfig, err := deliveryregistry.LoadServer()
 	if err != nil {
 		return errors.WithMessage(err, "resolve package registry config")
 	}
-	if err := bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
-		Registry:       deployment.PackageRegistry,
-		Arch:           bootstrap.RuntimeArch(),
-		ServerVersion:  k8sversion.Get().GitVersion,
-		SSH:            r.ssh(),
-		Hosts:          []string{ip},
-		NeedAgent:      false,
-		RegistryConfig: registryConfig,
-		RemoteTempDir:  deployment.TempDir,
-	}); err != nil {
-		return errors.WithMessage(err, "install bootstrap agent from registry")
-	}
-
-	data, err := json.Marshal(registryConfig) //nolint:gosec // Agent config is delivered privately over authenticated SSH.
-	if err != nil {
+	ssh := r.ssh()
+	caPath := filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath)
+	meta := options.Metadata{Region: region, AgentID: node.ID}
+	if err := bootstrap.StageAgent(ctx, ssh, ip, k8sversion.Get().GitVersion, caPath, deployment, meta, registryConfig); err != nil {
 		return err
 	}
-	if stepErr := sshutils.InstallConfig(r.ssh(), ip, deliveryregistry.AgentConfigPath, string(data)); stepErr != nil {
-		return stepErr
-	}
-	// 2. sign the agent certificate with the platform CA on this server node
-	// and send ca.crt/agent.crt/agent.key to the node
-	if err := r.sendAgentCerts(ip, node.ID); err != nil {
-		return err
-	}
-
-	// 3. write the agent config + systemd unit and start the agent
-	agentConfig, err := deployment.GetKcAgentConfigTemplateContent(options.Metadata{Region: region, AgentID: node.ID})
-	if err != nil {
-		return errors.WithMessage(err, "GetKcAgentConfigTemplateContent")
-	}
-	if installErr := sshutils.InstallConfig(r.ssh(), ip, "/etc/kubeclipper-agent/kubeclipper-agent.yaml", agentConfig); installErr != nil {
-		return installErr
-	}
-	if unitErr := sshutils.InstallUnit(r.ssh(), ip, "kc-agent", config.KcAgentService); unitErr != nil {
+	if unitErr := sshutils.InstallUnit(ssh, ip, "kc-agent", config.KcAgentService); unitErr != nil {
 		return unitErr
 	}
 	started := time.Now()
-	if _, serviceErr := sshutils.SSHCmdWithSudo(r.ssh(), ip,
+	if _, serviceErr := sshutils.SSHCmdWithSudo(ssh, ip,
 		"systemctl daemon-reload && systemctl enable kc-agent && systemctl restart kc-agent"); serviceErr != nil {
 		return serviceErr
 	}
@@ -479,62 +447,7 @@ func (r *Kubeadm) deployKCAgent(ctx context.Context, node *v1.WorkerNode, region
 	}
 }
 
-// sendAgentCerts signs an agent client certificate for the node with the
-// platform CA (read from this server node's PKI directory) and copies the
-// chain to the node's agent config directory.
-func (r *Kubeadm) sendAgentCerts(ip, agentID string) error {
-	caPath := filepath.Join(options.DefaultKcServerConfigPath, options.DefaultCaPath)
-	sources, err := signAgentCerts(caPath, ip, agentID)
-	if err != nil {
-		return err
-	}
-	destination := filepath.Join(options.DefaultKcAgentConfigPath, options.DefaultAgentPKIPath)
-	for _, source := range sources {
-		if err := cliutils.SendPackageV2WithTempDir(r.ssh(), source, []string{ip}, destination, nil, nil, r.deployTempDir()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func signAgentCerts(caPath, ip, agentID string) ([]string, error) {
-	caConfig := certutils.Config{Path: caPath, BaseName: options.Ca, CommonName: options.Ca}
-	caCert, caKey, err := certutils.LoadCaCertAndKeyFromDisk(caConfig)
-	if err != nil {
-		return nil, fmt.Errorf("load KubeClipper CA: %w", err)
-	}
-	altNames := certutils.AltNames{DNSNames: map[string]string{agentID: agentID}, IPs: map[string]net.IP{}}
-	if parsed := net.ParseIP(ip); parsed != nil {
-		altNames.IPs[parsed.String()] = parsed
-	}
-	certConfig := certutils.Config{
-		Path: filepath.Join(caPath, "agents", agentID), BaseName: "agent",
-		CAName: options.Ca, CommonName: "system:kc-agent:" + agentID, Organization: []string{"system:kc-agents"},
-		Year: 100, AltNames: altNames, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-	}
-	cert, key, err := certutils.NewCaCertAndKeyFromRoot(certConfig, caCert, caKey)
-	if err != nil {
-		return nil, err
-	}
-	if err := certutils.WriteCertAndKey(certConfig.Path, certConfig.BaseName, cert, key); err != nil {
-		return nil, err
-	}
-	return []string{
-		filepath.Join(caPath, options.Ca+".crt"),
-		filepath.Join(certConfig.Path, "agent.crt"),
-		filepath.Join(certConfig.Path, "agent.key"),
-	}, nil
-}
-
-func (r *Kubeadm) deployTempDir() string {
-	deployment, err := r.loadInventory()
-	if err != nil || strings.TrimSpace(deployment.TempDir) == "" {
-		return config.DefaultPkgPath
-	}
-	return deployment.TempDir
-}
-
-// drainAgent remote kc-agent for node,and delete node from kc-server
+// drainAgent removes the installed agent and its matching Node.
 func (r *Kubeadm) drainAgent(nodeIP, agentID, uid string, ssh *sshutils.SSH) error {
 	writer, ok := r.Operator.NodeWriter.(interface {
 		DeleteNodeBound(context.Context, string, string) error
@@ -693,7 +606,7 @@ func (r *Kubeadm) agentStatus(ip string) (id, region string, active bool) {
 	}
 
 	ret, err = sshutils.SSHCmdWithSudo(r.ssh(), ip,
-		"cat /etc/kubeclipper-agent/kubeclipper-agent.yaml")
+		"cat "+bootstrap.AgentFile)
 	if err != nil {
 		logger.Warnf("check node %s failed: %s", ip, err.Error())
 		return "", "", true

@@ -29,6 +29,7 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
@@ -209,19 +210,7 @@ func handleMultiNICWarning(name string, streams options.IOStreams, hosts []strin
 		"Multiple IPv4 interfaces on %s. Check the agent address or specify --ip-detect interface=NAME or cidr=NETWORK/MASK.",
 		strings.Join(hosts, ", "),
 	)
-	if options.AssumeYes {
-		return nil
-	}
-	if streams.ErrOut != nil {
-		fmt.Fprint(streams.ErrOut, "Continue with first-found? [y/N] ")
-	}
-	var answer string
-	if streams.In != nil {
-		if _, err := fmt.Fscanln(streams.In, &answer); err != nil {
-			return fmt.Errorf("confirmation canceled: %w", err)
-		}
-	}
-	if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+	if options.AssumeYes || utils.Confirm(streams.In, streams.ErrOut, "Continue with first-found?") {
 		return nil
 	}
 	return fmt.Errorf("%s precheck canceled. Select a network with --ip-detect", name)

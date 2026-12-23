@@ -119,7 +119,7 @@ func TestJoinNetworkDefaults(t *testing.T) {
 		o.deployment.IPDetect, o.deployment.NodeIPDetect = tc.saved, tc.node
 		o.ipDetect, o.nodeIPDetect = tc.agentOverride, tc.nodeOverride
 		require.NoError(t, o.resolveNetwork())
-		cfg, err := o.agentConfig(options.Metadata{Region: "test"})
+		cfg, err := o.agentDeployment().GetKcAgentConfigTemplateContent(options.Metadata{Region: "test"})
 		require.NoError(t, err)
 		require.Contains(t, cfg, "ipDetect: \""+tc.want+"\"")
 		require.Contains(t, cfg, "nodeIPDetect: \""+tc.wantNode+"\"")

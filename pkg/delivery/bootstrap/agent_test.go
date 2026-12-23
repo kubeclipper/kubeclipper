@@ -1,4 +1,4 @@
-package kubeadm
+package bootstrap
 
 import (
 	"crypto/tls"
@@ -8,6 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 
 	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 )
@@ -65,4 +70,17 @@ func TestSignAgentCertsMissingServerCA(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "load KubeClipper CA") {
 		t.Fatalf("expected explicit missing CA error, got %v", err)
 	}
+}
+
+func TestInstallRegistryConfig(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "package-registry.json")
+	cfg := &deliveryregistry.Config{Registry: "registry.example.test/", Username: "test", Password: "test only"}
+	require.NoError(t, InstallRegistryConfig(&sshutils.SSH{}, []string{"localhost"}, cfg, dest))
+	info, err := os.Stat(dest)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	got, err := deliveryregistry.Load(dest)
+	require.NoError(t, err)
+	require.Equal(t, "registry.example.test", got.Registry)
+	require.Equal(t, cfg.Password, got.Password)
 }

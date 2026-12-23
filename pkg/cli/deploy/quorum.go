@@ -2,9 +2,9 @@ package deploy
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
 )
 
@@ -27,19 +27,7 @@ func ConfirmSize(io options.IOStreams, before, after int, yes, removing bool) er
 			fmt.Fprintln(io.ErrOut, advice)
 		}
 	}
-	if yes {
-		return nil
-	}
-	if io.ErrOut != nil {
-		fmt.Fprint(io.ErrOut, "Continue? [y/N] ")
-	}
-	var a string
-	if io.In != nil {
-		if _, err := fmt.Fscanln(io.In, &a); err != nil {
-			return fmt.Errorf("confirmation canceled: %w", err)
-		}
-	}
-	if !strings.EqualFold(a, "y") && !strings.EqualFold(a, "yes") {
+	if !yes && !utils.Confirm(io.In, io.ErrOut, "Continue?") {
 		return fmt.Errorf("server change canceled; use --yes to confirm non-interactively")
 	}
 	return nil

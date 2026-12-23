@@ -32,6 +32,7 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -106,13 +107,7 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 				return nil
 			}
 			if o.force && !options.AssumeYes {
-				fmt.Fprint(cmd.ErrOrStderr(), "Removing an assigned agent may disrupt its cluster. Continue? [y/N] ")
-				var answer string
-				if _, err := fmt.Fscanln(
-					cmd.InOrStdin(),
-					&answer,
-				); err != nil ||
-					(!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
+				if !utils.Confirm(cmd.InOrStdin(), cmd.ErrOrStderr(), "Removing an assigned agent may disrupt its cluster. Continue?") {
 					return fmt.Errorf("drain canceled")
 				}
 			}
@@ -286,7 +281,7 @@ func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
 	const marker = "/var/lib/kcctl/agent-drain"
 	receipt := node.Name + " " + string(node.UID)
 	if err := deploy.VerifyHost(c.deployment, host, ssh, sshutils.SSHCmdWithSudo); err != nil {
-		probe := "test ! -e " + deploy.AgentFile + " && test ! -e /usr/local/bin/kubeclipper-agent && " +
+		probe := "test ! -e " + bootstrap.AgentFile + " && test ! -e /usr/local/bin/kubeclipper-agent && " +
 			"test ! -e /usr/lib/systemd/system/kc-agent.service && test \"$(cat " + marker + ")\" = " + sshutils.ShellArg(
 			receipt,
 		)

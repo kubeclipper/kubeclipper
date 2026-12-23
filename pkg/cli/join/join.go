@@ -20,10 +20,7 @@ package join
 
 import (
 	"context"
-	"crypto/x509"
 	"fmt"
-	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,7 +38,6 @@ import (
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/autodetection"
-	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -226,10 +222,10 @@ func (c *JoinOptions) resolveNetwork() error {
 }
 
 // Render per-join overrides without mutating the shared defaults.
-func (c *JoinOptions) agentConfig(metadata options.Metadata) (string, error) {
+func (c *JoinOptions) agentDeployment() *options.Deployment {
 	cfg := *c.deployment
 	cfg.IPDetect, cfg.NodeIPDetect = c.ipDetect, c.nodeIPDetect
-	return cfg.GetKcAgentConfigTemplateContent(metadata)
+	return &cfg
 }
 
 func (c *JoinOptions) resolveAccess() error {
@@ -305,91 +301,17 @@ func (c *JoinOptions) runJoinAgentNode() error {
 }
 
 func (c *JoinOptions) agentNodeFiles(node string, metadata options.Metadata, version string) error {
-	if err := bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
-		Registry:       c.deployment.PackageRegistry,
-		Arch:           bootstrap.RuntimeArch(),
-		ServerVersion:  version,
-		SSH:            c.sshConfig,
-		Hosts:          []string{node},
-		NeedAgent:      false,
-		RegistryConfig: c.packageRegistryConfig,
-		RemoteTempDir:  c.deployment.TempDir,
-	}); err != nil {
-		return errors.Wrap(err, "install bootstrap agent from registry")
-	}
-	if err := deploy.InstallPackageRegistryConfig(
-		c.sshConfig, []string{node}, c.packageRegistryConfig, deliveryregistry.AgentConfigPath, c.deployment.TempDir,
-	); err != nil {
-		return errors.Wrap(err, "install package registry config")
-	}
-	err := c.sendCerts(node, metadata.AgentID)
-	if err != nil {
-		return err
-	}
-	agentConfig, err := c.agentConfig(metadata)
-	if err != nil {
-		return err
-	}
-	if err := sshutils.InstallConfig(c.sshConfig, node, "/etc/kubeclipper-agent/kubeclipper-agent.yaml", agentConfig); err != nil {
-		return err
-	}
-	return nil
+	caPath := filepath.Join(options.HomeDIR, options.DefaultPath, options.DefaultCaPath)
+	return bootstrap.StageAgent(context.Background(), c.sshConfig, node, version, caPath,
+		c.agentDeployment(), metadata, c.packageRegistryConfig)
 }
 
 func (c *JoinOptions) enableAgent(node string, metadata options.Metadata) error {
 	started := time.Now()
-	if err := utils.PrepareService(c.sshConfig, node, "kc-agent", config.KcAgentService, true); err != nil {
+	if err := deploy.StartAgent(c.sshConfig, node, metadata, c.deployment.KCServerHealthCheckTimeout); err != nil {
 		return err
-	}
-	port, err := metadata.LogPort()
-	if err != nil {
-		return err
-	}
-	if err := utils.WaitAgent(c.sshConfig, node, port, c.deployment.KCServerHealthCheckTimeout); err != nil {
-		return fmt.Errorf("check journalctl -u kc-agent on %s: %w", node, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	return deploy.WaitRegistered(ctx, c.client, node, metadata, started)
-}
-
-func (c *JoinOptions) sendCerts(ip, agentID string) error {
-	caPath := filepath.Join(options.HomeDIR, options.DefaultPath, options.DefaultCaPath)
-	caConfig := certutils.Config{Path: caPath, BaseName: options.Ca, CommonName: options.Ca}
-	caCert, caKey, err := certutils.LoadCaCertAndKeyFromDisk(caConfig)
-	if err != nil {
-		return fmt.Errorf("load KubeClipper CA: %w", err)
-	}
-	altNames := certutils.AltNames{DNSNames: map[string]string{agentID: agentID}, IPs: map[string]net.IP{}}
-	if parsed := net.ParseIP(ip); parsed != nil {
-		altNames.IPs[parsed.String()] = parsed
-	}
-	certConfig := certutils.Config{
-		Path: filepath.Join(options.HomeDIR, options.DefaultPath, "pki", "agents", agentID), BaseName: "agent",
-		CAName: options.Ca, CommonName: "system:kc-agent:" + agentID, Organization: []string{"system:kc-agents"},
-		Year: 100, AltNames: altNames, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-	}
-	cert, key, err := certutils.NewCaCertAndKeyFromRoot(certConfig, caCert, caKey)
-	if err != nil {
-		return err
-	}
-	if err := certutils.WriteCertAndKey(certConfig.Path, certConfig.BaseName, cert, key); err != nil {
-		return err
-	}
-	destination := filepath.Join(options.DefaultKcAgentConfigPath, options.DefaultAgentPKIPath)
-	sources := []string{
-		filepath.Join(caPath, options.Ca+".crt"),
-		filepath.Join(certConfig.Path, "agent.crt"),
-		filepath.Join(certConfig.Path, "agent.key"),
-	}
-	for _, source := range sources {
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return err
-		}
-		if err := sshutils.InstallConfig(c.sshConfig, ip, filepath.Join(destination, filepath.Base(source)), string(data)); err != nil {
-			return err
-		}
-	}
-	return nil
 }

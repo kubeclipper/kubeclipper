@@ -361,3 +361,17 @@ func RsaDecrypt(ciphertext []byte, privateKey []byte) ([]byte, error) {
 	}
 	return rsa.DecryptPKCS1v15(rand.Reader, priv, ciphertext)
 }
+
+func SignCertificates(certs []Config, ca *x509.Certificate, key crypto.Signer) error {
+	for i := range certs {
+		cert := certs[i]
+		leaf, private, err := NewCaCertAndKeyFromRoot(cert, ca, key)
+		if err != nil {
+			return err
+		}
+		if stepErr := WriteCertAndKey(cert.Path, cert.BaseName, leaf, private); stepErr != nil {
+			return stepErr
+		}
+	}
+	return nil
+}

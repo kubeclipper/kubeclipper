@@ -12,8 +12,6 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	"github.com/kubeclipper/kubeclipper/pkg/cli/config"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
 	certutils "github.com/kubeclipper/kubeclipper/pkg/utils/certs"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
@@ -161,11 +159,9 @@ func (d *DeployOptions) startEtcd(h string) error {
 	if err != nil {
 		return err
 	}
-	if err := sshutils.InstallConfig(d.sshConfig, h, "/etc/kubeclipper-server/etcd.yaml", data); err != nil {
-		return err
-	}
-	return utils.PrepareService(d.sshConfig, h, etcdUnitName, config.EtcdServiceTmpl, true)
+	return d.prepareEtcd(h, data, true)
 }
+
 func (t *topology) startServer(ctx context.Context, h string, d *DeployOptions) error {
 	if err := t.writeServer(h, t.source); err != nil {
 		return err

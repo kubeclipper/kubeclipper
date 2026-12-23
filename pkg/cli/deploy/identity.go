@@ -7,10 +7,9 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
-
-const AgentFile = "/etc/kubeclipper-agent/kubeclipper-agent.yaml"
 
 // VerifyHost checks the actual installation even when the access profile
 // resolves to Local. A reused IP or a copied Local profile is not authority.
@@ -20,7 +19,7 @@ func VerifyHost(d *options.Deployment, host string, access *sshutils.SSH, run ss
 	}
 	for _, check := range []struct{ path, field, id string }{
 		{serverFilePath, "serverID", d.ServerIDs[host]},
-		{AgentFile, "agentID", d.Agents[host].AgentID},
+		{bootstrap.AgentFile, "agentID", d.Agents[host].AgentID},
 	} {
 		if check.id == "" {
 			continue

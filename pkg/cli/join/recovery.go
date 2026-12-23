@@ -9,14 +9,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
-
 	"github.com/google/uuid"
 
 	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/logger"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/bootstrap"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
@@ -24,7 +24,7 @@ func (c *JoinOptions) installed(host string) (string, error) {
 	result, err := sshutils.SSHCmdWithSudo(
 		c.sshConfig,
 		host,
-		"if test -e "+deploy.AgentFile+"; then cat "+deploy.AgentFile+"; else echo absent; fi",
+		"if test -e "+bootstrap.AgentFile+"; then cat "+bootstrap.AgentFile+"; else echo absent; fi",
 	)
 	if err != nil || result.ExitCode != 0 {
 		return "", fmt.Errorf("cannot inspect agent on %s", host)

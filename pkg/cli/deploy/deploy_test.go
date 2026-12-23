@@ -317,7 +317,9 @@ func TestDeployOptions_getEtcdTemplateContent(t *testing.T) {
 	}
 
 	for _, s := range d.deployment.ServerIPs {
-		t.Log(d.etcdConfig(s, false))
+		data, err := d.renderEtcdConfig(s, false, "new")
+		require.NoError(t, err)
+		require.Contains(t, data, "initial-cluster-state: new")
 	}
 }
 
