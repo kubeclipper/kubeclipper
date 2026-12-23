@@ -2,8 +2,6 @@ package options
 
 import (
 	"fmt"
-	"net/url"
-	"strconv"
 
 	"sigs.k8s.io/yaml"
 
@@ -24,7 +22,17 @@ func RuntimePlan(data string, servers []membership.Server, registry string) (*De
 	if len(servers) == 0 {
 		return nil, fmt.Errorf("missing server registrations; check server membership")
 	}
+	for _, port := range []int{defaults.ConsolePort, defaults.Etcd.ClientPort, defaults.Etcd.PeerPort, defaults.Etcd.MetricsPort} {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid platform port %d", port)
+		}
+	}
+	if defaults.TempDir == "" || defaults.OpLog.Dir == "" || defaults.Etcd.DataDir == "" {
+		return nil, fmt.Errorf("missing platform directories")
+	}
 	d := NewDeployOptions()
+	d.ConsolePort, d.TempDir = defaults.ConsolePort, defaults.TempDir
+	d.EtcdConfig, d.OpLog = &defaults.Etcd, &defaults.OpLog
 	d.ServerIDs = map[string]string{}
 	d.Agents = Agents{}
 	d.PackageRegistry = registry
@@ -48,27 +56,16 @@ func applyServers(d *Deployment, servers []membership.Server) error {
 		if err := s.Validate(); err != nil {
 			return err
 		}
-		u, err := url.Parse(s.Endpoint)
+		port, err := s.APIPort()
 		if err != nil {
 			return err
 		}
-		port, err := strconv.Atoi(u.Port())
-		if err != nil {
-			return err
-		}
-		etcd := Etcd{ClientPort: s.ClientPort, PeerPort: s.PeerPort, MetricsPort: s.MetricsPort, DataDir: s.DataDir}
-		log := OpLog{Dir: s.LogDir, Threshold: s.LogThreshold}
-		if len(d.ServerIPs) > 0 &&
-			(port != d.ServerPort || s.ConsolePort != d.ConsolePort || s.TempDir != d.TempDir || etcd != *d.EtcdConfig || log != *d.OpLog) {
+		if len(d.ServerIPs) > 0 && port != d.ServerPort {
 			return fmt.Errorf("server settings differ; inspect server %s", s.ID)
 		}
 		d.ServerIPs = append(d.ServerIPs, s.Address)
 		d.ServerIDs[s.Address] = s.ID
 		d.ServerPort = port
-		d.ConsolePort = s.ConsolePort
-		d.TempDir = s.TempDir
-		d.EtcdConfig = &etcd
-		d.OpLog = &log
 		if s.Ready && s.Phase == membership.Active {
 			d.APIEndpoints = append(d.APIEndpoints, s.Endpoint)
 		}

@@ -900,14 +900,10 @@ func (o *UpgradeOptions) restoreNode(host, role string) error {
 func (o *UpgradeOptions) nodeHealthzOK(host string) bool {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // health probe mirrors kcctl deploy behavior for self-signed platform certs
 	client := &http.Client{Transport: tr, Timeout: nodeHealthzTimeout}
-	scheme := "https"
-	if !o.deployment.TLS {
-		scheme = "http"
-	}
 	req, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodGet,
-		fmt.Sprintf("%s://%s:%v/healthz", scheme, host, o.deployment.ServerPort),
+		fmt.Sprintf("https://%s:%v/healthz", host, o.deployment.ServerPort),
 		http.NoBody,
 	)
 	if err != nil {

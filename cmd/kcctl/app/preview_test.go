@@ -22,6 +22,14 @@ func runPreview(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
+func TestRemovedInstallerFlags(t *testing.T) {
+	for _, args := range [][]string{{"deploy", "--tls=false"}, {"join", "--resume"}, {"join", "--replace"}, {"drain", "--isolated-server"}} {
+		if _, err := runPreview(t, args...); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Errorf("expected unknown flag for %v, got %v", args, err)
+		}
+	}
+}
+
 func TestDeployPreview(t *testing.T) {
 	dir := t.TempDir()
 	old := options.DefaultSSHPath
@@ -83,9 +91,9 @@ func TestAgentPreviewsOnlyReadPlatform(t *testing.T) {
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/configmaps/kubeclipper-config"):
-			fmt.Fprint(w, `{"data":{"PlatformConfiguration":"networking:\n  ipDetect: interface=mgmt\ndefaultRegion: east"}}`)
+			fmt.Fprint(w, `{"data":{"PlatformConfiguration":"consolePort: 80\ntempDir: /tmp/kc\netcd: {clientPort: 12379, peerPort: 12380, metricsPort: 12381, dataDir: /var/lib/kc-etcd}\nopLog: {dir: /var/log/kc-agent}\nnetworking:\n  ipDetect: interface=mgmt\ndefaultRegion: east"}}`)
 		case strings.HasSuffix(r.URL.Path, "/servers"):
-			fmt.Fprint(w, `{"packageRegistry":"registry.example.com/kc","items":[{"id":"11111111-1111-4111-8111-111111111111","phase":"active","ready":true,"hostname":"a","endpoint":"https://192.0.2.1:8080","managementAddress":"192.0.2.1","memberID":"1","clusterID":"2","clientPort":12379,"peerPort":12380,"metricsPort":12381,"consolePort":80}]}`)
+			fmt.Fprint(w, `{"packageRegistry":"registry.example.com/kc","items":[{"id":"11111111-1111-4111-8111-111111111111","phase":"active","ready":true,"hostname":"a","endpoint":"https://192.0.2.1:8080","managementAddress":"192.0.2.1","memberID":"1","clusterID":"2"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/nodes"):
 			fmt.Fprint(w, `{"items":[`+node+`]}`)
 		case strings.HasSuffix(r.URL.Path, "/nodes/"+id):

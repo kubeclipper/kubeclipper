@@ -32,7 +32,7 @@ func (f *serverLeaseFixture) GetLeaseWithNamespace(context.Context, string, stri
 	return f.item.DeepCopy(), nil
 }
 func TestAgentDiscoveryIsLimited(t *testing.T) {
-	s := membership.Server{ID: "12345678-1234-4321-8234-123456789012", Address: "192.0.2.1", Hostname: "one", Endpoint: "https://192.0.2.1:8080", Phase: membership.Active, MemberID: "ab", ClusterID: "cd", ClientPort: 12379, PeerPort: 12380, MetricsPort: 12381, ConsolePort: 80, DataDir: "/private-path"}
+	s := membership.Server{ID: "12345678-1234-4321-8234-123456789012", Address: "192.0.2.1", Hostname: "one", Endpoint: "https://192.0.2.1:8080", Phase: membership.Active, MemberID: "ab", ClusterID: "cd"}
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestAgentDiscoveryIsLimited(t *testing.T) {
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, get)
 	var items []membership.Endpoint
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &items) != nil || len(items) != 1 || !items[0].Ready || strings.Contains(w.Body.String(), "private-path") || strings.Contains(w.Body.String(), "memberID") {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &items) != nil || len(items) != 1 || !items[0].Ready || strings.Contains(w.Body.String(), "managementAddress") || strings.Contains(w.Body.String(), "memberID") {
 		t.Fatalf("bad discovery response: %d %s", w.Code, w.Body.String())
 	}
 	s.UID = "old"

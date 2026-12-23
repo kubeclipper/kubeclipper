@@ -66,14 +66,12 @@ const KcCaddyTmpl = `{
 			health_interval 10s
 			health_timeout 5s
 			health_status 2xx
-{{- if .TLS }}
 			transport http {
 				tls_trust_pool file {
 					pem_file {{.CACert}}
 				}
 				tls_server_name {{.TLSServerName}}
 			}
-{{- end}}
 		}
 		try_files {path} {path}/ /index.html
 		file_server
@@ -190,19 +188,11 @@ WantedBy=multi-user.target`
 const KcServerConfigTmpl = `{{if .ServerID}}serverID: {{printf "%q" .ServerID}}
 {{end}}generic:
   bindAddress: {{.ServerAddress}}
-{{- if .TLS }}
   insecurePort: 0
   securePort: {{.ServerPort}}
   tlsCertFile: "{{.TLSCertFile}}"
   tlsPrivateKey: "{{.TLSPrivateKey}}"
   caCertFile: "{{.CACertFile}}"
-{{- else }}
-  insecurePort: {{.ServerPort}}
-  securePort: 0
-  tlsCertFile: ""
-  tlsPrivateKey: ""
-  caCertFile: ""
-{{- end}}
 authentication:
   authenticateRateLimiterMaxTries: {{.AuthenticateRateLimiterMaxTries}}
   authenticateRateLimiterDuration: {{.AuthenticateRateLimiterDuration}}

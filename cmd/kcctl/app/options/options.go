@@ -31,6 +31,8 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+
 	"github.com/spf13/pflag"
 	"gopkg.in/yaml.v2"
 	"k8s.io/client-go/util/homedir"
@@ -138,17 +140,8 @@ func (c *CliOptions) Complete() error {
 	return err
 }
 
-type Etcd struct {
-	ClientPort  int    `json:"clientPort" yaml:"clientPort,omitempty"`
-	PeerPort    int    `json:"peerPort" yaml:"peerPort,omitempty"`
-	MetricsPort int    `json:"metricsPort" yaml:"metricsPort,omitempty"`
-	DataDir     string `json:"dataDir" yaml:"dataDir,omitempty"`
-}
-
-type OpLog struct {
-	Dir       string `json:"dir" yaml:"dir,omitempty"`
-	Threshold int    `json:"threshold" yaml:"threshold,omitempty"`
-}
+type Etcd = membership.Etcd
+type OpLog = membership.OpLog
 
 type Agents map[string]Metadata // key:ip
 
@@ -211,7 +204,6 @@ type Deployment struct {
 	DefaultRegion              string                         `json:"defaultRegion" yaml:"defaultRegion,omitempty"`
 	PackageRegistry            string                         `json:"packageRegistry" yaml:"packageRegistry,omitempty"`
 	ServerPort                 int                            `json:"serverPort" yaml:"serverPort,omitempty"`
-	TLS                        bool                           `json:"tls" yaml:"tls,omitempty"`
 	TempDir                    string                         `json:"tempDir" yaml:"tempDir,omitempty"`
 	ConsolePort                int                            `json:"consolePort" yaml:"consolePort,omitempty"`
 	AuditOpts                  *option.AuditOptions           `json:"audit" yaml:"audit,omitempty"`
@@ -234,7 +226,6 @@ func NewDeployOptions() *Deployment {
 		Debug:         false,
 		DefaultRegion: "default",
 		ServerPort:    8080,
-		TLS:           true,
 		TempDir:       config.DefaultPkgPath,
 		AuditOpts:     option.NewAuditOptions(),
 		ConsolePort:   80,
@@ -277,7 +268,6 @@ func writePrivateYAML(path string, value any) error {
 func (c *Deployment) AddFlags(flags *pflag.FlagSet) {
 	flags.BoolVar(&c.Debug, "debug", c.Debug, "Enable debug logging for KubeClipper services")
 	flags.StringVarP(&c.DefaultRegion, "region", "r", c.DefaultRegion, "Default region for agents without a REGION: prefix")
-	flags.BoolVar(&c.TLS, "tls", c.TLS, "Use TLS for the KubeClipper API (required)")
 	flags.IntVar(&c.ServerPort, "server-port", c.ServerPort, "KubeClipper API port")
 	flags.StringVar(&c.TempDir, "temp-dir", c.TempDir, "Temporary directory used for deployment files (absolute path)")
 	flags.StringSliceVar(&c.ServerIPs, "server", c.ServerIPs, "Server IPv4 addresses, comma-separated. Use 1, 3 or 5 for most deployments")
@@ -336,12 +326,9 @@ func (c *Deployment) GetKcServerConfigTemplateContent(ip string) (string, error)
 	data["ServerID"] = c.ServerIDs[ip]
 	data["ServerAddress"] = ip
 	data["ServerPort"] = c.ServerPort
-	if c.TLS {
-		data["TLS"] = true
-		data["TLSCertFile"] = filepath.Join(DefaultKcServerConfigPath, DefaultKCPKIPath, fmt.Sprintf("%s.crt", KCServer))
-		data["TLSPrivateKey"] = filepath.Join(DefaultKcServerConfigPath, DefaultKCPKIPath, fmt.Sprintf("%s.key", KCServer))
-		data["CACertFile"] = filepath.Join(DefaultKcServerConfigPath, DefaultCaPath, "ca.crt")
-	}
+	data["TLSCertFile"] = filepath.Join(DefaultKcServerConfigPath, DefaultKCPKIPath, fmt.Sprintf("%s.crt", KCServer))
+	data["TLSPrivateKey"] = filepath.Join(DefaultKcServerConfigPath, DefaultKCPKIPath, fmt.Sprintf("%s.key", KCServer))
+	data["CACertFile"] = filepath.Join(DefaultKcServerConfigPath, DefaultCaPath, "ca.crt")
 	data["JwtSecret"] = c.AuthenticationOpts.JwtSecret
 	data["InitialPassword"] = c.AuthenticationOpts.InitialPassword
 	data["OAuthOptions"] = oauthOptionsYAML

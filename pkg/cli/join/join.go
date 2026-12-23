@@ -112,7 +112,7 @@ func NewCmdJoin(streams options.IOStreams) *cobra.Command {
 		Example:               joinExample,
 		Args:                  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if change.Requested() || cmd.Flags().Changed("server") {
+			if cmd.Flags().Changed("server") {
 				if cmd.Flags().Changed("package-registry") {
 					return fmt.Errorf("server joins inherit the platform package registry. Omit --package-registry")
 				}

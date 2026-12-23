@@ -9,7 +9,7 @@ import (
 )
 
 func TestServerLivenessDoesNotChangeIdentity(t *testing.T) {
-	s := Server{ID: "c876bc9d-d05a-4444-81cb-ddb98fecb3eb", Address: "192.0.2.1", Hostname: "one", Endpoint: "https://192.0.2.1:8080", Phase: Active, MemberID: "ab", ClusterID: "cd", ClientPort: 12379, PeerPort: 12380, MetricsPort: 12381, ConsolePort: 80, Ready: true}
+	s := Server{ID: "c876bc9d-d05a-4444-81cb-ddb98fecb3eb", Address: "192.0.2.1", Hostname: "one", Endpoint: "https://192.0.2.1:8080", Phase: Active, MemberID: "ab", ClusterID: "cd", Ready: true}
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)

@@ -86,7 +86,7 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 		Long:                  longDescription,
 		Example:               drainExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if change.Requested() || cmd.Flags().Changed("server") {
+			if cmd.Flags().Changed("server") {
 				if cmd.Flags().Changed("agent") || cmd.Flags().Changed("force") {
 					return fmt.Errorf("server and agent flags cannot be combined")
 				}

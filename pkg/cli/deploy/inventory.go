@@ -16,20 +16,25 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
-// LoadInventory projects the current membership and platform defaults for the installer.
-func LoadInventory(ctx context.Context, cli *kc.Client) (*options.Deployment, error) {
+func loadServers(ctx context.Context, cli *kc.Client) (*options.Deployment, []membership.Server, error) {
 	cm, err := cli.DescribeConfigMap(ctx, membership.DefaultsName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(cm.Items) != 1 {
-		return nil, fmt.Errorf("missing platform defaults")
+		return nil, nil, fmt.Errorf("missing platform defaults")
 	}
-	servers, e := cli.Servers(ctx)
-	if e != nil {
-		return nil, e
+	servers, err := cli.Servers(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	d, err := options.RuntimePlan(cm.Items[0].Data[membership.DefaultsKey], servers.Items, servers.PackageRegistry)
+	return d, servers.Items, err
+}
+
+// LoadInventory projects the current membership and platform defaults for the installer.
+func LoadInventory(ctx context.Context, cli *kc.Client) (*options.Deployment, error) {
+	d, _, err := loadServers(ctx, cli)
 	if err != nil {
 		return nil, err
 	}
@@ -59,21 +64,13 @@ func LoadInventory(ctx context.Context, cli *kc.Client) (*options.Deployment, er
 func (d *DeployOptions) registration(host, member, cluster string) membership.Server {
 	c := d.deployment
 	return membership.Server{
-		ID:           c.ServerIDs[host],
-		Hostname:     d.servers[host],
-		Address:      host,
-		Endpoint:     "https://" + net.JoinHostPort(host, strconv.Itoa(c.ServerPort)),
-		MemberID:     member,
-		ClusterID:    cluster,
-		Phase:        membership.Active,
-		ConsolePort:  c.ConsolePort,
-		ClientPort:   c.EtcdConfig.ClientPort,
-		PeerPort:     c.EtcdConfig.PeerPort,
-		MetricsPort:  c.EtcdConfig.MetricsPort,
-		DataDir:      c.EtcdConfig.DataDir,
-		TempDir:      c.TempDir,
-		LogDir:       c.OpLog.Dir,
-		LogThreshold: c.OpLog.Threshold,
+		ID:        c.ServerIDs[host],
+		Hostname:  d.servers[host],
+		Address:   host,
+		Endpoint:  "https://" + net.JoinHostPort(host, strconv.Itoa(c.ServerPort)),
+		MemberID:  member,
+		ClusterID: cluster,
+		Phase:     membership.Active,
 	}
 }
 func (d *DeployOptions) registerServers(c *kc.Client) error {
@@ -115,16 +112,16 @@ func (d *DeployOptions) registerServers(c *kc.Client) error {
 			return fmt.Errorf("register %s: %w", host, err)
 		}
 	}
-	return waitServers(ctx, c, len(members.Members))
+	return d.waitServers(ctx, c, len(members.Members))
 }
-func waitServers(ctx context.Context, c *kc.Client, count int) error {
+func (d *DeployOptions) waitServers(ctx context.Context, c *kc.Client, count int) error {
 	for {
 		list, e := c.Servers(ctx)
 		if e == nil && len(list.Items) == count {
 			ready := true
 			for idx := range list.Items {
 				item := list.Items[idx]
-				if !item.Ready {
+				if !item.Ready || d.deployment.ServerIDs[item.Address] != item.ID {
 					ready = false
 				}
 			}

@@ -31,7 +31,7 @@ func (t *topology) members(ctx context.Context) (map[string]*clientv3.Member, er
 	if err != nil {
 		return nil, err
 	}
-	if fmt.Sprintf("%x", l.Header.ClusterId) != t.plan.Original[0].ClusterID {
+	if fmt.Sprintf("%x", l.Header.ClusterId) != t.clusterID {
 		return nil, fmt.Errorf("etcd cluster identity changed")
 	}
 	result := map[string]*clientv3.Member{}
@@ -52,8 +52,7 @@ func (t *topology) members(ctx context.Context) (map[string]*clientv3.Member, er
 		result[host] = (*clientv3.Member)(m)
 	}
 	for host := range t.current {
-		s := t.current[host]
-		if result[host] == nil && (s.Phase != membership.Draining || !slices.Contains(t.plan.Remove, s.ID)) {
+		if result[host] == nil {
 			return nil, fmt.Errorf("missing etcd member for %s", host)
 		}
 	}
@@ -90,9 +89,9 @@ func (t *topology) check(ctx context.Context, retire, promote string) error {
 	var liveTarget bool
 	for host, m := range members {
 		if m.IsLearner && host != promote {
-			continue
+			return fmt.Errorf("unexpected etcd learner on %s", host)
 		}
-		healthy, err := t.healthy(ctx, host, m, host == retire)
+		healthy, err := t.healthy(ctx, host, m)
 		if err != nil {
 			return err
 		}
@@ -116,133 +115,76 @@ func (t *topology) check(ctx context.Context, retire, promote string) error {
 	}
 	return checkQuorums(voters, live, retire != "", liveTarget, promote != "")
 }
-func (t *topology) add(ctx context.Context, h string) error {
-	if s, ok := t.current[h]; ok && s.Ready {
-		return nil
+func (t *topology) addServer(ctx context.Context, h string) error {
+	if err := t.stage(ctx, h); err != nil {
+		return err
 	}
-	members, err := t.members(ctx)
+	if err := t.check(ctx, "", ""); err != nil {
+		return err
+	}
+	resp, err := t.db.MemberAddAsLearner(ctx, []string{t.peer(h)})
 	if err != nil {
 		return err
 	}
-	m := members[h]
-	if m == nil || m.IsLearner {
-		if m == nil {
-			if err := t.stage(ctx, h); err != nil {
-				return err
-			}
-			if err := t.check(ctx, "", ""); err != nil {
-				return err
-			}
-			resp, e := t.db.MemberAddAsLearner(ctx, []string{t.peer(h)})
-			if e != nil {
-				return e
-			}
-			m = (*clientv3.Member)(resp.Member)
-		}
-		if err := t.startEtcd(h, members); err != nil {
-			return err
-		}
-		if err := t.promote(ctx, h, m.ID); err != nil {
-			return err
-		}
+	id := resp.Member.ID
+	record := t.registration(h, fmt.Sprintf("%x", id), t.clusterID)
+	t.current[h] = record
+	if startErr := t.startEtcd(h); startErr != nil {
+		return startErr
 	}
-	return t.activate(ctx, h, m.ID)
-}
-func (t *topology) activate(ctx context.Context, h string, id uint64) error {
-	var err error
-	if _, ok := t.current[h]; !ok {
-		record := t.registration(h, fmt.Sprintf("%x", id), t.plan.Original[0].ClusterID)
-		record.Phase = membership.Pending
-		saved, e := t.api.ChangeServer(ctx, &record, false)
-		if e != nil {
-			return e
-		}
-		t.current[h] = saved
+	if promoteErr := t.promote(ctx, h, id); promoteErr != nil {
+		return promoteErr
 	}
-	if stepErr := ctx.Err(); stepErr != nil {
+	if startErr := t.startServer(ctx, h); startErr != nil {
+		return startErr
+	}
+	saved, err := t.api.ChangeServer(ctx, &record, false)
+	if err != nil {
+		return err
+	}
+	t.current[h] = saved
+	wait, cancel := context.WithTimeout(ctx, t.deployment.KCServerHealthCheckTimeout)
+	defer cancel()
+	if stepErr := t.waitServers(wait, t.api, len(t.current)); stepErr != nil {
 		return stepErr
 	}
-	if stepErr := t.startServer(ctx, h); stepErr != nil {
-		return stepErr
-	}
-	s := t.current[h]
-	if s.Phase == membership.Pending {
-		s.Phase = membership.Active
-		s, err = t.api.ChangeServer(ctx, &s, false)
-		if err != nil {
-			return err
-		}
-	}
-	for range 30 {
-		l, e := t.api.Servers(ctx)
-		if e == nil {
-			for idx := range l.Items {
-				item := l.Items[idx]
-				if item.UID == s.UID && item.Ready {
-					t.current[h] = item
-					t.single(h).removeTempFile()
-					return nil
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
-		}
-	}
-	return fmt.Errorf("server %s missing fresh heartbeat", h)
-}
-func (t *topology) retire(ctx context.Context, id string) error {
-	for h := range t.current {
-		s := t.current[h]
-		if s.ID == id {
-			return t.retireHost(ctx, h)
-		}
-	}
+	t.single(h).removeTempFile()
 	return nil
 }
+
 func (t *topology) retireHost(ctx context.Context, h string) error {
 	s := t.current[h]
-	id := s.ID
-	members, err := t.members(ctx)
+	if err := t.check(ctx, h, ""); err != nil {
+		return err
+	}
+	s.Phase = membership.Draining
+	draining, err := t.api.ChangeServer(ctx, &s, false)
 	if err != nil {
 		return err
 	}
-	if m := members[h]; m != nil {
-		if stepErr := t.check(ctx, h, ""); stepErr != nil {
-			return stepErr
-		}
-		if s.Phase != membership.Draining {
-			s.Phase = membership.Draining
-			s, err = t.api.ChangeServer(ctx, &s, false)
-			if err != nil {
-				return err
-			}
-			t.current[h] = s
-		}
-		// Allow at least one discovery cycle before stopping this API.
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(drainTimeout):
-		}
-		if stepErr := t.check(ctx, h, ""); stepErr != nil {
-			return stepErr
-		}
-		if _, err = t.db.MemberRemove(ctx, m.ID); err != nil {
-			return err
-		}
+	// Allow one discovery cycle before stopping this API.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(drainTimeout):
 	}
-	if id != t.plan.Isolated {
-		if _, err = t.serverFile(h); err != nil {
-			return err
-		}
-		if stepErr := t.run(h, "systemctl disable --now kc-server kc-console kc-etcd"); stepErr != nil {
-			return stepErr
-		}
+	if stepErr := t.check(ctx, h, ""); stepErr != nil {
+		return stepErr
 	}
-	if _, err = t.api.ChangeServer(ctx, &s, true); err != nil {
+	id, err := strconv.ParseUint(s.MemberID, 16, 64)
+	if err != nil {
+		return err
+	}
+	if _, err = t.db.MemberRemove(ctx, id); err != nil {
+		return err
+	}
+	if _, err = t.serverFile(h); err != nil {
+		return err
+	}
+	if stepErr := t.run(h, "systemctl disable --now kc-server kc-console kc-etcd"); stepErr != nil {
+		return stepErr
+	}
+	if _, err = t.api.ChangeServer(ctx, &draining, true); err != nil {
 		return err
 	}
 	delete(t.current, h)
@@ -252,18 +194,15 @@ func (t *topology) retireHost(ctx context.Context, h string) error {
 	return nil
 }
 
-func (t *topology) healthy(ctx context.Context, host string, m *clientv3.Member, retiring bool) (bool, error) {
+func (t *topology) healthy(ctx context.Context, host string, m *clientv3.Member) (bool, error) {
 	call, cancel := context.WithTimeout(ctx, statusTimeout)
 	st, e := t.db.Status(call, t.clientAddress(host))
 	cancel()
 	healthy := e == nil && st.Leader != 0 && len(st.Errors) == 0
-	if e == nil && (st.Header.MemberId != m.ID || fmt.Sprintf("%x", st.Header.ClusterId) != t.plan.Original[0].ClusterID) {
+	if e == nil && (st.Header.MemberId != m.ID || fmt.Sprintf("%x", st.Header.ClusterId) != t.clusterID) {
 		return false, fmt.Errorf("etcd endpoint identity mismatch on %s", host)
 	}
 
-	if retiring && t.current[host].ID == t.plan.Isolated && e == nil {
-		return false, fmt.Errorf("isolated server %s still answers etcd requests", host)
-	}
 	return healthy, nil
 }
 
@@ -288,9 +227,7 @@ func (t *topology) promote(ctx context.Context, h string, id uint64) error {
 
 func (t *topology) verifyMember(host string, m *clientv3.Member) error {
 	s, known := t.current[host]
-	if known && (s.MemberID != fmt.Sprintf("%x", m.ID) || m.IsLearner || s.ClusterID != t.plan.Original[0].ClusterID) ||
-		!known && t.plan.IDs[host] == "" ||
-		m.Name != "" && m.Name != t.servers[host] {
+	if !known || s.MemberID != fmt.Sprintf("%x", m.ID) || s.ClusterID != t.clusterID || m.Name != "" && m.Name != t.servers[host] {
 		return fmt.Errorf("unexpected etcd identity on %s", host)
 	}
 	return nil

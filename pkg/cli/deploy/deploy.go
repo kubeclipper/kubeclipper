@@ -320,14 +320,18 @@ func (d *DeployOptions) generateAuthenticationJWTSecret() error {
 	return nil
 }
 
+func validServerIP(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.To4() != nil && ip.String() == host && !ip.IsUnspecified() && !ip.IsMulticast()
+}
+
 func (d *DeployOptions) ValidateArgs() error {
 	if len(d.deployment.ServerIPs) == 0 {
 		return fmt.Errorf("specify at least one server with --server")
 	}
 	seen := map[string]bool{}
 	for _, host := range d.deployment.ServerIPs {
-		ip := net.ParseIP(host)
-		if ip == nil || ip.To4() == nil || ip.String() != host || ip.IsUnspecified() || ip.IsMulticast() {
+		if !validServerIP(host) {
 			return fmt.Errorf("invalid --server %q. Use comma-separated IPv4 addresses without ports", host)
 		}
 		if seen[host] {
@@ -335,9 +339,7 @@ func (d *DeployOptions) ValidateArgs() error {
 		}
 		seen[host] = true
 	}
-	if !d.deployment.TLS {
-		return fmt.Errorf("--tls=false is unsupported. Agents require mutual TLS")
-	}
+
 	if errs := d.deployment.AuditOpts.Validate(); len(errs) != 0 {
 		return fmt.Errorf("invalid audit settings: %w", errors.Join(errs...))
 	}
@@ -822,12 +824,17 @@ func (d *DeployOptions) RunDeploy() error {
 }
 
 func (d *DeployOptions) sendPackage() error {
-	return bootstrap.InstallBootstrapAssetsFromRegistry(context.Background(), bootstrap.BootstrapInstallOptions{
+	return d.installPackages(context.Background(), "")
+}
+
+func (d *DeployOptions) installPackages(ctx context.Context, serverVersion string) error {
+	return bootstrap.InstallBootstrapAssetsFromRegistry(ctx, bootstrap.BootstrapInstallOptions{
+		ServerOnly: serverVersion != "", ServerVersion: serverVersion,
 		Registry:       d.deployment.PackageRegistry,
 		Arch:           bootstrap.RuntimeArch(),
 		SSH:            d.sshConfig,
 		Hosts:          d.allNodes,
-		NeedAgent:      true,
+		NeedAgent:      serverVersion == "",
 		RegistryConfig: d.packageRegistryConfig,
 		RemoteTempDir:  d.workDir,
 	})
@@ -918,69 +925,18 @@ func (d *DeployOptions) generateAndSendCerts() error {
 		certs = append(certs, cert)
 	}
 
-	etcdCommonNameUsages := make(map[string][]x509.ExtKeyUsage)
-	etcdCommonNameUsages[options.EtcdServer] = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-	etcdCommonNameUsages[options.EtcdPeer] = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-	etcdCommonNameUsages[options.EtcdKcClient] = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-	etcdCommonNameUsages[options.EtcdHealthCheck] = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-
-	etcdCert := certList(options.DefaultEtcdPKIPath, options.Ca, append(altNames, d.deployment.ServerIPs...), etcdCommonNameUsages)
-	certs = append(certs, etcdCert...)
-
-	var kcCerts []certutils.Config
-	if d.deployment.TLS {
-		nameUsages := map[string][]x509.ExtKeyUsage{
-			options.KCServer: {x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-		}
-		names := append([]string{}, altNames...)
-		names = append(names, d.deployment.ServerIPs...)
-		names = append(names, options.KCServerAltName)
-		kcCerts = kcServerCertList(names, nameUsages)
-		certs = append(certs, kcCerts...)
-	}
-
-	CACerts := map[string]*x509.Certificate{}
-	CAKeys := map[string]crypto.Signer{}
-
-	for _, ca := range cas {
-		caCert, caKey, err := certutils.NewCaCertAndKey(ca)
-		if err != nil {
-			return err
-		}
-		CACerts[ca.CommonName] = caCert
-		CAKeys[ca.CommonName] = caKey
-
-		err = certutils.WriteCertAndKey(ca.Path, ca.BaseName, caCert, caKey)
-		if err != nil {
-			return err
-		}
-	}
-
-	for _, cert := range certs {
-		caCert, ok := CACerts[cert.CAName]
-		if !ok {
-			return fmt.Errorf("root ca cert not found %s", cert.CAName)
-		}
-		caKey, ok := CAKeys[cert.CAName]
-		if !ok {
-			return fmt.Errorf("root ca key not found %s", cert.CAName)
-		}
-
-		Cert, Key, err := certutils.NewCaCertAndKeyFromRoot(cert, caCert, caKey)
-		if err != nil {
-			return err
-		}
-		err = certutils.WriteCertAndKey(cert.Path, cert.BaseName, Cert, Key)
-		if err != nil {
-			return err
-		}
-	}
-
-	if err := d.sendCertAndKey(cas, options.DefaultCaPath); err != nil {
+	ca, key, err := certutils.NewCaCertAndKey(cas[0])
+	if err != nil {
 		return err
 	}
-	if err := d.sendCertAndKey(etcdCert, options.DefaultEtcdPKIPath); err != nil {
-		return err
+	if stepErr := certutils.WriteCertAndKey(cas[0].Path, cas[0].BaseName, ca, key); stepErr != nil {
+		return stepErr
+	}
+	if stepErr := signCertificates(certs, ca, key); stepErr != nil {
+		return stepErr
+	}
+	if stepErr := d.sendServerCertificates(ca, key, ""); stepErr != nil {
+		return stepErr
 	}
 	if err := sshutils.RunOnHosts("install agent identity", d.deployment.Agents.ListIP(), func(host string) error {
 		cert := agentCerts[host]
@@ -989,17 +945,54 @@ func (d *DeployOptions) generateAndSendCerts() error {
 		return err
 	}
 
-	if d.deployment.TLS {
-		err := d.sendConsoleCert(cas, options.DefaultCaPath)
+	return nil
+}
+
+func signCertificates(certs []certutils.Config, ca *x509.Certificate, key crypto.Signer) error {
+	for i := range certs {
+		cert := certs[i]
+		leaf, private, err := certutils.NewCaCertAndKeyFromRoot(cert, ca, key)
 		if err != nil {
 			return err
 		}
-		err = d.sendCertAndKey(kcCerts, options.DefaultKCPKIPath)
-		if err != nil {
-			return err
+		if stepErr := certutils.WriteCertAndKey(cert.Path, cert.BaseName, leaf, private); stepErr != nil {
+			return stepErr
 		}
 	}
 	return nil
+}
+
+// Joining a server uses a private staging directory to preserve the management machine's existing certificates.
+func (d *DeployOptions) sendServerCertificates(ca *x509.Certificate, key crypto.Signer, dir string) error {
+	var names []string
+	for _, h := range d.deployment.ServerIPs {
+		names = append(names, h, d.servers[h])
+	}
+	both := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	groups := map[string][]certutils.Config{
+		options.DefaultEtcdPKIPath: certList(options.DefaultEtcdPKIPath, options.Ca, names, map[string][]x509.ExtKeyUsage{
+			options.EtcdServer: both, options.EtcdPeer: both,
+			options.EtcdKcClient: {x509.ExtKeyUsageClientAuth}, options.EtcdHealthCheck: {x509.ExtKeyUsageClientAuth},
+		}),
+		options.DefaultKCPKIPath: kcServerCertList(append(names, options.KCServerAltName), map[string][]x509.ExtKeyUsage{options.KCServer: both}),
+	}
+	if err := d.sendCertAndKey(caList(), options.DefaultCaPath); err != nil {
+		return err
+	}
+	for path, group := range groups {
+		if dir != "" {
+			for i := range group {
+				group[i].Path = dir
+			}
+		}
+		if err := signCertificates(group, ca, key); err != nil {
+			return err
+		}
+		if err := d.sendCertAndKey(group, path); err != nil {
+			return err
+		}
+	}
+	return d.sendConsoleCert(caList(), options.DefaultCaPath)
 }
 
 func (d *DeployOptions) deployEtcd() error {
@@ -1200,15 +1193,11 @@ func (d *DeployOptions) getKcConsoleTemplateContent() (string, error) {
 		return "", err
 	}
 	var upstreams []string
-	scheme := "http"
-	if d.deployment.TLS {
-		scheme = "https"
-	}
+	const scheme = "https"
 	for k := range d.servers {
 		upstreams = append(upstreams, scheme+"://"+net.JoinHostPort(k, strconv.Itoa(d.deployment.ServerPort)))
 	}
 	var data = make(map[string]interface{})
-	data["TLS"] = d.deployment.TLS
 	data["TLSServerName"] = options.KCServerAltName
 	data["CACert"] = filepath.Join(options.DefaultKcConsoleConfigPath, options.DefaultCaPath, "ca.crt")
 	data["ConsolePort"] = d.deployment.ConsolePort
@@ -1230,36 +1219,39 @@ func (d *DeployOptions) deployKcServer() error {
 		if err := sshutils.InstallConfig(d.sshConfig, host, "/etc/kubeclipper-server/kubeclipper-server.yaml", data); err != nil {
 			return err
 		}
-		if err := utils.PrepareService(d.sshConfig, host, serverUnitName, config.KcServerService, true); err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), d.deployment.KCServerHealthCheckTimeout)
-		defer cancel()
-		return retryFunc(ctx, 3*time.Second, "kc-server health", host, d.waitServerRunning)
+		return d.startServerService(context.Background(), host)
 	})
+}
+
+func (d *DeployOptions) startServerService(parent context.Context, host string) error {
+	if err := utils.PrepareService(d.sshConfig, host, serverUnitName, config.KcServerService, true); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, d.deployment.KCServerHealthCheckTimeout)
+	defer cancel()
+	return retryFunc(ctx, time.Second, "kc-server health", host, d.waitServerRunning)
 }
 
 func (d *DeployOptions) waitServerRunning(host string) error {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
-	if d.deployment.TLS {
-		ca, err := os.ReadFile(filepath.Join(options.HomeDIR, options.DefaultPath, options.DefaultCaPath, options.Ca+".crt"))
-		if err != nil {
-			return err
-		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(ca) {
-			return fmt.Errorf("invalid KC server CA certificate")
-		}
-		tr.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: options.KCServerAltName, MinVersion: tls.VersionTLS12}
+	ca, err := os.ReadFile(filepath.Join(options.HomeDIR, options.DefaultPath, options.DefaultCaPath, options.Ca+".crt"))
+	if err != nil {
+		return err
 	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return fmt.Errorf("invalid KC server CA certificate")
+	}
+	tr.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: options.KCServerAltName, MinVersion: tls.VersionTLS12}
 	client := &http.Client{Transport: tr, Timeout: serviceHealthCheckTimeout}
 
-	addr := fmt.Sprintf("http://%s:%v/healthz", host, d.deployment.ServerPort)
-	if d.deployment.TLS {
-		addr = fmt.Sprintf("https://%s:%v/healthz", host, d.deployment.ServerPort)
+	addr := fmt.Sprintf("https://%s:%v/healthz", host, d.deployment.ServerPort)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, addr, http.NoBody)
+	if err != nil {
+		return err
 	}
-	resp, err := client.Get(addr)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1487,10 +1479,7 @@ func (d *DeployOptions) sendConsoleCert(contents []certutils.Config, pki string)
 }
 
 func (d *DeployOptions) uploadConfig(agentsStartedAt time.Time) error {
-	scheme := "http"
-	if d.deployment.TLS {
-		scheme = "https"
-	}
+	const scheme = "https"
 	host := fmt.Sprintf("%s://%s:%d", scheme, d.deployment.ServerIPs[0],
 		d.deployment.ServerPort)
 	cfg := config.Config{
@@ -1626,6 +1615,7 @@ func initializePlatformDefaults(client *kc.Client, deployment *options.Deploymen
 	}
 	dcData, err := yaml.Marshal(
 		membership.Defaults{
+			ConsolePort: deployment.ConsolePort, TempDir: deployment.TempDir, Etcd: *deployment.EtcdConfig, OpLog: *deployment.OpLog,
 			Networking: membership.Network{
 				IPDetect:       deployment.IPDetect,
 				NodeIPDetect:   deployment.NodeIPDetect,

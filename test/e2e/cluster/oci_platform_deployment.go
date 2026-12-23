@@ -422,7 +422,6 @@ func platformDeployArgs(d *options.Deployment, home string) []string {
 		strings.Join(d.ServerIPs, ","),
 		"--package-registry",
 		d.PackageRegistry,
-		fmt.Sprintf("--tls=%t", d.TLS),
 	}
 	add := func(key, value string) {
 		if value != "" {

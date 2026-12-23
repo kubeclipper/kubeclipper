@@ -49,7 +49,6 @@ func checkOCIPlatformHA() {
 	data, err := os.ReadFile(configPath) //nolint:gosec // The runner supplies the local fixture path.
 	Expect(err).NotTo(HaveOccurred())
 	Expect(yaml.Unmarshal(data, input)).To(Succeed()) //nolint:gosec // Trusted deployment fixture selected by the test runner.
-	Expect(input.TLS).To(BeTrue())
 	hosts := input.ServerIPs
 	Expect(hosts).To(HaveLen(3))
 	Expect(input.EtcdConfig).NotTo(BeNil())

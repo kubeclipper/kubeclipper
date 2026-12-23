@@ -21,14 +21,29 @@ const (
 	Record       = "kubeclipper.io/server"
 	Active       = "active"
 	Draining     = "draining"
-	Pending      = "pending"
 	DefaultsName = "kubeclipper-config"
 	DefaultsKey  = "PlatformConfiguration"
 	Management   = "kubeclipper.io/management-address"
 	Path         = "/api/core.kubeclipper.io/v1"
 )
 
+type Etcd struct {
+	ClientPort  int    `json:"clientPort" yaml:"clientPort,omitempty"`
+	PeerPort    int    `json:"peerPort" yaml:"peerPort,omitempty"`
+	MetricsPort int    `json:"metricsPort" yaml:"metricsPort,omitempty"`
+	DataDir     string `json:"dataDir" yaml:"dataDir,omitempty"`
+}
+
+type OpLog struct {
+	Dir       string `json:"dir" yaml:"dir,omitempty"`
+	Threshold int    `json:"threshold" yaml:"threshold,omitempty"`
+}
+
 type Defaults struct {
+	ConsolePort   int     `json:"consolePort"`
+	TempDir       string  `json:"tempDir"`
+	Etcd          Etcd    `json:"etcd"`
+	OpLog         OpLog   `json:"opLog"`
 	Networking    Network `json:"networking"`
 	DefaultRegion string  `json:"defaultRegion"`
 }
@@ -39,25 +54,17 @@ type Network struct {
 }
 
 type Server struct {
-	ID           string            `json:"id"`
-	UID          string            `json:"uid,omitempty"`
-	Hostname     string            `json:"hostname"`
-	Address      string            `json:"managementAddress"`
-	Endpoint     string            `json:"endpoint"`
-	MemberID     string            `json:"memberID"`
-	ClusterID    string            `json:"clusterID"`
-	Phase        string            `json:"phase"`
-	Version      string            `json:"version,omitempty"`
-	LastSeen     *metav1.MicroTime `json:"lastSeen,omitempty"`
-	Ready        bool              `json:"ready"`
-	ConsolePort  int               `json:"consolePort"`
-	ClientPort   int               `json:"clientPort"`
-	PeerPort     int               `json:"peerPort"`
-	MetricsPort  int               `json:"metricsPort"`
-	DataDir      string            `json:"dataDir"`
-	TempDir      string            `json:"tempDir"`
-	LogDir       string            `json:"logDir"`
-	LogThreshold int               `json:"logThreshold"`
+	ID        string            `json:"id"`
+	UID       string            `json:"uid,omitempty"`
+	Hostname  string            `json:"hostname"`
+	Address   string            `json:"managementAddress"`
+	Endpoint  string            `json:"endpoint"`
+	MemberID  string            `json:"memberID"`
+	ClusterID string            `json:"clusterID"`
+	Phase     string            `json:"phase"`
+	Version   string            `json:"version,omitempty"`
+	LastSeen  *metav1.MicroTime `json:"lastSeen,omitempty"`
+	Ready     bool              `json:"ready"`
 }
 type List struct {
 	Items           []Server `json:"items"`
@@ -73,14 +80,8 @@ func (s *Server) Validate() error {
 	if _, err := uuid.Parse(s.ID); err != nil || net.ParseIP(s.Address) == nil || s.Hostname == "" {
 		return fmt.Errorf("invalid server identity or management IP")
 	}
-	port, err := s.apiPort()
-	if err != nil {
+	if _, err := s.APIPort(); err != nil {
 		return err
-	}
-	for _, p := range []int{port, s.ClientPort, s.PeerPort, s.ConsolePort, s.MetricsPort} {
-		if p < 1 || p > 65535 {
-			return fmt.Errorf("invalid server port %d", p)
-		}
 	}
 	for _, id := range []string{s.MemberID, s.ClusterID} {
 		if n, e := strconv.ParseUint(id, 16, 64); e != nil || n == 0 {
@@ -88,7 +89,7 @@ func (s *Server) Validate() error {
 		}
 	}
 	switch s.Phase {
-	case Active, Pending, Draining:
+	case Active, Draining:
 		return nil
 	}
 	return fmt.Errorf("invalid server phase")
@@ -183,7 +184,7 @@ func Advice(n int) string {
 	)
 }
 
-func (s *Server) apiPort() (int, error) {
+func (s *Server) APIPort() (int, error) {
 	u, err := url.Parse(s.Endpoint)
 	if err != nil || u.User != nil || u.Scheme != "https" || u.Port() == "" || net.ParseIP(u.Hostname()) == nil || u.Path != "" ||
 		u.RawQuery != "" ||
@@ -191,8 +192,8 @@ func (s *Server) apiPort() (int, error) {
 		return 0, fmt.Errorf("invalid server API endpoint")
 	}
 	port, err := strconv.Atoi(u.Port())
-	if err != nil {
-		return 0, fmt.Errorf("invalid API port: %w", err)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid API port %q", u.Port())
 	}
 	return port, nil
 }

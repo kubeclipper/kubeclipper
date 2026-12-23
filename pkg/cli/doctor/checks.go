@@ -87,12 +87,8 @@ func checkServerNode(state *diagnosticState, host string) []Check {
 		return checks
 	}
 
-	scheme := "http"
-	if state.deployment.TLS {
-		scheme = "https"
-	}
 	checks = append(checks,
-		state.remote.httpHealth(host, "api-health", fmt.Sprintf("%s://%s/healthz", scheme, endpoint(host, state.deployment.ServerPort))),
+		state.remote.httpHealth(host, "api-health", fmt.Sprintf("https://%s/healthz", endpoint(host, state.deployment.ServerPort))),
 	)
 	for i := range checks {
 		if checks[i].Status != platformstatus.Healthy && len(checks[i].Logs) == 0 {

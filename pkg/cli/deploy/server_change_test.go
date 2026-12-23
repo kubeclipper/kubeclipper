@@ -7,7 +7,6 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/membership"
-	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
 func TestServerCountAdvice(t *testing.T) {
@@ -37,18 +36,34 @@ func TestServerQuorumChanges(t *testing.T) {
 		}
 	}
 }
-func TestServerPlanTargets(t *testing.T) {
-	s := []membership.Server{{ID: "a", Address: "192.0.2.1", Phase: membership.Active, Ready: true}}
-	for _, o := range []ServerChange{{hosts: []string{"a"}, remove: true}, {hosts: []string{"192.0.2.1"}}, {hosts: []string{"192.0.2.2", "192.0.2.2"}}, {hosts: []string{"192.0.2.2"}, replace: "unknown"}} {
-		if _, err := o.plan(s); err == nil {
+func TestServerTargets(t *testing.T) {
+	items := []membership.Server{{ID: "a", Address: "192.0.2.1", Phase: membership.Active, Ready: true}}
+	for _, o := range []ServerChange{
+		{hosts: []string{"a"}, remove: true},
+		{hosts: []string{"missing"}, remove: true},
+		{hosts: []string{"192.0.2.1"}},
+		{hosts: []string{"192.0.2.2", "192.0.2.2"}},
+	} {
+		topo := testTopology(items)
+		if err := topo.selectHosts(items, "", &o); err == nil {
 			t.Errorf("accepted %+v", o)
 		}
 	}
-	o := ServerChange{hosts: []string{"192.0.2.2"}, replace: "a"}
-	p, err := o.plan(s)
-	if err != nil || len(p.Remove) != 1 || p.IDs[o.hosts[0]] == "" {
-		t.Fatal(p, err)
+	topo := testTopology(items)
+	if err := topo.selectHosts(items, "", &ServerChange{hosts: []string{"192.0.2.2"}}); err != nil {
+		t.Fatal(err)
 	}
+	if topo.deployment.ServerIDs["192.0.2.2"] == "" {
+		t.Fatal("missing server ID")
+	}
+}
+func testTopology(items []membership.Server) *topology {
+	d := NewDeployOptions(options.IOStreams{})
+	d.deployment.ServerIDs = map[string]string{}
+	for i := range items {
+		d.deployment.ServerIDs[items[i].Address] = items[i].ID
+	}
+	return &topology{DeployOptions: d}
 }
 
 func TestNewServerUsesExistingEtcdCluster(t *testing.T) {
@@ -59,38 +74,22 @@ func TestNewServerUsesExistingEtcdCluster(t *testing.T) {
 		t.Fatal(text, err)
 	}
 }
-func TestOfflineServerNeedsExplicitIsolation(t *testing.T) {
-	items := []membership.Server{{ID: "a", Address: "192.0.2.1", Phase: membership.Active, Ready: true}, {ID: "b", Address: "192.0.2.2", Phase: membership.Active}, {ID: "c", Address: "192.0.2.3", Phase: membership.Active, Ready: true}}
-	change := ServerChange{hosts: []string{"192.0.2.4"}, replace: "b"}
-	if _, err := change.plan(items); err == nil {
-		t.Fatal("unfenced replacement")
-	}
-	change.isolated = "b"
-	if _, err := change.plan(items); err != nil {
-		t.Fatal(err)
-	}
-	items[1].Ready = true
-	if _, err := change.plan(items); err == nil {
-		t.Fatal("live target treated as isolated")
-	}
-}
-
 func TestServerRemovalSelectsSurvivingAPI(t *testing.T) {
-	old := membership.Server{ID: "a", UID: "first", Address: "192.0.2.1", Endpoint: "https://192.0.2.1:8080"}
-	survivor := membership.Server{ID: "b", UID: "second", Address: "192.0.2.2", Endpoint: "https://192.0.2.2:8080"}
-	plan := serverPlan{Original: []membership.Server{old, survivor}, Remove: []string{old.ID}}
+	old := membership.Server{ID: "a", Address: "192.0.2.1", Endpoint: "https://192.0.2.1:8080", Ready: true, Phase: membership.Active}
+	survivor := membership.Server{ID: "b", Address: "192.0.2.2", Endpoint: "https://192.0.2.2:8080", Ready: true, Phase: membership.Active}
+	items := []membership.Server{old, survivor}
+	o := &ServerChange{hosts: []string{old.ID}, remove: true}
 	for _, endpoint := range []string{old.Endpoint, "https://localhost:8080", survivor.Endpoint} {
-		topo := topology{plan: plan, current: map[string]membership.Server{}}
-		if err := topo.bindRegistrations(&kc.Servers{Items: plan.Original}, endpoint); err != nil {
+		topo := testTopology(items)
+		if err := topo.selectHosts(items, endpoint, o); err != nil {
 			t.Fatal(err)
 		}
 		if topo.switchAPI != (endpoint == old.Endpoint) || topo.source != survivor.Address {
 			t.Fatalf("wrong API selection for %s", endpoint)
 		}
 	}
-	old.UID = "replacement"
-	topo := topology{plan: plan, current: map[string]membership.Server{}}
-	if err := topo.bindRegistrations(&kc.Servers{Items: []membership.Server{old, survivor}}, old.Endpoint); err == nil {
-		t.Fatal("accepted replacement registration")
+	items[0].Ready = false
+	if err := testTopology(items).selectHosts(items, survivor.Endpoint, o); err == nil {
+		t.Fatal("accepted offline member")
 	}
 }

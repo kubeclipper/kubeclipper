@@ -135,9 +135,9 @@ func TestJoinReadsPlatformNetworkSettings(t *testing.T) {
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/configmaps/kubeclipper-config"):
-			fmt.Fprint(w, `{"data":{"PlatformConfiguration":"networking:\n  ipDetect: interface=mgmt\n  nodeIPDetect: interface=data\ndefaultRegion: north"}}`)
+			fmt.Fprint(w, `{"data":{"PlatformConfiguration":"consolePort: 80\ntempDir: /tmp/kc\netcd: {clientPort: 12379, peerPort: 12380, metricsPort: 12381, dataDir: /var/lib/kc-etcd}\nopLog: {dir: /var/log/kc-agent}\nnetworking:\n  ipDetect: interface=mgmt\n  nodeIPDetect: interface=data\ndefaultRegion: north"}}`)
 		case strings.HasSuffix(r.URL.Path, "/servers"):
-			fmt.Fprint(w, `{"items":[{"id":"11111111-1111-4111-8111-111111111111","phase":"active","ready":true,"hostname":"a","endpoint":"https://192.0.2.1:8080","managementAddress":"192.0.2.1","memberID":"1","clusterID":"2","clientPort":12379,"peerPort":12380,"metricsPort":12381,"consolePort":80}]}`)
+			fmt.Fprint(w, `{"items":[{"id":"11111111-1111-4111-8111-111111111111","phase":"active","ready":true,"hostname":"a","endpoint":"https://192.0.2.1:8080","managementAddress":"192.0.2.1","memberID":"1","clusterID":"2"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/nodes"):
 			fmt.Fprint(w, `{"items":[]}`)
 		default:
