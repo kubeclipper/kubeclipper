@@ -193,7 +193,8 @@ kcctl version
 
 #### 开始安装
 
-单机以 root 执行 `kcctl deploy` 即可在本机安装 Server 和 Agent，无需配置本机 SSH。多网卡机器建议先预览，确认地址可供后续加入的节点访问。
+单机以 root 执行 `kcctl deploy` 即可在本机安装 Server 和 Agent，无需配置本机 SSH。
+多网卡机器建议先预览，确认地址可供后续加入的节点访问。
 
 ```bash
 kcctl deploy --dry-run
@@ -211,7 +212,8 @@ kcctl deploy --initial-password-file ./admin.secret
 
 请限制密码文件的读取权限。文件只写一行，密码长度为 8 到 16 个字符，须包含大写字母、小写字母和数字。
 
-多机部署时分别列出 Server 和 Agent。同一地址出现在两组参数里表示混部。以下命令只在管理机校验参数。确认角色、网卡规则和端口后，去掉 `--dry-run` 执行安装。
+多机部署时分别列出 Server 和 Agent。同一地址出现在两组参数里表示混部。
+以下命令只在管理机校验参数。确认角色、网卡规则和端口后，去掉 `--dry-run` 执行安装。
 
 ```bash
 kcctl deploy --server 192.0.2.1,192.0.2.2,192.0.2.3 \
@@ -219,7 +221,11 @@ kcctl deploy --server 192.0.2.1,192.0.2.2,192.0.2.3 \
   --ssh-user ops --ssh-key-file ~/.ssh/id_ed25519 --dry-run
 ```
 
-安装成功时会显示平台 API 地址。`kcctl get servers` 查看 Server，包括没有 Agent 的主机。`kcctl get nodes` 查看已注册的 Agent。[常用命令与预览范围](docs/kcctl-operations.md)。
+安装成功时会显示平台 API 地址。
+使用 `kcctl get servers` 查看所有 Server，包括没有安装 Agent 的主机。
+使用 `kcctl get nodes` 查看已注册的 Agent。
+
+详见[常用命令与预览范围](docs/kcctl-operations.md)。
 
 #### 从 AIO 扩容（可选）
 

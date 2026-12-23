@@ -219,10 +219,17 @@ kcctl get nodes
 kcctl doctor
 ```
 
-To set the initial administrator password, use `kcctl deploy --initial-password-file ./admin.secret`.
-Use a private file containing one line of 8 to 16 characters with uppercase and lowercase letters and a digit.
+To set the initial administrator password during deployment, run
 
-For multiple hosts, specify the two roles separately. List an address twice across the two flags to run both roles on one host.
+```bash
+kcctl deploy --initial-password-file ./admin.secret
+```
+
+Restrict access to the password file. Use one line of 8 to 16 characters,
+including uppercase and lowercase letters and a digit.
+
+For multiple hosts, specify the two roles separately. To run both roles on
+one host, include its address in both flags.
 The preview validates local settings only. Remove `--dry-run` to install.
 
 ```bash
@@ -231,7 +238,8 @@ kcctl deploy --server 192.0.2.1,192.0.2.2,192.0.2.3 \
   --ssh-user ops --ssh-key-file ~/.ssh/id_ed25519 --dry-run
 ```
 
-On success, kcctl prints the API address. Use `kcctl get servers` for servers and `kcctl get nodes` for registered agents.
+On success, kcctl prints the API address. Use `kcctl get servers` to list
+all servers and `kcctl get nodes` to list registered agents.
 
 #### Expand an AIO deployment (optional)
 
