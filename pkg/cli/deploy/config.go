@@ -20,29 +20,18 @@ package deploy
 
 import (
 	"github.com/spf13/cobra"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
-)
-
-const (
-	configLongDescription = `Print default deploy config.`
-	configExample         = `
-  #save default config to deploy-config.yaml
-  kcctl deploy config > deploy-config.yaml
-`
 )
 
 func NewCmdDeployConfig(o *DeployOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                   "config",
 		DisableFlagsInUseLine: true,
-		Short:                 "Print default deploy config.",
-		Long:                  configLongDescription,
-		Example:               configExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.GenDefaultConfig())
+		Short:                 "Print the default deployment configuration",
+		Example:               "  kcctl deploy config > deploy-config.yaml",
+		Args:                  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return o.GenDefaultConfig()
 		},
-		Args: cobra.NoArgs,
 	}
 	return cmd
 }
@@ -56,7 +45,7 @@ const configTemplate = `
 # This is the kubeclipper deploy configuration file.
 # Commented options is default value or example,uncommented options override the default value.
 
-# Set per-node SSH access in ~/.kc/ssh.yaml or pass --pk-file to kcctl deploy.
+# Set per-node SSH access in ~/.kc/ssh.yaml or pass --ssh-key-file to kcctl deploy.
 
 # Health check timeouts
 #etcdHealthCheckTimeout: 2m

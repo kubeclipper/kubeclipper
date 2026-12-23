@@ -22,10 +22,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	apimachineryversion "k8s.io/apimachinery/pkg/version"
-
-	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 
@@ -37,13 +36,12 @@ import (
 )
 
 const (
-	longDescription = `
-  Print kcctl version information.`
-	versionExample = `
-  # Print version Information
-  kcctl version -o yaml
+	longDescription = `Show the kcctl version and the server version when connected.`
+	versionExample  = `  # Show only the local version
+  kcctl version --client -o short
 
-  Please read 'kcctl version -h' get more version flags.`
+  # Include the server when connected
+  kcctl version`
 )
 
 type VersionOptions struct {
@@ -60,22 +58,32 @@ func NewCmdVersion(streams options.IOStreams) *cobra.Command {
 		output:    "",
 		cliOpts:   options.NewCliOptions(),
 	}
+	formats := []string{"short", "json", "yaml"}
+	var clientOnly bool
 	cmd := &cobra.Command{
 		Use:     "version [flags]",
-		Short:   "Print the version of kcctl",
+		Short:   "Show client and server versions",
 		Long:    longDescription,
 		Example: versionExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			// return RunVersion(v.Out, cmd)
-			utils.CheckErr(v.Complete(v.cliOpts))
-			utils.CheckErr(v.RunVersion())
+		Args:    cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if v.output != "" && !slices.Contains(formats, v.output) {
+				return fmt.Errorf("unsupported output format %q, choose short, json or yaml", v.output)
+			}
+			if !clientOnly {
+				if err := v.Complete(v.cliOpts); err != nil {
+					return err
+				}
+			}
+			return v.RunVersion()
 		},
 	}
 	v.cliOpts.AddFlags(cmd.Flags())
-	cmd.Flags().StringVarP(&v.output, "output", "o", "", "Output format; available options are 'yaml', 'json' and 'short'")
+	cmd.Flags().BoolVar(&clientOnly, "client", false, "Print only the local kcctl version")
+	cmd.Flags().StringVarP(&v.output, "output", "o", "", "Output format (short, json or yaml)")
 
 	_ = cmd.RegisterFlagCompletionFunc("output", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		return []string{"json", "short", "yaml"}, cobra.ShellCompDirectiveDefault
+		return formats, cobra.ShellCompDirectiveNoFileComp
 	})
 	return cmd
 }

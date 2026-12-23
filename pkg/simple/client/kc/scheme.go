@@ -45,8 +45,9 @@ type LoginRequest struct {
 var _ printer.ResourcePrinter = (*NodesList)(nil)
 
 type NodesList struct {
-	Items      []v1.Node `json:"items" description:"paging data"`
-	TotalCount int       `json:"totalCount,omitempty" description:"total count"`
+	ResourceVersion string    `json:"resourceVersion,omitempty"`
+	Items           []v1.Node `json:"items" description:"paging data"`
+	TotalCount      int       `json:"totalCount,omitempty" description:"total count"`
 }
 
 func (n *NodesList) JSONPrint() ([]byte, error) {
@@ -83,8 +84,9 @@ func (n *NodesList) TablePrint() ([]string, [][]string) {
 var _ printer.ResourcePrinter = (*UsersList)(nil)
 
 type UsersList struct {
-	Items      []iamv1.User `json:"items" description:"paging data"`
-	TotalCount int          `json:"totalCount,omitempty" description:"total count"`
+	ResourceVersion string       `json:"resourceVersion,omitempty"`
+	Items           []iamv1.User `json:"items" description:"paging data"`
+	TotalCount      int          `json:"totalCount,omitempty" description:"total count"`
 }
 
 func (n *UsersList) YAMLPrint() ([]byte, error) {
@@ -126,8 +128,9 @@ func (n *UsersList) JSONPrint() ([]byte, error) {
 var _ printer.ResourcePrinter = (*ClustersList)(nil)
 
 type ClustersList struct {
-	Items      []v1.Cluster `json:"items" description:"paging data"`
-	TotalCount int          `json:"totalCount,omitempty" description:"total count"`
+	ResourceVersion string       `json:"resourceVersion,omitempty"`
+	Items           []v1.Cluster `json:"items" description:"paging data"`
+	TotalCount      int          `json:"totalCount,omitempty" description:"total count"`
 }
 
 func (n *ClustersList) JSONPrint() ([]byte, error) {
@@ -168,8 +171,9 @@ func (n *ClustersList) YAMLPrint() ([]byte, error) {
 var _ printer.ResourcePrinter = (*RoleList)(nil)
 
 type RoleList struct {
-	Items      []iamv1.GlobalRole `json:"items" description:"paging data"`
-	TotalCount int                `json:"totalCount,omitempty" description:"total count"`
+	ResourceVersion string             `json:"resourceVersion,omitempty"`
+	Items           []iamv1.GlobalRole `json:"items" description:"paging data"`
+	TotalCount      int                `json:"totalCount,omitempty" description:"total count"`
 }
 
 func (n *RoleList) JSONPrint() ([]byte, error) {
@@ -260,8 +264,9 @@ type BackupPointList struct {
 }
 
 type ConfigMapList struct {
-	Items      []v1.ConfigMap `json:"items" description:"paging data"`
-	TotalCount int            `json:"totalCount,omitempty" description:"total count"`
+	ResourceVersion string         `json:"resourceVersion,omitempty"`
+	Items           []v1.ConfigMap `json:"items" description:"paging data"`
+	TotalCount      int            `json:"totalCount,omitempty" description:"total count"`
 }
 
 func (n *ConfigMapList) JSONPrint() ([]byte, error) {

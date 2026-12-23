@@ -8,7 +8,7 @@
 ```bash
 export KC_SSH_KNOWN_HOSTS="$HOME/.ssh/known_hosts"
 kcctl join --agent 192.168.1.11,192.168.1.12 \
-  --user ops --ssh-port 2222 --pk-file "$HOME/.ssh/id_ed25519"
+  --ssh-user ops --ssh-port 2222 --ssh-key-file "$HOME/.ssh/id_ed25519"
 kcctl get node
 ```
 
@@ -74,13 +74,13 @@ kcctl join --agent 192.168.1.11,192.168.1.12,192.168.1.13
   命令行明文参数可能出现在进程列表或 shell 历史中。
 - 交互式预检按节点询问被拒绝的密码或缺失的私钥口令。输入不回显，每类凭据最多重试两次，直接回车取消。只有预检命令 `id -u` 会重试。
   认证和提权通过后更新该节点的本机记录，失败时保留原记录。
-- 非交互运行时会返回错误，并提示使用 `--passwd`、`--pk-passwd` 或 `--sudo-password-file`。
+- 非交互运行时会返回错误，并提示使用 `--ssh-password`、`--ssh-key-passphrase` 或 `--sudo-password-file`。
   doctor 只读取现有凭据。可在同一用户的交互式终端运行 `kcctl clean` 做权限预检并更新失效密码，**请勿添加 `--all`**。
 - 网络断开、主机密钥不符、私钥文件不存在或 sudo 明确拒绝授权时，先排查对应问题。不要通过重复输入密码解决这些问题。
 
 ## 禁止 root 直登时
 
-用 `--user` 指定普通账号。
+用 `--ssh-user` 指定普通账号。
 需要安装软件、管理服务或删除文件时，远端账号必须获准在没有远程 TTY 的情况下通过 sudo 以 root 身份运行完整的 `/bin/sh -c` 脚本。
 这相当于授予 root 命令执行能力，请先确认符合目标环境的授权策略。仅允许少数固定命令、强制 TTY 或没有 sudo 权限的账号无法执行这类运维。
 
@@ -92,8 +92,8 @@ kcctl join --agent 192.168.1.11,192.168.1.12,192.168.1.13
 | SSH 和 sudo 使用不同密码 | 用 `--sudo-password-file` 明确指定 sudo 密码 |
 
 ```bash
-kcctl join --agent 192.168.1.13 --user ops \
-  --pk-file "$HOME/.ssh/id_ed25519" \
+kcctl join --agent 192.168.1.13 --ssh-user ops \
+  --ssh-key-file "$HOME/.ssh/id_ed25519" \
   --sudo-password-file /run/secrets/kc-sudo
 ```
 

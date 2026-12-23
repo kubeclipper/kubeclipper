@@ -41,39 +41,24 @@ func NewLogsOptions(streams options.IOStreams) *LogsOptions {
 	}
 }
 
-const logsLong = `
-  Show plain-text logs of an operation, grouped by step and node.
+const logsLong = `Use an operation ID for plain-text logs. Use --cluster to browse a cluster's
+operations interactively or list them when no terminal is available.`
 
-  When --cluster is provided, an interactive TUI log viewer is launched
-  showing operations for that cluster. Use the operation ID directly
-  for plain-text logs.`
+const logsExample = `  # Follow one operation
+  kcctl operation logs "$OPERATION_ID" --follow
 
-const logsExample = `
-  # Show logs of an operation
-  kcctl operation logs <OPERATION_ID>
-
-  # Follow log output in real time
-  kcctl operation logs <OPERATION_ID> --follow
-
-  # Show only step/node status, not log content
-  kcctl operation logs <OPERATION_ID> --summary
-
-  # Set max log length to 100 characters per entry
-  kcctl operation logs <OPERATION_ID> --max-length 100
-
-  # TUI mode for cluster-wide operation logs
-  kcctl operation logs --cluster my-cluster`
+  # Browse operations for a cluster
+  kcctl operation logs --cluster demo`
 
 // NewCmdLogs creates the operation logs subcommand.
 func NewCmdLogs(streams options.IOStreams) *cobra.Command {
 	o := NewLogsOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "logs [OPERATION_ID] [--cluster CLUSTER] [--follow] [--summary] [--max-length N]",
-		DisableFlagsInUseLine: true,
-		Short:                 "Show logs of an operation",
-		Long:                  logsLong,
-		Example:               logsExample,
-		Args:                  cobra.MaximumNArgs(1),
+		Use:     "logs (OPERATION_ID | --cluster NAME) [flags]",
+		Short:   "Show logs of an operation",
+		Long:    logsLong,
+		Example: logsExample,
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				o.OperationID = args[0]
@@ -88,9 +73,9 @@ func NewCmdLogs(streams options.IOStreams) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVarP(&o.Follow, "follow", "f", false, "Follow log output in real time")
-	cmd.Flags().IntVarP(&o.MaxLength, "max-length", "m", defaultMaxLength, "Max log length to display per entry (0 for unlimited)")
-	cmd.Flags().StringVarP(&o.Cluster, "cluster", "c", "", "Cluster name (launches TUI log viewer)")
-	cmd.Flags().BoolVarP(&o.Summary, "summary", "s", false, "Show only step/node status, not log content")
+	cmd.Flags().IntVarP(&o.MaxLength, "max-length", "m", defaultMaxLength, "Maximum log length per entry (0 for unlimited)")
+	cmd.Flags().StringVarP(&o.Cluster, "cluster", "c", "", "Browse operations for the named cluster")
+	cmd.Flags().BoolVarP(&o.Summary, "summary", "s", false, "Show only step and node status")
 	o.CliOpts.AddFlags(cmd.Flags())
 	return cmd
 }

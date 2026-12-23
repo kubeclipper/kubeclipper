@@ -20,7 +20,6 @@ package cluster
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 
@@ -31,28 +30,21 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/apis/core/v1"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	corevalidation "github.com/kubeclipper/kubeclipper/pkg/scheme/core/validation"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
 )
 
 const (
-	upgradeLongDescription = `
-	Upgrade cluster version
-`
-	clusterUpgradeExample = `
-	# Upgrade cluster using its saved image registry
-	kcctl cluster upgrade --cluster-name clu-1 --version v1.38.0
+	upgradeLongDescription = `Upgrade Kubernetes on an existing cluster. Use kcctl upgrade for the KubeClipper platform.`
+	clusterUpgradeExample  = `  # Upgrade cluster using its saved image registry
+  kcctl cluster upgrade --cluster clu-1 --version v1.38.0
 
-	# Single-node upgrade with explicit downtime and PDB bypass
-	kcctl cluster upgrade --cluster-name clu-1 --version v1.38.0 --single-node-maintenance
-`
+  # Single-node upgrade with explicit downtime and PDB bypass
+  kcctl cluster upgrade --cluster clu-1 --version v1.38.0 --single-node-maintenance`
 )
 
-const (
-	versionRule = "^[v]([1-9]\\d|[1-9])(.([1-9]\\d|\\d)){2}$"
-)
+var versionRule = regexp.MustCompile(`^v[1-9]\d*(\.(0|[1-9]\d*)){2}$`)
 
 type ClusterUpgradeOpts struct {
 	BaseOptions
@@ -64,9 +56,8 @@ type ClusterUpgradeOpts struct {
 func NewClusterUpgradeOpts(streams options.IOStreams) *ClusterUpgradeOpts {
 	return &ClusterUpgradeOpts{
 		BaseOptions: BaseOptions{
-			PrintFlags: printer.NewPrintFlags(),
-			CliOpts:    options.NewCliOptions(),
-			IOStreams:  streams,
+			CliOpts:   options.NewCliOptions(),
+			IOStreams: streams,
 		},
 	}
 }
@@ -74,38 +65,32 @@ func NewClusterUpgradeOpts(streams options.IOStreams) *ClusterUpgradeOpts {
 func NewCmdClusterUpgrade(streams options.IOStreams) *cobra.Command {
 	c := NewClusterUpgradeOpts(streams)
 	cmd := &cobra.Command{
-		Use:     "upgrade (--cluster-name) (--version) [flags]",
-		Short:   "upgrade kubernetes cluster version",
+		Use:     "upgrade --cluster NAME --version VERSION [flags]",
+		Short:   "Upgrade Kubernetes in a cluster",
 		Long:    upgradeLongDescription,
 		Example: clusterUpgradeExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(c.Complete())
-			utils.CheckErr(c.Validates())
-			utils.CheckErr(c.Run())
+		Args:    cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := c.Complete(); err != nil {
+				return err
+			}
+			if err := c.Validates(); err != nil {
+				return err
+			}
+			return c.Run()
 		},
 	}
 
-	cmd.Flags().StringVarP(&c.ClusterName, "cluster-name", "c", c.ClusterName, "cluster name")
-	cmd.Flags().StringVarP(&c.Version, "version", "v", c.Version, "target version")
+	c.CliOpts.AddFlags(cmd.Flags())
+	addClusterFlag(cmd, &c.ClusterName)
+	cmd.Flags().StringVarP(&c.Version, "version", "v", c.Version, "Target Kubernetes version, e.g. v1.38.0")
 
-	cmd.Flags().BoolVar(&c.SingleNodeMaintenance, "single-node-maintenance", false, "Allow single-node downtime and drain Pod deletion bypassing all affected PodDisruptionBudgets, including application workloads")
+	cmd.Flags().BoolVar(&c.SingleNodeMaintenance, "single-node-maintenance", false,
+		"Allow downtime and bypass PodDisruptionBudgets for all workloads during single-node maintenance")
 
-	utils.CheckErr(cmd.MarkFlagRequired("cluster-name"))
 	utils.CheckErr(cmd.MarkFlagRequired("version"))
 
 	return cmd
-}
-
-func (c *ClusterUpgradeOpts) Complete() error {
-	if err := c.CliOpts.Complete(); err != nil {
-		return err
-	}
-	client, err := kc.FromConfig(c.CliOpts.ToRawConfig())
-	if err != nil {
-		return err
-	}
-	c.Client = client
-	return nil
 }
 
 func (c *ClusterUpgradeOpts) Validates() error {
@@ -151,12 +136,8 @@ func (c *ClusterUpgradeOpts) checkClusterExist() (corev1.Cluster, error) {
 }
 
 func (c *ClusterUpgradeOpts) checkVersionFormat() error {
-	m, err := regexp.Compile(versionRule)
-	if err != nil {
-		return err
-	}
-	if !m.MatchString(c.Version) {
-		return errors.New("wrong version format")
+	if !versionRule.MatchString(c.Version) {
+		return fmt.Errorf("invalid Kubernetes version %q, expected vX.Y.Z", c.Version)
 	}
 	return nil
 }

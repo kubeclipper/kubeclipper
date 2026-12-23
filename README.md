@@ -241,13 +241,13 @@ On the original AIO host, use the account that deployed KubeClipper.
 Substitute your node addresses and key path.
 
 ```bash
-kcctl join --agent 192.168.1.11,192.168.1.12 --pk-file ~/.ssh/id_ed25519
+kcctl join --agent 192.168.1.11,192.168.1.12 --ssh-key-file ~/.ssh/id_ed25519
 kcctl get node
 ```
 
 Only the new nodes need SSH for preflight checks and installation. The
 default remote user is root.
-Use `--user` for an account with sudo access. The original AIO host
+Use `--ssh-user` for an account with sudo access. The original AIO host
 continues to run commands locally.
 
 kcctl keeps connection settings in `~/.kc/ssh.yaml` on the machine running
@@ -261,10 +261,10 @@ Interactive preflight prompts for rejected credentials. Keep private key
 files available. Command-line arguments may appear in process listings and
 shell history.
 
-For non-root accounts, use `--user` and, if needed, `--sudo-password-file`.
+For non-root accounts, use `--ssh-user` and, if needed, `--sudo-password-file`.
 Set `KC_SSH_KNOWN_HOSTS` to a trusted known_hosts file to enable host key
 verification.
-See the [SSH operations guide (Chinese)](docs/kcctl-ssh.md).
+See the [SSH operations guide](docs/kcctl-ssh.md) and [networking guide](docs/kcctl-network.md) (Chinese).
 
 
 ### Login Console
@@ -284,19 +284,20 @@ You can log in with the default account and password `admin / Thinkbig1`.
 When `kubeclipper` is deployed successfully, you can use the **kcctl** **tool** or **console** to
 create a k8s cluster. In the quick start tutorial, we use the kcctl tool to create.
 
-Then create a k8s cluster with the following command:
+List node IDs and IPs. For single-node AIO, run the example below.
+With multiple nodes, set `NODE` to one selected ID or IP instead.
 
 ```bash
-NODE=$(kcctl get node -o yaml|grep ipv4DefaultIP:|sed 's/ipv4DefaultIP: //')
-
-kcctl create cluster --master $NODE --name demo --untaint-master
+kcctl get node -c id,ip
+NODE=$(kcctl get node --columns id --no-headers)
+kcctl create cluster --master "$NODE" --name demo --untaint-master
 ```
 
 The cluster creation will be completed in about 3 minutes, or you can use the following command to
 view the cluster status:
 
 ```bash
-kcctl get cluster -o yaml|grep status -A5
+kcctl get cluster demo -w -c name,status
 ```
 
 > You can also enter the console to view real-time logs.

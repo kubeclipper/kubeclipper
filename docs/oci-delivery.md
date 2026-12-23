@@ -222,7 +222,7 @@ maintenance option allows drain to delete Pods directly, bypassing **all affecte
 PDBs, including application PDBs**, and causes application downtime.
 
 ```bash
-kcctl cluster upgrade --cluster-name my-cluster --version v1.38.0 --single-node-maintenance
+kcctl cluster upgrade --cluster my-cluster --version v1.38.0 --single-node-maintenance
 ```
 
 The equivalent upgrade API body is

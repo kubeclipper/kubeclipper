@@ -17,31 +17,20 @@ import (
 )
 
 const (
-	longDescription = `
-  Manage support policy for OCI resource delivery.
+	longDescription = `Manage support policy for OCI resource delivery.
 
-  The policy is stored in KubeClipper control plane and used to resolve
-  supported Kubernetes/component version combinations.`
-	getExample = `
-  # Get current delivery policy
-  kcctl delivery-policy get -o yaml
-`
-	applyExample = `
-  # Apply delivery policy from local file
-  kcctl delivery-policy apply -f ./policy.json
-`
-	validateExample = `
-  # Validate delivery policy file
-  kcctl delivery-policy validate -f ./policy.yaml
-`
-	templateExample = `
-  # Print a starter delivery policy template
-  kcctl delivery-policy template -o yaml
-`
-	diffExample = `
-  # Diff local policy file with current control-plane policy
-  kcctl delivery-policy diff -f ./policy.yaml
-`
+The policy is stored in KubeClipper control plane and used to resolve
+supported Kubernetes/component version combinations.`
+	getExample = `  # Show the current delivery policy
+  kcctl delivery-policy get -o yaml`
+	applyExample = `  # Apply delivery policy from local file
+  kcctl delivery-policy apply -f ./policy.json`
+	validateExample = `  # Validate a local delivery policy file
+  kcctl delivery-policy validate -f ./policy.yaml`
+	templateExample = `  # Print a starter delivery policy template
+  kcctl delivery-policy template -o yaml`
+	diffExample = `  # Diff local policy file with current control-plane policy
+  kcctl delivery-policy diff -f ./policy.yaml`
 )
 
 type deliveryPolicyClient interface {
@@ -69,10 +58,12 @@ func NewDeliveryPolicyOptions(streams options.IOStreams) *DeliveryPolicyOptions 
 func NewCmdDeliveryPolicy(streams options.IOStreams) *cobra.Command {
 	o := NewDeliveryPolicyOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "delivery-policy",
-		DisableFlagsInUseLine: true,
-		Short:                 "Manage OCI delivery support policy",
-		Long:                  longDescription,
+		Use:     "delivery-policy",
+		Short:   "Manage OCI delivery support policy",
+		Long:    longDescription,
+		Example: "  kcctl delivery-policy template -o yaml > policy.yaml\n  kcctl delivery-policy validate -f policy.yaml",
+		Args:    cobra.NoArgs,
+		RunE:    func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
 	cmd.AddCommand(NewCmdDeliveryPolicyGet(o))
@@ -85,14 +76,18 @@ func NewCmdDeliveryPolicy(streams options.IOStreams) *cobra.Command {
 
 func NewCmdDeliveryPolicyGet(o *DeliveryPolicyOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "get",
-		DisableFlagsInUseLine: true,
-		Short:                 "Get current delivery policy",
-		Example:               getExample,
-		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.RunGet())
+		Use:     "get",
+		Short:   "Show the current delivery policy",
+		Example: getExample,
+		Args:    cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.Complete(); err != nil {
+				return err
+			}
+			return o.RunGet()
 		},
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
@@ -102,50 +97,59 @@ func NewCmdDeliveryPolicyGet(o *DeliveryPolicyOptions) *cobra.Command {
 
 func NewCmdDeliveryPolicyApply(o *DeliveryPolicyOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "apply -f <policy-file>",
-		DisableFlagsInUseLine: true,
-		Short:                 "Apply delivery policy",
-		Example:               applyExample,
-		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateApply(cmd))
-			utils.CheckErr(o.RunApply())
+		Use:     "apply -f FILE",
+		Short:   "Apply a delivery policy from a file",
+		Example: applyExample,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if err := o.Complete(); err != nil {
+				return err
+			}
+			if err := o.ValidateApply(cmd); err != nil {
+				return err
+			}
+			return o.RunApply()
 		},
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
-	cmd.Flags().StringVarP(&o.File, "file", "f", o.File, "delivery policy file path")
+	cmd.Flags().StringVarP(&o.File, "file", "f", o.File, "Path to a YAML or JSON policy file")
 	utils.CheckErr(cmd.MarkFlagRequired("file"))
 	return cmd
 }
 
 func NewCmdDeliveryPolicyValidate(o *DeliveryPolicyOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "validate -f <policy-file>",
-		DisableFlagsInUseLine: true,
-		Short:                 "Validate delivery policy file",
-		Example:               validateExample,
-		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.ValidateApply(cmd))
-			utils.CheckErr(o.RunValidate())
+		Use:     "validate -f FILE",
+		Short:   "Validate a local delivery policy file",
+		Example: validateExample,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.ValidateApply(cmd); err != nil {
+				return err
+			}
+			return o.RunValidate()
 		},
 	}
-	cmd.Flags().StringVarP(&o.File, "file", "f", o.File, "delivery policy file path")
+	cmd.Flags().StringVarP(&o.File, "file", "f", o.File, "Path to a YAML or JSON policy file")
 	utils.CheckErr(cmd.MarkFlagRequired("file"))
 	return cmd
 }
 
 func NewCmdDeliveryPolicyTemplate(o *DeliveryPolicyOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "template",
-		DisableFlagsInUseLine: true,
-		Short:                 "Print a delivery policy template",
-		Example:               templateExample,
-		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.RunTemplate())
+		Use:     "template",
+		Short:   "Print a delivery policy template",
+		Example: templateExample,
+		Args:    cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			return o.RunTemplate()
 		},
 	}
 	o.PrintFlags.AddFlags(cmd)
@@ -154,19 +158,22 @@ func NewCmdDeliveryPolicyTemplate(o *DeliveryPolicyOptions) *cobra.Command {
 
 func NewCmdDeliveryPolicyDiff(o *DeliveryPolicyOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "diff -f <policy-file>",
-		DisableFlagsInUseLine: true,
-		Short:                 "Diff local delivery policy file against current control-plane policy",
-		Example:               diffExample,
-		Args:                  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			utils.CheckErr(o.Complete())
-			utils.CheckErr(o.ValidateApply(cmd))
-			utils.CheckErr(o.RunDiff())
+		Use:     "diff -f FILE",
+		Short:   "Compare a policy file with the current policy",
+		Example: diffExample,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.Complete(); err != nil {
+				return err
+			}
+			if err := o.ValidateApply(cmd); err != nil {
+				return err
+			}
+			return o.RunDiff()
 		},
 	}
 	o.cliOpts.AddFlags(cmd.Flags())
-	cmd.Flags().StringVarP(&o.File, "file", "f", o.File, "delivery policy file path")
+	cmd.Flags().StringVarP(&o.File, "file", "f", o.File, "Path to a YAML or JSON policy file")
 	utils.CheckErr(cmd.MarkFlagRequired("file"))
 	return cmd
 }

@@ -45,21 +45,10 @@ import (
 )
 
 const (
-	longDescription = `
-  Drain the Kubeclipper server or agent node from the cluster.
- 
-  Now only support drain kc-agent node, so the --agent parameter must be valid.`
-	drainExample = `
-  # Drain kc-agent from kubeclipper cluster use default config(~/.kc/config).
-  kcctl drain --agent d55e10ec-4e7e-4ce9-9ce7-eb491ddc7bfa
-
-  # Drain kc-agent from kubeclipper cluster specify config.
-  kcctl drain --agent d55e10ec-4e7e-4ce9-9ce7-eb491ddc7bfa --config /root/.kc/config
-
-  # Force drain kc-agent which is in used from kubeclipper cluster
-  kcctl drain  --force --agent=d55e10ec-4e7e-4ce9-9ce7-eb491ddc7bfa
-
-  Please read 'kcctl drain -h' get more drain flags.`
+	longDescription = `Remove agents from KubeClipper by node ID or IP address.`
+	drainExample    = `  # Check node IDs and IP addresses before removing an agent
+  kcctl get nodes -c id,ip
+  kcctl drain --agent 192.168.10.123`
 )
 
 type DrainOptions struct {
@@ -85,9 +74,9 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 	o := NewDrainOptions(streams)
 	cmd := &cobra.Command{
 		Args:                  cobra.NoArgs,
-		Use:                   "drain (--agent <agentIDs>) [flags]",
+		Use:                   "drain --agent NODE[,NODE...] [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "Drain kubeclipper agent node",
+		Short:                 "Remove agents from the platform",
 		Long:                  longDescription,
 		Example:               drainExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -106,8 +95,8 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 
 	o.cliOpts.AddFlags(cmd.Flags())
 	o.sshFlags.AddFlags(cmd.Flags())
-	cmd.Flags().StringSliceVar(&o.agents, "agent", o.agents, "drain agent node ID.")
-	cmd.Flags().BoolVarP(&o.force, "force", "F", o.force, "force delete in used node.")
+	cmd.Flags().StringSliceVar(&o.agents, "agent", o.agents, "Comma-separated agent IDs or IP addresses")
+	cmd.Flags().BoolVarP(&o.force, "force", "F", o.force, "Remove an agent even when assigned to a cluster")
 
 	utils.CheckErr(cmd.RegisterFlagCompletionFunc("agent", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return o.listNode(toComplete), cobra.ShellCompDirectiveNoSpace | cobra.ShellCompDirectiveNoFileComp
@@ -118,7 +107,9 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 }
 
 func (c *DrainOptions) listNode(toComplete string) []string {
-	utils.CheckErr(c.Complete())
+	if err := c.Complete(); err != nil {
+		return nil
+	}
 
 	q := query.New()
 	if !c.force { // without force flag only can delete node which is not in used
@@ -241,9 +232,6 @@ func (c *DrainOptions) RunDrainFunc() error {
 }
 
 func (c *DrainOptions) RunDrainNode() error {
-	if err := c.runDrainServerNode(); err != nil {
-		return fmt.Errorf("drain server node failed: %s", err.Error())
-	}
 	if err := c.runDrainAgentNode(); err != nil {
 		return fmt.Errorf("drain agent node failed: %s", err.Error())
 	}
@@ -340,11 +328,6 @@ func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
 
 	// 	3.rewrite deploy config
 	c.deployConfig.Agents.Delete(node.Name)
-	return nil
-}
-
-func (c *DrainOptions) runDrainServerNode() error {
-	// TODO: implement server node drain logic
 	return nil
 }
 

@@ -34,36 +34,19 @@ type BaseOptions struct {
 }
 
 const (
-	longDescription = `
-  Create specified resource
-
-  Using the create command to create cluster, user, role, or registry resources.`
-	createExample = `
-  # Create a cluster using the platform default image registry.
-  kcctl create cluster --name demo --master 192.168.10.123
-
-  # Create role has permission to view cluster
-  kcctl create role --name cluster_viewer --rules=role-template-view-clusters
-
-  # Create user with required parameters
-  kcctl create user --name simple-user --role=platform-view --password 123456 --phone 10086 --email simple@example.com
-
-  # Create registry
-  kcctl create registry --name myregistry --address http://1.1.1.1:5000/kubeclipper
-
-  Please read 'kcctl create -h' get more create flags.`
+	createExample = `  # Create a cluster with one master and one worker
+  kcctl create cluster --name demo --master 192.168.10.123 --worker 192.168.10.124`
 )
 
 func NewCmdCreate(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "create [subcommand]",
+		Use:                   "create",
 		DisableFlagsInUseLine: true,
-		Short:                 "Create kubeclipper resource",
-		Long:                  longDescription,
+		Short:                 "Create a cluster, user, role or registry",
 		Example:               createExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			//nolint:errcheck // show help text on Run, error is harmless
-			cmd.Help()
+		Args:                  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
 

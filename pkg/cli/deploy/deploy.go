@@ -89,20 +89,22 @@ const (
 	serviceHealthCheckTimeout     = 5 * time.Second
 	authenticationJWTSecretLength = 24
 	authenticationJWTSecretDigits = 5
-	longDescription               = `
-  Deploy Kubeclipper Platform from deploy-config.yaml or cmd flags.
+	longDescription               = `Deploy KubeClipper on this host by default. Remote hosts require SSH access.
+Use an odd number of server nodes. Packages are fetched from the OCI registry.
+` + options.AgentNetworkHelp + `
+By default, Kubernetes uses the agent selection rule. For a local deployment,
+--ip-detect also selects the local server address.`
+	deployExample = `  # Deploy a single-node platform on this host
+  kcctl deploy
 
-  Kubeclipper Platform must have one kc-server node at lease, kc-server use etcd as db backend.
-  So the number of kc-server nodes must be odd
-
-  If you want to deploy kc-server and kc-agent on the same node, it is better to change etcd port configuration,
-  in order to be able to deploy k8s on this node
-
-	Packages are fetched from the OCI package registry before installation.`
-	deployExample = `
+  # Deploy on a remote host
   kcctl deploy --server 192.168.234.3 --agent 192.168.234.3 \
-    --pk-file ~/.ssh/id_rsa --package-registry registry.example.com/kubeclipper
+    --ssh-key-file ~/.ssh/id_rsa --package-registry registry.example.com/kubeclipper
 
+  # Report a management IP and use a separate network for Kubernetes
+  kcctl deploy --ip-detect 'interface=^ens160$' --node-ip-detect 'cidr=10.20.0.0/16'
+
+  # Use a deployment file
   kcctl deploy --deploy-config deploy-config.yaml`
 )
 
@@ -160,9 +162,9 @@ func (d *DeployOptions) nodeRole(ip string) string {
 func NewCmdDeploy(streams options.IOStreams) *cobra.Command {
 	o := NewDeployOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "deploy (-c CONFIG | [flags])",
+		Use:                   "deploy [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "Deploy Kubeclipper platform",
+		Short:                 "Deploy KubeClipper locally or on remote hosts",
 		Long:                  longDescription,
 		Example:               deployExample,
 		RunE: func(_ *cobra.Command, _ []string) error {
@@ -183,27 +185,33 @@ func NewCmdDeploy(streams options.IOStreams) *cobra.Command {
 		Args: cobra.NoArgs,
 	}
 
-	cmd.Flags().StringArrayVar(&o.agents, "agent", o.agents, "Kc agent region and ips.")
-	cmd.Flags().StringArrayVar(&o.fips, "float-ip", o.fips, "Kc agent ip and float ip.")
+	options.AddAgentFlags(cmd.Flags(), &o.agents, &o.fips, &o.deployConfig.IPDetect, &o.deployConfig.NodeIPDetect)
 	auth := o.deployConfig.AuthenticationOpts
 	flags := cmd.Flags()
-	flags.IntVar(&auth.AuthenticateRateLimiterMaxTries, "authenticate-rate-limiter-max-retries", auth.AuthenticateRateLimiterMaxTries,
-		"maximum number of retry times within the valid period")
-	flags.DurationVar(&auth.AuthenticateRateLimiterDuration, "authenticate-rate-limiter-duration", auth.AuthenticateRateLimiterDuration,
-		"specifies the lock duration of the user")
-	flags.DurationVar(&auth.LoginHistoryRetentionPeriod, "login-history-retention-period", auth.LoginHistoryRetentionPeriod,
-		"login-history-retention-period defines how long login history should be kept.")
-	flags.IntVar(&auth.LoginHistoryMaximumEntries, "login-history-maximum-entries", auth.LoginHistoryMaximumEntries,
-		"login-history-maximum-entries defines how many entries of login history should be kept.")
+	options.FlagAliases(flags, map[string]string{
+		"authenticate-rate-limiter-max-retries": "login-max-attempts",
+		"authenticate-rate-limiter-duration":    "login-lockout-duration",
+		"login-history-retention-period":        "login-history-retention",
+		"login-history-maximum-entries":         "login-history-limit",
+	})
+	flags.IntVar(&auth.AuthenticateRateLimiterMaxTries, "login-max-attempts", auth.AuthenticateRateLimiterMaxTries,
+		"Failed login attempts before account lockout")
+	flags.DurationVar(&auth.AuthenticateRateLimiterDuration, "login-lockout-duration", auth.AuthenticateRateLimiterDuration,
+		"Account lockout duration after repeated login failures")
+	flags.DurationVar(&auth.LoginHistoryRetentionPeriod, "login-history-retention", auth.LoginHistoryRetentionPeriod,
+		"How long to retain login history")
+	flags.IntVar(&auth.LoginHistoryMaximumEntries, "login-history-limit", auth.LoginHistoryMaximumEntries,
+		"Maximum login history entries to retain")
 	// Bound to a dedicated field: Complete re-applies it after the
 	// deploy-config load so the file cannot silently discard it. Empty
 	// default keeps the config-file value authoritative unless the flag is
 	// given explicitly.
-	flags.StringVar(&o.initialPasswordFlag, "initial-password", "", "admin user password (default: the built-in admin default password, or authentication.initialPassword from the deploy config)")
+	flags.StringVar(&o.initialPasswordFlag, "initial-password", "",
+		"Initial admin password (overrides authentication.initialPassword in the deployment file)")
 	o.deployConfig.AddFlags(cmd.Flags())
 	o.sshFlags.AddFlags(cmd.Flags())
-	cmd.Flags().StringVar(&o.packageRegistryFlag, "package-registry", "", "OCI registry for KubeClipper packages and the default cluster image registry")
-	addPackageRegistryClientFlags(cmd, &o.packageRegistryFiles)
+	cmd.Flags().StringVar(&o.packageRegistryFlag, "package-registry", "", "OCI registry for platform packages and cluster images")
+	options.AddPackageRegistryFlags(cmd.Flags(), &o.packageRegistryFiles)
 	o.deployConfig.AuditOpts.AddFlags(cmd.Flags())
 
 	cmd.AddCommand(NewCmdDeployConfig(o))
@@ -213,6 +221,9 @@ func NewCmdDeploy(streams options.IOStreams) *cobra.Command {
 
 func (d *DeployOptions) Complete() error {
 	if err := d.deployConfig.Complete(); err != nil {
+		return err
+	}
+	if err := autodetection.ValidateAgentMethods(d.deployConfig.IPDetect, d.deployConfig.NodeIPDetect); err != nil {
 		return err
 	}
 	// Re-apply the explicit --initial-password flag after the config load:
@@ -254,11 +265,6 @@ func (d *DeployOptions) Complete() error {
 		Insert(d.deployConfig.Agents.ListIP()...).
 		List()
 
-	if d.deployConfig.NodeIPDetect == "" {
-		logger.Infof("node-ip-detect inherits from ip-detect: %s", d.deployConfig.IPDetect)
-		d.deployConfig.NodeIPDetect = d.deployConfig.IPDetect
-	}
-
 	if d.aio {
 		logger.Infof("run in aio mode.")
 	}
@@ -286,19 +292,6 @@ func (d *DeployOptions) Complete() error {
 	return nil
 }
 
-func addPackageRegistryClientFlags(cmd *cobra.Command, opts *deliveryregistry.FileOptions) {
-	cmd.Flags().StringVar(&opts.Scheme, "package-registry-scheme", opts.Scheme,
-		"Package Registry transport scheme: https or http (default https)")
-	cmd.Flags().StringVar(&opts.Username, "package-registry-username", opts.Username,
-		"Package Registry username or robot account")
-	cmd.Flags().StringVar(&opts.PasswordFile, "package-registry-password-file", opts.PasswordFile,
-		"File containing the Package Registry password or token")
-	cmd.Flags().StringVar(&opts.CAFile, "package-registry-ca-file", opts.CAFile,
-		"PEM CA file used to verify the Package Registry")
-	cmd.Flags().BoolVar(&opts.SkipTLSVerify, "package-registry-skip-tls-verify", opts.SkipTLSVerify,
-		"Skip Package Registry TLS verification (not recommended)")
-}
-
 func (d *DeployOptions) generateAuthenticationJWTSecret() error {
 	secret, err := password.Generate(authenticationJWTSecretLength, authenticationJWTSecretDigits, 0, false, true)
 	if err != nil {
@@ -319,12 +312,6 @@ func (d *DeployOptions) ValidateArgs() error {
 		return fmt.Errorf("%d errors in AuthenticationOpts occured: %v", len(errs), errs)
 	}
 
-	if d.deployConfig.IPDetect != "" && !autodetection.CheckMethod(d.deployConfig.IPDetect) {
-		return fmt.Errorf("invalid ip detect method,suppot [first-found,interface=xxx,cidr=xxx] now")
-	}
-	if d.deployConfig.NodeIPDetect != "" && !autodetection.CheckMethod(d.deployConfig.NodeIPDetect) {
-		return fmt.Errorf("invalid node ip detect method,suppot [first-found,interface=xxx,cidr=xxx] now")
-	}
 	if strings.TrimSpace(d.deployConfig.PackageRegistry) == "" {
 		var err error
 		d.deployConfig.PackageRegistry, err = source.Registry("")

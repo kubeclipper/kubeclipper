@@ -34,19 +34,8 @@ import (
 )
 
 const (
-	registryLongDescription = `
-  Create registry using command line`
-	createRegistryExample = `
-  # Create registry with required parameters
-  kcctl create registry --name myregistry --address http://1.1.1.1:5000/kubeclipper
-
-  # Create registry with all parameters
-  kcctl create registry --name myregistry --address https://registry.example.com/kubeclipper \
-    --ca xxxxx \
-    --auth-username myuser --auth-password mypassword \
-    --description 'a full info registry'
-
-  Please read 'kcctl create registry -h' get more create registry flags.`
+	registryLongDescription = `Register an image registry for use by Kubernetes clusters.`
+	createRegistryExample   = `  kcctl create registry --name internal --address https://registry.example.com/kubeclipper`
 )
 
 type CreateRegistryOptions struct {
@@ -75,9 +64,9 @@ func NewCreateRegistryOptions(streams options.IOStreams) *CreateRegistryOptions 
 func NewCmdCreateRegistry(streams options.IOStreams) *cobra.Command {
 	o := NewCreateRegistryOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "registry --name <name> --address <http(s)://host[:port][/path]> [flags]",
+		Use:                   "registry --name NAME --address URL [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "create kubeclipper registry resource",
+		Short:                 "Register an image registry",
 		Long:                  registryLongDescription,
 		Example:               createRegistryExample,
 		Args:                  cobra.NoArgs,
@@ -94,13 +83,13 @@ func NewCmdCreateRegistry(streams options.IOStreams) *cobra.Command {
 			return o.RunCreate()
 		},
 	}
-	cmd.Flags().StringVar(&o.Name, "name", "", "registry name")
-	cmd.Flags().StringVar(&o.Address, "address", "", "complete registry address, e.g. https://harbor.example.com/kubeclipper")
-	cmd.Flags().BoolVar(&o.SkipTLSVerify, "skip-tls-verify", o.SkipTLSVerify, "skip TLS certificate verification")
-	cmd.Flags().StringVar(&o.Description, "description", "", "registry description")
-	cmd.Flags().StringVar(&o.CA, "ca", "", "registry ca")
-	cmd.Flags().StringVar(&o.Username, "auth-username", "", "registry auth username")
-	cmd.Flags().StringVar(&o.Password, "auth-password", "", "registry auth password")
+	cmd.Flags().StringVar(&o.Name, "name", "", "Name of the registry")
+	cmd.Flags().StringVar(&o.Address, "address", "", "Registry URL including the project path, e.g. https://harbor.example.com/kubeclipper")
+	cmd.Flags().BoolVar(&o.SkipTLSVerify, "skip-tls-verify", o.SkipTLSVerify, "Skip registry certificate verification (insecure)")
+	cmd.Flags().StringVar(&o.Description, "description", "", "Description of the registry")
+	cmd.Flags().StringVar(&o.CA, "ca", "", "Registry CA certificate contents")
+	cmd.Flags().StringVar(&o.Username, "auth-username", "", "Registry username (requires --auth-password)")
+	cmd.Flags().StringVar(&o.Password, "auth-password", "", "Registry password (requires --auth-username)")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
 
@@ -134,7 +123,7 @@ func (l *CreateRegistryOptions) ValidateArgs(cmd *cobra.Command) error {
 	userEmpty := l.Username == ""
 	passwordEmpty := l.Password == ""
 	if userEmpty != passwordEmpty {
-		return utils.UsageErrorf(cmd, "registry auth-username、auth-password must be all specified or all empty")
+		return utils.UsageErrorf(cmd, "set --auth-username and --auth-password together")
 	}
 	return nil
 }

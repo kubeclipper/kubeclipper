@@ -28,42 +28,13 @@ import (
 )
 
 var (
-	completionLong = `
-  Output shell completion code for the specified shell (bash or zsh).
-  The shell code must be evaluated to provide interactive
-  completion of kcctl commands.  This can be done by sourcing it from
-  the .bash_profile.
+	completionLong = `Generate shell completion for Bash or Zsh. Load the script in your current shell.`
 
-  Note for zsh users: [1] zsh completions are only supported in versions of zsh >= 5.2`
+	completionExample = `  # Bash with bash-completion installed
+  source <(kcctl completion bash)
 
-	completionExample = `
-  # Installing bash completion on macOS using homebrew
-  ## If running Bash 3.2 included with macOS
-    brew install bash-completion
-  ## or, if running Bash 4.1+
-    brew install bash-completion@2
-  ## If kcctl is installed via homebrew, this should start working immediately.
-  ## If you've installed via other means, you may need add the completion to your completion directory
-    kcctl completion bash > $(brew --prefix)/etc/bash_completion.d/kcctl
-
-
-  # Installing bash completion on Linux
-  ## If bash-completion is not installed on Linux, please install the 'bash-completion' package
-  ## via your distribution's package manager.
-  ## Load the kcctl completion code for bash into the current shell
-    source <(kcctl completion bash)
-  ## Write bash completion code to a file and source if from .bash_profile
-    kcctl completion bash > ~/.kube/completion.bash.inc
-    printf "
-      # kcctl shell completion
-      source '$HOME/.kube/completion.bash.inc'
-      " >> $HOME/.bash_profile
-    source $HOME/.bash_profile
-
-  # Load the kcctl completion code for zsh[1] into the current shell
-    source <(kcctl completion zsh)
-  # Set the kcctl completion code for zsh[1] to autoload on startup
-    kcctl completion zsh > "${fpath[1]}/_kcctl"`
+  # Zsh with compinit enabled
+  source <(kcctl completion zsh)`
 )
 
 var (
@@ -86,12 +57,11 @@ func NewCmdCompletion(out io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                   "completion SHELL",
 		DisableFlagsInUseLine: true,
-		Short:                 "Output shell completion code for the specified shell (bash or zsh)",
+		Short:                 "Generate shell completion for Bash or Zsh",
 		Long:                  completionLong,
 		Example:               completionExample,
-		Run: func(cmd *cobra.Command, args []string) {
-			err := RunCompletion(out, cmd, args)
-			utils.CheckErr(err)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return RunCompletion(out, cmd, args)
 		},
 		ValidArgs: shells,
 	}
@@ -109,7 +79,7 @@ func RunCompletion(out io.Writer, cmd *cobra.Command, args []string) error {
 	}
 	run, found := completionShells[args[0]]
 	if !found {
-		return utils.UsageErrorf(cmd, "Unsupported shell type %q.", args[0])
+		return utils.UsageErrorf(cmd, "unsupported shell type %q.", args[0])
 	}
 
 	return run(out, cmd.Parent())

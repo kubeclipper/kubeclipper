@@ -453,3 +453,25 @@ func TestCreateClusterStopsOnChangedOrUnsupportedPreview(t *testing.T) {
 		require.Empty(t, calls)
 	}
 }
+
+func TestTransformNodeIPAmbiguousRegions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"items":[
+			{"metadata":{"name":"a","labels":{"topology.kubernetes.io/region":"east"}},"status":{"ipv4DefaultIP":"10.0.0.1"}},
+			{"metadata":{"name":"b","labels":{"topology.kubernetes.io/region":"west"}},"status":{"ipv4DefaultIP":"10.0.0.1"}},
+			{"metadata":{"name":"c"},"status":{"ipv4DefaultIP":"10.0.0.2"}}]}`)
+	}))
+	defer server.Close()
+	o := NewCreateClusterOptions(options.IOStreams{})
+	client, err := kc.NewClientWithOpts(kc.WithEndpoint(server.URL))
+	require.NoError(t, err)
+	o.Client, o.createdByIP = client, true
+	o.Masters = []string{"10.0.0.2"}
+	o.Workers = []string{"10.0.0.1"}
+	err = o.transformNodeIP()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "use node IDs")
+	o.Workers = nil
+	require.NoError(t, o.transformNodeIP())
+	require.Equal(t, []string{"c"}, o.Masters)
+}

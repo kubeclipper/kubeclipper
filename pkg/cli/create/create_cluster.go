@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -59,88 +60,38 @@ import (
 
 const (
 	annotationValTrue      = "true"
-	clusterLongDescription = `
-  Validate the cluster configuration on the server, then submit the cluster for creation.`
-	createClusterExample = `
-  # Create cluster using the platform default image registry.
-  kcctl create cluster --name demo --master 192.168.10.123
+	clusterLongDescription = `Validate the cluster configuration on the server, then submit the cluster for creation.
+Use IDs or agent IPs from 'kcctl get nodes -c region,id,ip' for --master and
+--worker. Use IDs if the same IP appears in more than one region.
+Keep Pod and Service CIDRs separate from each other and existing networks.
 
+Calico selects its own node IPv4 address independently of --node-ip-detect.
+Use first-found for the first eligible address, interface=REGEX to match a
+device name, or can-reach=HOST to use the local source IP for that route.
 
-  # Create cluster with taint manage
+Choose --calico-net-mode based on how nodes exchange Pod traffic:
+  Overlay-Vxlan-All           Use VXLAN between all nodes (default).
+  Overlay-Vxlan-Cross-Subnet  Use VXLAN only between different node subnets.
+  Overlay-IPIP-All            Use IP-in-IP between all nodes with BGP routing.
+  Overlay-IPIP-Cross-Subnet   Use IP-in-IP only across node subnets, with BGP.
+  BGP                         Route Pod traffic without encapsulation.
+Cross-Subnet requires direct Pod routing within each node subnet. With BGP
+mode, the network must support unencapsulated Pod traffic across all nodes.`
+	createClusterExample = `  # Choose nodes by ID or IP. Use one format for both masters and workers.
+  kcctl get nodes -c id,ip
+
+  # Allow workloads on a single master
   kcctl create cluster --name demo --master 192.168.10.123 --untaint-master
 
-  # Create cluster with worker.
-  kcctl create cluster --name demo --master 192.168.10.123 --worker 192.168.10.124
+  # Create a cluster with two workers
+  kcctl create cluster --name demo --master 192.168.10.123 --worker 192.168.10.124,192.168.10.125
 
-  # Create cluster with cri registry.
-  kcctl create cluster --name demo --master 192.168.10.123 --worker 192.168.10.124 --cri-registry myregistry
-
-  Please read 'kcctl create cluster -h' get more create cluster flags.`
+  # Preview a cluster using ens192 for Calico traffic on every node
+  kcctl create cluster --name demo --master 192.168.10.123 --worker 192.168.10.124 \
+    --calico-ip-detect 'interface=^ens192$' --calico-net-mode Overlay-Vxlan-All --dry-run`
 )
 
-const CalicoNetModeDescription = `
-The following sections describe the available calico network modes.
-
-1. BGP
-Using the pod network in BGP mode, the pod network can be easily connected to the physical network with the best 
-performance. It is suitable for bare metal environments and network environments that support the BGP protocol.
-
-2. Overlay-IPIP-All
-A pod network in overlay mode using IP-in-IP technology, suitable for environments where all underlying platforms support IPIP.
-
-3. Overlay-IPIP-Cross-Subnet
-Use the overlay mode pod network of IP-in-IP technology when communicating on different network segments, host routing 
-when communicating on the same network segment, suitable for bare metal environments with complex network environments.
-
-4. Overlay-Vxlan-All
-The overlay mode pod network using vxlan technology is suitable for almost all platforms but the performance is reduced.
-
-5. Overlay-Vxlan-Cross-Subnet
-Use the overlay mode pod network of vxlan technology when communicating on different network segments, and host routing 
-when communicating on the same network segment, suitable for bare metal environments with complex network environments.
-`
-
-const IPDetectDescription = `
-When Calico is used for routing, each node must be configured with an IPv4 address and/or an IPv6 address that 
-will beused to route between nodes. To eliminate node specific IP address configuration, the calico/node container
-can be configuredto autodetect these IP addresses. In many systems, there might be multiple physical interfaces on
-a host, or possibly multipleIP addresses configured on a physical interface. In these cases, there are multiple
-addresses to choose from and so autodetectionof the correct address can be tricky.
-
-The IP autodetection methods are provided to improve the selection of the correct address, by limiting the 
-selection basedon suitable criteria for your deployment.
-
-The following sections describe the available IP autodetection methods.
-
-1. first-found
-The first-found option enumerates all interface IP addresses and returns the first valid IP address 
-(based on IP versionand type of address) on the first valid interface. 
-Certain known “local” interfaces are omitted, such as the docker bridge.The order that both the interfaces 
-and the IPaddresses are listed is system dependent.
-
-This is the default detection method. 
-However, since this method only makes a very simplified guess,it is recommended to either configure the node with
-a specific IP address,or to use one of the other detection methods.
-
-2. interface=INTERFACE-REGEX
-The interface method uses the supplied interface regular expression to enumerate matching interfaces and to 
-return thefirst IP address on the first matching interface. 
-The order that both the interfaces and the IP addresses are listed is system dependent.
-
-Example with valid IP address on interface eth0, eth1, eth2 etc.:
-interface=eth.*
-
-3. can-reach=DESTINATION
-The can-reach method uses your local routing to determine which IP address will be used to reach the supplied
-destination.Both IP addresses and domain names may be used.
-
-Example using IP addresses:
-IP_AUTODETECTION_METHOD=can-reach=8.8.8.8
-IP6_AUTODETECTION_METHOD=can-reach=2001:4860:4860::8888
-
-Example using domain names:
-IP_AUTODETECTION_METHOD=can-reach=www.google.com
-IP6_AUTODETECTION_METHOD=can-reach=www.google.com`
+var calicoModes = []string{"BGP", "Overlay-IPIP-All", "Overlay-IPIP-Cross-Subnet", "Overlay-Vxlan-All", "Overlay-Vxlan-Cross-Subnet"}
 
 type CreateClusterOptions struct {
 	DryRun                  bool
@@ -205,14 +156,20 @@ func NewCreateClusterOptions(streams options.IOStreams) *CreateClusterOptions {
 func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 	o := NewCreateClusterOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "cluster (--name) <name> (-m|--master) <id or ip> [(--cri <containerd>)] [(--cni <calico> | <others> )] [flags]",
+		Use:                   "cluster --name NAME --master NODE[,NODE...] [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "create kubeclipper cluster resource",
+		Short:                 "Create a Kubernetes cluster",
 		Long:                  clusterLongDescription,
 		Example:               createClusterExample,
 		Args:                  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := o.PrintFlags.Validate(); err != nil {
+				return err
+			}
+			if o.IPv4AutoDetection != "" && !autodetection.CheckCalicoMethod(o.IPv4AutoDetection) {
+				return utils.UsageErrorf(cmd, "invalid --calico-ip-detect, use first-found, interface=REGEX or can-reach=HOST")
+			}
+			if err := o.parseFeatureGates(cmd); err != nil {
 				return err
 			}
 			if err := o.Complete(o.CliOpts); err != nil {
@@ -227,37 +184,49 @@ func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 			return o.RunCreate()
 		},
 	}
-	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "show the OCI artifact plan and node checks without creating the cluster")
+	options.FlagAliases(cmd.Flags(), map[string]string{
+		"calico.ipv4-auto-detection":           "calico-ip-detect",
+		"calico.net-mode":                      "calico-net-mode",
+		"only-install-kubernetes-component":    "skip-cni",
+		"kubeadm-init-ignore-preflight-errors": "ignore-preflight-errors",
+	})
+	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Preview artifacts and node checks without creating the cluster")
 	cmd.Flags().BoolVar(&o.AcceptPreflightWarnings, "accept-preflight-warnings", false,
-		"allow cluster creation when node preflight reports only warnings")
-	cmd.Flags().StringVar(&o.Name, "name", "", "k8s cluster name")
-	cmd.Flags().StringSliceVarP(&o.Masters, "master", "m", o.Masters, "k8s master node id or ip")
-	cmd.Flags().StringSliceVar(&o.Workers, "worker", o.Workers, "k8s worker node id or ip")
-	cmd.Flags().BoolVar(&o.UntaintMaster, "untaint-master", o.UntaintMaster, "untaint master node after cluster create")
+		"Proceed when node checks return warnings but no errors")
+	cmd.Flags().StringVar(&o.Name, "name", "", "Name of the new cluster")
+	cmd.Flags().StringSliceVarP(&o.Masters, "master", "m", o.Masters, "Comma-separated master IDs or IPs (use an odd number)")
+	cmd.Flags().StringSliceVar(&o.Workers, "worker", o.Workers, "Comma-separated worker IDs or IPs, using the same format as --master")
+	cmd.Flags().BoolVar(&o.UntaintMaster, "untaint-master", o.UntaintMaster, "Allow workloads on master nodes")
 	cmd.Flags().StringVar(
 		&o.ImageRegistry, "image-registry", o.ImageRegistry,
-		"Registry resource for Kubernetes, Calico and other component images (defaults to the platform registry)")
-	cmd.Flags().StringSliceVar(&o.CRIRegistries, "cri-registry", o.CRIRegistries, "specify internal cri registry name to add registry config to containerd,run command [kcctl get registry] to show internal cri registry")
-	cmd.Flags().StringVar(&o.CRI, "cri", o.CRI, "k8s cri type, containerd")
-	cmd.Flags().StringVar(&o.CRIVersion, "cri-version", o.CRIVersion, "k8s cri version")
-	cmd.Flags().StringVar(&o.K8sVersion, "k8s-version", o.K8sVersion, "k8s version")
-	cmd.Flags().StringVar(&o.CNI, "cni", o.CNI, "k8s cni type, calico or others")
-	cmd.Flags().StringVar(&o.CNIVersion, "cni-version", o.CNIVersion, "k8s cni version")
-	cmd.Flags().StringSliceVar(&o.CertSans, "cert-sans", o.CertSans, "k8s cluster certificate signing ipList or domainList")
-	cmd.Flags().StringVar(&o.ExternalIP, "external-ip", o.ExternalIP, "k8s apiserver external ip")
-	cmd.Flags().StringVar(&o.ExternalDomain, "external-domain", o.ExternalDomain, "k8s apiserver external domain")
-	cmd.Flags().StringVar(&o.ExternalPort, "external-port", o.ExternalPort, "k8s apiserver external port (1-65535)")
-	cmd.Flags().StringVar(&o.ExternalDomainPort, "external-domain-port", o.ExternalDomainPort, "k8s apiserver external domain port (1-65535)")
-	cmd.Flags().StringVar(&o.CaCertFile, "ca-cert", o.CaCertFile, "k8s external root-ca cert file")
-	cmd.Flags().StringVar(&o.CaKeyFile, "ca-key", o.CaKeyFile, "k8s external root-ca key file")
-	cmd.Flags().StringVar(&o.DNSDomain, "cluster-dns-domain", o.DNSDomain, "k8s cluster domain")
-	cmd.Flags().StringVar(&o.IPv4AutoDetection, "calico.ipv4-auto-detection", o.IPv4AutoDetection, fmt.Sprintf("node ipv4 auto detection. \n%s", IPDetectDescription))
-	cmd.Flags().StringVar(&o.CalicoNetMode, "calico.net-mode", o.CalicoNetMode, "calico network mode, support [BGP|Overlay-IPIP-All|Overlay-IPIP-Cross-Subnet|Overlay-Vxlan-All|Overlay-Vxlan-Cross-Subnet] now. \n"+CalicoNetModeDescription)
-	cmd.Flags().StringVar(&o.ServiceSubnet, "service-subnet", o.ServiceSubnet, "serviceSubnet is the subnet used by Kubernetes Services. Defaults to '10.96.0.0/12'")
-	cmd.Flags().StringVar(&o.PodSubnet, "pod-subnet", o.PodSubnet, "podSubnet is the subnet used by Pods. Defaults to '172.25.0.0/16'")
-	cmd.Flags().StringVar(&o.KubeadmInitIgnorePreflightErrors, "kubeadm-init-ignore-preflight-errors", o.KubeadmInitIgnorePreflightErrors, "A list of checks whose errors will be shown as warnings. Example: 'IsPrivilegedUser,Swap'. Value 'all' ignores errors from all checks.,kubeadm init --ignore-preflight-errors=xxx")
-	cmd.Flags().BoolVar(&o.OnlyInstallKubernetesComp, "only-install-kubernetes-component", o.OnlyInstallKubernetesComp, "only install kubernetes component, not install cni")
-	cmd.Flags().StringSliceVar(&o.FeatureGatesString, "feature-gates", o.FeatureGatesString, "k8s feature gates, format as: --feature-gates=xxx=true|false")
+		"Registry name for component images (defaults to the platform registry)")
+	cmd.Flags().StringSliceVar(&o.CRIRegistries, "cri-registry", o.CRIRegistries,
+		"Registry names to configure in containerd (see kcctl get registries)")
+	cmd.Flags().StringVar(&o.CRI, "cri", o.CRI, "Container runtime to install")
+	cmd.Flags().StringVar(&o.CRIVersion, "cri-version", o.CRIVersion, "Container runtime version")
+	cmd.Flags().StringVar(&o.K8sVersion, "k8s-version", o.K8sVersion, "Kubernetes version, e.g. v1.38.0")
+	cmd.Flags().StringVar(&o.CNI, "cni", o.CNI, "Network plugin to install unless --skip-cni is set")
+	cmd.Flags().StringVar(&o.CNIVersion, "cni-version", o.CNIVersion, "Network plugin version")
+	cmd.Flags().StringSliceVar(&o.CertSans, "cert-sans", o.CertSans, "Additional IP addresses or DNS names for the API server certificate")
+	cmd.Flags().StringVar(&o.ExternalIP, "external-ip", o.ExternalIP, "External API server IP address")
+	cmd.Flags().StringVar(&o.ExternalDomain, "external-domain", o.ExternalDomain, "External API server DNS name")
+	cmd.Flags().StringVar(&o.ExternalPort, "external-port", o.ExternalPort, "API server port for the external IP (1-65535)")
+	cmd.Flags().StringVar(&o.ExternalDomainPort, "external-domain-port", o.ExternalDomainPort,
+		"API server port for the external domain (1-65535)")
+	cmd.Flags().StringVar(&o.CaCertFile, "ca-cert", o.CaCertFile, "Path to the external CA certificate (requires --ca-key)")
+	cmd.Flags().StringVar(&o.CaKeyFile, "ca-key", o.CaKeyFile, "Path to the external CA private key (requires --ca-cert)")
+	cmd.Flags().StringVar(&o.DNSDomain, "cluster-dns-domain", o.DNSDomain, "Cluster DNS domain")
+	cmd.Flags().StringVar(&o.IPv4AutoDetection, "calico-ip-detect", o.IPv4AutoDetection,
+		"Calico node IPv4 selection: first-found, interface=REGEX or can-reach=HOST")
+	cmd.Flags().StringVar(&o.CalicoNetMode, "calico-net-mode", o.CalicoNetMode,
+		"Routing and encapsulation mode for Pod traffic (see modes above)")
+	cmd.Flags().StringVar(&o.ServiceSubnet, "service-subnet", o.ServiceSubnet, "CIDR block for Kubernetes Services")
+	cmd.Flags().StringVar(&o.PodSubnet, "pod-subnet", o.PodSubnet, "CIDR block for Pods")
+	cmd.Flags().StringVar(&o.KubeadmInitIgnorePreflightErrors, "ignore-preflight-errors", o.KubeadmInitIgnorePreflightErrors,
+		"Comma-separated kubeadm init checks to treat as warnings, or all")
+	cmd.Flags().BoolVar(&o.OnlyInstallKubernetesComp, "skip-cni", o.OnlyInstallKubernetesComp, "Skip network plugin installation")
+	cmd.Flags().StringSliceVar(&o.FeatureGatesString, "feature-gates", o.FeatureGatesString,
+		"Comma-separated Kubernetes feature gates as NAME=true or NAME=false")
 	o.CliOpts.AddFlags(cmd.Flags())
 	o.PrintFlags.AddFlags(cmd)
 
@@ -290,6 +259,20 @@ func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 	utils.CheckErr(cmd.MarkFlagRequired("name"))
 	utils.CheckErr(cmd.MarkFlagRequired("master"))
 	return cmd
+}
+
+func (l *CreateClusterOptions) parseFeatureGates(cmd *cobra.Command) error {
+	for _, fg := range l.FeatureGatesString {
+		key, value, ok := strings.Cut(fg, "=")
+		key = strings.TrimSpace(key)
+		enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+		if !ok || key == "" || err != nil {
+			return utils.UsageErrorf(cmd, "invalid --feature-gates entry %q, expected NAME=true or NAME=false", fg)
+		}
+		l.FeatureGates[key] = enabled
+	}
+
+	return nil
 }
 
 func (l *CreateClusterOptions) Complete(opts *options.CliOptions) error {
@@ -411,22 +394,18 @@ func (l *CreateClusterOptions) ValidateArgs(cmd *cobra.Command) error {
 		if l.CRI == "docker" {
 			return utils.UsageErrorf(cmd, "Docker CRI is not supported, use containerd (the Docker CRI entry was removed; dockershim has no supported Kubernetes release)")
 		}
-		return utils.UsageErrorf(cmd, "unsupported cri,support %v now", allowedCRI.List())
+		return utils.UsageErrorf(cmd, "unsupported cri %q, use --cri with one of %v", l.CRI, allowedCRI.List())
 	}
 	if !allowedCNI.Has(l.CNI) {
-		return utils.UsageErrorf(cmd, "unsupported cni,support %v now", allowedCNI.List())
+		return utils.UsageErrorf(cmd, "unsupported cni %q, use --cni with one of %v", l.CNI, allowedCNI.List())
 	}
 	if len(l.Masters)%2 == 0 {
-		return utils.UsageErrorf(cmd, "master node must be odd")
+		return utils.UsageErrorf(cmd, "--master requires an odd number of nodes")
 	}
-	if l.CalicoNetMode != "" && !sliceutil.HasString([]string{
-		"BGP", "Overlay-IPIP-All", "Overlay-IPIP-Cross-Subnet", "Overlay-Vxlan-All", "Overlay-Vxlan-Cross-Subnet",
-	}, l.CalicoNetMode) {
-		return utils.UsageErrorf(cmd, "unsupported calico net mode, support [BGP|Overlay-IPIP-All|Overlay-IPIP-Cross-Subnet|Overlay-Vxlan-All|Overlay-Vxlan-Cross-Subnet] now")
+	if l.CalicoNetMode != "" && !sliceutil.HasString(calicoModes, l.CalicoNetMode) {
+		return utils.UsageErrorf(cmd, "invalid --calico-net-mode, choose from %s", strings.Join(calicoModes, ", "))
 	}
-	if l.IPv4AutoDetection != "" && !autodetection.CheckCalicoMethod(l.IPv4AutoDetection) {
-		return utils.UsageErrorf(cmd, "unsupported ip detect method, support [first-found,interface=xxx,can-reach=xxx] now")
-	}
+
 	if l.Name == "" {
 		return utils.UsageErrorf(cmd, "cluster name must be specified")
 	}
@@ -476,7 +455,7 @@ func (l *CreateClusterOptions) ValidateArgs(cmd *cobra.Command) error {
 	for i := 1; i < len(nodes); i++ {
 		cur := net.ParseIP(nodes[i])
 		if pre == nil && cur != nil || pre != nil && cur == nil {
-			return errors.New("only enter id or ip")
+			return errors.New("use either node IDs or IP addresses for all masters and workers")
 		}
 		pre = cur
 	}
@@ -501,22 +480,6 @@ func (l *CreateClusterOptions) ValidateArgs(cmd *cobra.Command) error {
 
 		l.CaCertFile = base64.StdEncoding.EncodeToString(caCert)
 		l.CaKeyFile = base64.StdEncoding.EncodeToString(caKey)
-	}
-
-	for _, fg := range l.FeatureGatesString {
-		if strings.Contains(fg, "=") {
-			arr := strings.Split(fg, "=")
-			if len(arr) != 2 {
-				continue
-			}
-			k := strings.TrimSpace(arr[0])
-			v := strings.TrimSpace(arr[1])
-			boolValue, err := strconv.ParseBool(v)
-			if err != nil {
-				return fmt.Errorf("invalid value %v for feature-gate key: %s, use true|false instead", v, k)
-			}
-			l.FeatureGates[k] = boolValue
-		}
 	}
 
 	// validate external IP
@@ -652,7 +615,11 @@ func (l *CreateClusterOptions) transformNodeIP() error {
 	}
 	trans := make(map[string]string)
 	for _, item := range nodes.Items {
-		trans[item.Status.Ipv4DefaultIP] = item.Name
+		ip := item.Status.Ipv4DefaultIP
+		if _, found := trans[ip]; found && (slices.Contains(l.Masters, ip) || slices.Contains(l.Workers, ip)) {
+			return fmt.Errorf("multiple nodes match IP %s, use node IDs from 'kcctl get nodes -c region,id,ip'", ip)
+		}
+		trans[ip] = item.Name
 	}
 	var (
 		i  string
@@ -817,7 +784,9 @@ func (l *CreateClusterOptions) newCluster() *v1.Cluster {
 }
 
 func (l *CreateClusterOptions) listCRI(toComplete string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 
 	if !allowedCRI.Has(l.CRI) {
 		logger.V(2).Infof("unsupported cri %s,support %s now", l.CRI, allowedCRI)
@@ -827,7 +796,9 @@ func (l *CreateClusterOptions) listCRI(toComplete string) []string {
 }
 
 func (l *CreateClusterOptions) listCNI(toComplete string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 
 	if !allowedCNI.Has(l.CNI) {
 		logger.V(2).Infof("unsupported cni %s,support %s now", l.CNI, allowedCNI)
@@ -837,7 +808,9 @@ func (l *CreateClusterOptions) listCNI(toComplete string) []string {
 }
 
 func (l *CreateClusterOptions) listK8s(toComplete string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 
 	return l.componentVersions("k8s", toComplete)
 }
@@ -857,7 +830,9 @@ func (l *CreateClusterOptions) listCRIRegistry() []string {
 }
 
 func (l *CreateClusterOptions) listImageRegistry(toComplete string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 	registries, err := l.Client.ListRegistries(context.Background(), kc.Queries{})
 	if err != nil {
 		logger.Errorf("list image registry failed: %s.", err)
@@ -936,7 +911,9 @@ func (l *CreateClusterOptions) missingPackagesMessage() string {
 }
 
 func (l *CreateClusterOptions) listNode(toComplete string, exclude []string) []string {
-	utils.CheckErr(l.Complete(l.CliOpts))
+	if err := l.Complete(l.CliOpts); err != nil {
+		return nil
+	}
 
 	nodes := l.nodes(toComplete)
 	completions := sliceutil.RemoveString(nodes, func(item string) bool {

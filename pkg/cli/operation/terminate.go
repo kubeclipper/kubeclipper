@@ -29,25 +29,22 @@ func NewTerminateOptions(streams options.IOStreams) *TerminateOptions {
 	}
 }
 
-const terminateLong = `
-  Cancel a pending or running operation.
+const terminateLong = `Cancel a pending or running operation.
 
-  A Task that is already Running is allowed to finish; later Tasks are not started.`
+Running tasks finish normally. Pending tasks will not start.`
 
-const terminateExample = `
-  # Cancel an operation
-  kcctl operation cancel <OPERATION_ID>`
+const terminateExample = `  # Cancel an operation
+  kcctl operation cancel "$OPERATION_ID"`
 
 // NewCmdTerminate creates the operation terminate subcommand.
 func NewCmdTerminate(streams options.IOStreams) *cobra.Command {
 	o := NewTerminateOptions(streams)
 	cmd := &cobra.Command{
-		Use:                   "cancel OPERATION_ID",
-		DisableFlagsInUseLine: true,
-		Short:                 "Cancel an operation",
-		Long:                  terminateLong,
-		Example:               terminateExample,
-		Args:                  cobra.ExactArgs(1),
+		Use:     "cancel OPERATION_ID",
+		Short:   "Cancel an operation",
+		Long:    terminateLong,
+		Example: terminateExample,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.OperationID = args[0]
 			if err := o.Complete(o.CliOpts); err != nil {

@@ -124,9 +124,9 @@ func retryCredentials(s *sshutils.SSH, host string, run sshutils.SSHRunCmd,
 		var label, flag string
 		switch {
 		case errors.Is(err, sshutils.ErrLoginPassword):
-			label, flag = "SSH password", "--passwd"
+			label, flag = "SSH password", "--ssh-password"
 		case errors.Is(err, sshutils.ErrKeyPassword):
-			label, flag = "Private key passphrase", "--pk-passwd"
+			label, flag = "Private key passphrase", "--ssh-key-passphrase"
 		case errors.Is(err, errSudoPassword):
 			label, flag = "Sudo password", "--sudo-password-file"
 		}
@@ -146,9 +146,9 @@ func retryCredentials(s *sshutils.SSH, host string, run sshutils.SSHRunCmd,
 			return false, fmt.Errorf("%s %w for %s", label, errPromptCanceled, host)
 		}
 		switch flag {
-		case "--passwd":
+		case "--ssh-password":
 			s.Password, s.PasswordFile = value, ""
-		case "--pk-passwd":
+		case "--ssh-key-passphrase":
 			s.PkPassword = value
 		case "--sudo-password-file":
 			s.SudoPassword, s.SudoPasswordFile = value, ""

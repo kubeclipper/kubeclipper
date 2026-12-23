@@ -45,9 +45,9 @@ func defaultLogging() loggingT {
 }
 
 func AddFlags(flags *pflag.FlagSet) {
-	flags.Var(&_logging.verbosity, "v", "number for the log level verbosity")
-	flags.BoolVar(&_logging.Colorful, "colorized", _logging.Colorful, "print colorized log")
-	flags.BoolVar(&_logging.Caller, "caller", _logging.Caller, "print log with caller")
+	flags.Var(&_logging.verbosity, "v", "Log verbosity level (higher values show more detail)")
+	flags.BoolVar(&_logging.Colorful, "colorized", _logging.Colorful, "Use color in log messages")
+	flags.BoolVar(&_logging.Caller, "caller", _logging.Caller, "Include the source file and line in log messages")
 }
 
 type severity int32 // sync/atomic int32

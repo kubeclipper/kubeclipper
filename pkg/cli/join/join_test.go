@@ -1,6 +1,9 @@
 package join
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,5 +109,62 @@ func TestRejectExistingAgentBeforeSSH(t *testing.T) {
 	o.sshConfig = &sshutils.SSH{User: "ops", Password: "new-login", Port: 22}
 	if err := o.ValidateArgs(&cobra.Command{}); err == nil || !strings.Contains(err.Error(), "already deployed") {
 		t.Fatalf("unexpected validation result: %v", err)
+	}
+}
+
+func TestJoinNetworkDefaults(t *testing.T) {
+	const mgmt, data = "interface=^eth0$", "cidr=10.0.0.0/8"
+	for _, tc := range []struct{ saved, node, agentOverride, nodeOverride, want, wantNode string }{
+		{"", "", "", "", "first-found", "first-found"},
+		{mgmt, data, "", "", mgmt, data},
+		{mgmt, data, "first-found", "", "first-found", data},
+		{mgmt, "", data, "", data, data},
+		{mgmt, data, "", mgmt, mgmt, mgmt},
+	} {
+		o := NewJoinOptions(options.IOStreams{})
+		o.deployConfig.ServerIPs = []string{"10.1.2.3"}
+		o.deployConfig.IPDetect, o.deployConfig.NodeIPDetect = tc.saved, tc.node
+		o.ipDetect, o.nodeIPDetect = tc.agentOverride, tc.nodeOverride
+		require.NoError(t, o.resolveNetwork())
+		cfg, err := o.agentConfig(options.Metadata{Region: "test"})
+		require.NoError(t, err)
+		require.Contains(t, cfg, "ipDetect: \""+tc.want+"\"")
+		require.Contains(t, cfg, "nodeIPDetect: \""+tc.wantNode+"\"")
+		require.Equal(t, tc.saved, o.deployConfig.IPDetect)
+		require.Equal(t, tc.node, o.deployConfig.NodeIPDetect)
+	}
+}
+
+func TestJoinReadsPlatformNetworkSettings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/configmaps/deploy-config") {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		fmt.Fprint(w, `{"data":{"DeployConfig":"serverIPs: [192.0.2.1]\nipDetect: interface=mgmt\nnodeIPDetect: interface=data\n"}}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	old := options.DefaultDeployConfigPath
+	options.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
+	t.Cleanup(func() { options.DefaultDeployConfigPath = old })
+	require.NoError(t, os.WriteFile(options.DefaultDeployConfigPath, []byte("ipDetect: interface=stale"), 0600))
+	auth := fmt.Sprintf(`{"servers":{"a":{"server":%q}},"users":{"a":{"token":"test"}},
+		"contexts":{"a":{"server":"a","user":"a"}},"current-context":"a"}`, server.URL)
+	cfg := filepath.Join(dir, "config")
+	require.NoError(t, os.WriteFile(cfg, []byte(auth), 0600))
+	input := filepath.Join(dir, "join.yaml")
+	require.NoError(t, os.WriteFile(input, []byte("agents:\n  192.0.2.2: {}\nipDetect: interface=file\n"), 0600))
+	for _, tc := range []struct{ file, flag, want string }{
+		{"", "", "interface=mgmt"},
+		{input, "", "interface=file"},
+		{input, "interface=flag", "interface=flag"},
+	} {
+		o := NewJoinOptions(options.IOStreams{})
+		o.cliOpts.Config, o.agents = cfg, []string{"192.0.2.2"}
+		o.joinConfigPath, o.ipDetect = tc.file, tc.flag
+		require.NoError(t, o.Complete())
+		require.Equal(t, tc.want, o.ipDetect)
+		require.Equal(t, "interface=data", o.nodeIPDetect)
+		require.Equal(t, "interface=mgmt", o.deployConfig.IPDetect)
 	}
 }

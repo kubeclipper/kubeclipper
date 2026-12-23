@@ -30,8 +30,8 @@ func AskForConfirmation() bool {
 	if _, err := fmt.Scanln(&response); err != nil {
 		// Scanning fails when stdin is closed (no TTY): report it as a normal
 		// refusal instead of dumping a fatal goroutine stack. Non-interactive
-		// callers are expected to pass --assumeyes (R25).
-		fmt.Fprintln(os.Stderr, "no interactive input available; pass --assumeyes (-y) to confirm non-interactively")
+		// callers are expected to pass --yes (R25).
+		fmt.Fprintln(os.Stderr, "no interactive input available; pass --yes (-y) to confirm non-interactively")
 		return false
 	}
 

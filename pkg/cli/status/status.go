@@ -76,6 +76,7 @@ func NewCmdStatus(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "status",
 		Short:        "Show KubeClipper platform status",
+		Example:      "  kcctl status\n  kcctl status -o json",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -90,7 +91,7 @@ func NewCmdStatus(streams options.IOStreams) *cobra.Command {
 		},
 	}
 	o.cliOptions.AddFlags(cmd.Flags())
-	cmd.Flags().StringVarP(&o.output, "output", "o", o.output, "Output format: table, json, or yaml")
+	cmd.Flags().StringVarP(&o.output, "output", "o", o.output, "Output format (table, json or yaml)")
 	cmd.Flags().DurationVar(&o.timeout, "timeout", o.timeout, "Maximum time to wait for platform status")
 	return cmd
 }

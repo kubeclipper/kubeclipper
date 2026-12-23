@@ -20,8 +20,8 @@ printf '[3-28] Built CLI identity matches the candidate\n'
 "$kcctl" deploy config | python3 -c '
 import sys, yaml
 config = yaml.safe_load(sys.stdin)
-for field in ("password", "pkFile", "pkPassword"):
-    assert config["ssh"][field] == "", field
+for field in ("ssh", "password", "pkFile", "pkPassword"):
+    assert field not in config, field
 for field in ("serverIPs", "agents", "etcd", "packageRegistry"):
     assert field in config, field
 '

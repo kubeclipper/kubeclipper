@@ -38,8 +38,9 @@ import (
 )
 
 type PageableResponse struct {
-	Items      []interface{} `json:"items" description:"paging data"`
-	TotalCount int           `json:"totalCount" description:"total count"`
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+	Items           []any  `json:"items" description:"paging data"`
+	TotalCount      int    `json:"totalCount" description:"total count"`
 }
 
 // Deprecated
@@ -130,9 +131,15 @@ func ListExV2(ctx context.Context, s rest.StandardStorage, q *query.Query, litTo
 	for i := range objs {
 		items = append(items, mutatingFunc(objs[i]))
 	}
+	// Use the storage snapshot revision, including for empty or filtered lists.
+	var version string
+	if accessor, err := meta.ListAccessor(list); err == nil {
+		version = accessor.GetResourceVersion()
+	}
 	return &PageableResponse{
-		Items:      items,
-		TotalCount: totalCount,
+		ResourceVersion: version,
+		Items:           items,
+		TotalCount:      totalCount,
 	}, nil
 }
 

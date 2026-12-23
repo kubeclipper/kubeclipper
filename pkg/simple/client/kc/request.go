@@ -57,6 +57,9 @@ func (q *Queries) ToRawQuery() url.Values {
 	if q.Pagination != nil {
 		queryParameters.Set(query.PagingParam, fmt.Sprintf("limit=%d,page=%d", q.Pagination.Limit, q.Pagination.Offset))
 	}
+	if q.ResourceVersion != "" {
+		queryParameters.Set(query.ParameterResourceVersion, q.ResourceVersion)
+	}
 	if q.Watch {
 		queryParameters.Set(query.ParameterWatch, "true")
 	}

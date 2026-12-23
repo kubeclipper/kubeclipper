@@ -54,6 +54,6 @@ func (o *AuditOptions) Validate() []error {
 }
 
 func (o *AuditOptions) AddFlags(fs *pflag.FlagSet) {
-	fs.IntVarP(&o.MaximumEntries, "audit-number", "n", o.MaximumEntries, "Number of log retention")
-	fs.DurationVarP(&o.RetentionPeriod, "audit-period", "p", o.RetentionPeriod, "log retention time, minimal value is 10 minutes")
+	fs.IntVarP(&o.MaximumEntries, "audit-number", "n", o.MaximumEntries, "Maximum audit log entries to retain")
+	fs.DurationVarP(&o.RetentionPeriod, "audit-period", "p", o.RetentionPeriod, "Audit log retention period (at least 10 minutes)")
 }

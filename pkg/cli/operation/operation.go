@@ -17,49 +17,21 @@ type BaseOptions struct {
 }
 
 const (
-	longDescription = `
-  Manage platform operations (install, upgrade, backup, etc.)
-
-  Subcommands:
-    list       List operations, optionally filtered by cluster
-    describe   Show detailed information about an operation
-    logs       Show plain-text logs of an operation
-    retry      Retry a failed operation
-    cancel     Cancel a pending or running operation`
-
-	example = `
-  # List all operations
-  kcctl operation list
-
-  # List operations for a specific cluster
-  kcctl operation list -c my-cluster
-
-  # Describe an operation
-  kcctl operation describe <OPERATION_ID>
-
-  # Show operation logs
-  kcctl operation logs <OPERATION_ID>
-
-  # Follow operation logs in real time
-  kcctl operation logs <OPERATION_ID> --follow
-
-  # Retry a failed operation
-  kcctl operation retry <OPERATION_ID>
-
-  # Cancel a pending or running operation
-  kcctl operation cancel <OPERATION_ID>`
+	example = `  # Find an operation, then inspect it by ID
+  kcctl operation list --cluster demo
+  kcctl operation describe "$OPERATION_ID"
+  kcctl operation logs "$OPERATION_ID" --follow`
 )
 
 // NewCmdOperation creates the operation command with all subcommands.
 func NewCmdOperation(streams options.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:                   "operation [subcommand]",
-		DisableFlagsInUseLine: true,
-		Short:                 "Manage platform operations",
-		Long:                  longDescription,
-		Example:               example,
-		Run: func(cmd *cobra.Command, args []string) {
-			_ = cmd.Help()
+		Use:     "operation",
+		Short:   "Manage platform operations",
+		Example: example,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
 
