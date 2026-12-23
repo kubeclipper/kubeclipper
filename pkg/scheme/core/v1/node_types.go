@@ -19,8 +19,12 @@
 package v1
 
 import (
+	"net"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 )
 
 // +genclient
@@ -38,6 +42,15 @@ type Node struct {
 	// Read-only.
 	// +optional
 	Status NodeStatus `json:"status,omitempty"`
+}
+
+// KubernetesAPIAddress is the per-master endpoint used by kc-server.
+func (n *Node) KubernetesAPIAddress() string {
+	host := n.Annotations[common.AnnotationMetadataFloatIP]
+	if host == "" {
+		host = n.Status.NodeIpv4DefaultIP
+	}
+	return net.JoinHostPort(host, "6443")
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

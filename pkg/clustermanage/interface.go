@@ -64,6 +64,7 @@ type Operator struct {
 	NodeLister listerv1.NodeLister
 	NodeWriter cluster.NodeWriter
 
+	LeaseLister     listerv1.LeaseLister
 	ConfigmapLister listerv1.ConfigMapLister
 	ConfigmapWriter core.ConfigMapWriter
 }

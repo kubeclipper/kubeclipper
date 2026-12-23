@@ -200,6 +200,9 @@ func (s *APIServer) Run(stopCh <-chan struct{}) (err error) {
 		}
 	}
 
+	if s.Config.ServerID != "" {
+		go s.serverHeartbeat(ctx, s.Config.ServerID)
+	}
 	logger.Info("Server start", zap.String("addr", s.Server.Addr), zap.String("version", version.Get().String()))
 
 	if s.Server.TLSConfig != nil {
@@ -604,6 +607,7 @@ func (s *APIServer) SetupController(
 		CloudProviderWriter: clusterOperator,
 		NodeLister:          informerFactory.Core().V1().Nodes().Lister(),
 		NodeWriter:          clusterOperator,
+		LeaseLister:         informerFactory.Core().V1().Leases().Lister(),
 		ConfigmapLister:     informerFactory.Core().V1().ConfigMaps().Lister(),
 		ConfigmapWriter:     coreOperator,
 	}).SetupWithManager(mgr, informerFactory); err != nil {

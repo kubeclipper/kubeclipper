@@ -27,7 +27,7 @@ const (
 	platformStatus          = "platform-status"
 	heartbeatCheck          = "heartbeat"
 	apiConfigCheck          = "api-config"
-	deployConfigCheck       = "deploy-config"
+	deploymentCheck         = "platform-inventory"
 	commandNotFoundExitCode = 127
 )
 

@@ -12,6 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/pflag"
+
+	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
+	"github.com/kubeclipper/kubeclipper/pkg/cli/sudo"
+
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
@@ -67,6 +72,21 @@ func checkAgentReadiness(s *sshutils.SSH, host string, port int) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "precheck" {
+		var flags options.SSHFlags
+		flags.AddFlags(pflag.CommandLine)
+		check(pflag.CommandLine.Parse(os.Args[2:]))
+		targets := os.Getenv("PROBE_HOSTS")
+		if targets == "" {
+			targets = "127.0.0.1"
+		}
+		hosts := strings.Split(targets, ",")
+		access, err := flags.Targets(hosts, nil, false)
+		check(err)
+		check(sudo.CheckHosts(hosts, access, options.IOStreams{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr}, sshutils.SSHCmdWithSudo))
+		return
+	}
+
 	h := "127.0.0.1"
 	for _, user := range []string{"free", "pw", "no", "cached", "bad"} {
 		login := &sshutils.SSH{User: user, Port: 2287, PkFile: "/key"}

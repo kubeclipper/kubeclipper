@@ -67,7 +67,7 @@ type serviceState struct {
 	NRestarts      string
 }
 
-func newRemoteRunner(ctx context.Context, deployment *options.DeployConfig) *remoteRunner {
+func newRemoteRunner(ctx context.Context, deployment *options.Deployment) *remoteRunner {
 	if deployment == nil {
 		return nil
 	}

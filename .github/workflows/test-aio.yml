@@ -335,8 +335,8 @@ jobs:
       - name: Clean test environment
         if: always()
         run: |
-          if sudo test -f /root/.kc/deploy-config.yaml; then
-            sudo kcctl clean --all --force --assumeyes
+          if sudo test -f /root/.kc/config; then
+            sudo kcctl clean --all -y
           fi
 
       - name: Remove local OCI Registry

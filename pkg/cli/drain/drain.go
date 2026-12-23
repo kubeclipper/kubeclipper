@@ -45,17 +45,22 @@ import (
 )
 
 const (
-	longDescription = `Remove agents from KubeClipper by node ID or IP address.`
-	drainExample    = `  # Check node IDs and IP addresses before removing an agent
+	longDescription = `Remove an agent by node ID or IP, or retire a server by server ID.
+Removing one role preserves the other role on the same machine.`
+	drainExample = `  # Find a node ID, then preview agent removal
   kcctl get nodes -c id,ip
-  kcctl drain --agent 192.168.10.123`
+  kcctl drain --agent NODE_ID --dry-run
+
+  # Find a server ID, then check the effect on etcd quorum
+  kcctl get servers
+  kcctl drain --server SERVER_ID --dry-run`
 )
 
 type DrainOptions struct {
 	options.IOStreams
-	client       *kc.Client
-	cliOpts      *options.CliOptions
-	deployConfig *options.DeployConfig
+	client     *kc.Client
+	cliOpts    *options.CliOptions
+	deployment *options.Deployment
 
 	sshFlags options.SSHFlags
 	agents   []string
@@ -64,32 +69,61 @@ type DrainOptions struct {
 
 func NewDrainOptions(streams options.IOStreams) *DrainOptions {
 	return &DrainOptions{
-		IOStreams:    streams,
-		deployConfig: options.NewDeployOptions(),
-		cliOpts:      options.NewCliOptions(),
+		IOStreams:  streams,
+		deployment: options.NewDeployOptions(),
+		cliOpts:    options.NewCliOptions(),
 	}
 }
 
 func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 	o := NewDrainOptions(streams)
+	var change deploy.ServerChange
 	cmd := &cobra.Command{
 		Args:                  cobra.NoArgs,
-		Use:                   "drain --agent NODE[,NODE...] [flags]",
+		Use:                   "drain (--agent NODE[,NODE...] | --server ID[,ID...]) [flags]",
 		DisableFlagsInUseLine: true,
-		Short:                 "Remove agents from the platform",
+		Short:                 "Remove agents or servers from the platform",
 		Long:                  longDescription,
 		Example:               drainExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if change.Requested() || cmd.Flags().Changed("server") {
+				if cmd.Flags().Changed("agent") || cmd.Flags().Changed("force") {
+					return fmt.Errorf("server and agent flags cannot be combined")
+				}
+				return change.Run(cmd.Context(), o.cliOpts, o.sshFlags, streams)
+			}
+			if len(o.agents) == 0 {
+				return fmt.Errorf("specify --agent NODE_ID or --server SERVER_ID")
+			}
 			if err := o.Complete(); err != nil {
 				return err
 			}
 			if err := o.ValidateArgs(cmd); err != nil {
 				return err
 			}
-			if !o.preCheck() {
-				return fmt.Errorf("drain canceled")
+			o.agents = sets.NewString(o.agents...).List()
+			if change.DryRun {
+				for _, id := range o.agents {
+					node, err := o.checkAgentNode(id)
+					if err != nil {
+						return err
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "Would remove agent %s on %s (platform inventory only, no SSH checks)\n", id, o.agentHost(node))
+				}
+				return nil
 			}
-			return o.RunDrainFunc()
+			if o.force && !options.AssumeYes {
+				fmt.Fprint(cmd.ErrOrStderr(), "Removing an assigned agent may disrupt its cluster. Continue? [y/N] ")
+				var answer string
+				if _, err := fmt.Fscanln(
+					cmd.InOrStdin(),
+					&answer,
+				); err != nil ||
+					(!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
+					return fmt.Errorf("drain canceled")
+				}
+			}
+			return o.runDrainAgentNode()
 		},
 	}
 
@@ -102,7 +136,7 @@ func NewCmdDrain(streams options.IOStreams) *cobra.Command {
 		return o.listNode(toComplete), cobra.ShellCompDirectiveNoSpace | cobra.ShellCompDirectiveNoFileComp
 	}))
 
-	utils.CheckErr(cmd.MarkFlagRequired("agent"))
+	change.Flags(cmd, true, nil)
 	return cmd
 }
 
@@ -141,10 +175,9 @@ func (c *DrainOptions) Complete() error {
 		return err
 	}
 
-	// deploy config Complete
-	c.deployConfig, err = deploy.GetDeployConfig(context.Background(), c.client, false)
+	c.deployment, err = deploy.LoadInventory(context.Background(), c.client)
 	if err != nil {
-		return errors.WithMessage(err, "get online deploy-config failed")
+		return errors.WithMessage(err, "read platform inventory")
 	}
 	return nil
 }
@@ -167,6 +200,11 @@ func (c *DrainOptions) ValidateArgs(cmd *cobra.Command) error {
 			return err
 		}
 		c.agents[i] = id
+	}
+	for _, id := range c.agents {
+		if !c.deployment.Agents.ExistsByID(id) {
+			return fmt.Errorf("agent %s not found in current platform inventory", id)
+		}
 	}
 	return nil
 }
@@ -206,39 +244,6 @@ func isAgentID(id string) bool {
 	return len(id) == 36
 }
 
-func (c *DrainOptions) preCheck() bool {
-	c.agents = sets.NewString(c.agents...).List()
-
-	for _, agent := range c.agents {
-		if !c.deployConfig.Agents.ExistsByID(agent) {
-			_, _ = c.IOStreams.Out.Write([]byte(fmt.Sprintf("agent %s not in deploy config agent list, maybe input a wrong agent id or deploy config is not synced，still drain?  Please input (yes/no)", agent)))
-			if !options.AssumeYes && !utils.AskForConfirmation() {
-				return false
-			}
-		}
-	}
-
-	if c.force {
-		_, _ = c.IOStreams.Out.Write([]byte("force delete node which is in used maybe cause data inconsistency." +
-			"are you sure this node are not in used or your really want to force delete used node?  Please input (yes/no)"))
-		return options.AssumeYes || utils.AskForConfirmation()
-	}
-
-	return true
-}
-
-func (c *DrainOptions) RunDrainFunc() error {
-	return c.RunDrainNode()
-}
-
-func (c *DrainOptions) RunDrainNode() error {
-	if err := c.runDrainAgentNode(); err != nil {
-		return fmt.Errorf("drain agent node failed: %s", err.Error())
-	}
-
-	return nil
-}
-
 func (c *DrainOptions) runDrainAgentNode() error {
 	targets := make([]*v1.Node, 0, len(c.agents))
 	hosts := make([]string, 0, len(c.agents))
@@ -272,11 +277,8 @@ func (c *DrainOptions) runDrainAgentNode() error {
 		if err := c.removeAgentData(nodeInfo, access[hosts[i]]); err != nil {
 			return err
 		}
-		if err := deploy.UpdateDeployConfig(context.Background(), c.client, c.deployConfig, true); err != nil {
-			return fmt.Errorf("agent %s removed, but updating deploy-config failed: %w", hosts[i], err)
-		}
 	}
-	logger.Info("agent node drain completed. show command: 'kcctl get node'")
+	logger.Info("agent node drain completed. Check remaining agents with kcctl get nodes")
 	return nil
 }
 
@@ -297,10 +299,10 @@ func (c *DrainOptions) checkAgentNode(id string) (*v1.Node, error) {
 }
 
 func (c *DrainOptions) agentHost(node *v1.Node) string {
-	if host := c.deployConfig.Agents.IPForID(node.Name); host != "" {
+	if host := c.deployment.Agents.IPForID(node.Name); host != "" {
 		return host
 	}
-	return node.Status.Ipv4DefaultIP
+	return ""
 }
 
 func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
@@ -312,29 +314,53 @@ func (c *DrainOptions) removeAgentData(node *v1.Node, ssh *sshutils.SSH) error {
 	}
 
 	host := c.agentHost(node)
-
+	if host == "" {
+		return fmt.Errorf("missing verified management address for %s", node.Name)
+	}
+	if node.UID == "" {
+		return fmt.Errorf("missing UID on node %s", node.Name)
+	}
+	// Preserve proof of the checked installation until the UID-conditional
+	// API deletion commits. A retry after uninstall must not run rm again.
+	const marker = "/var/lib/kcctl/agent-drain"
+	receipt := node.Name + " " + string(node.UID)
+	if err := deploy.VerifyHost(c.deployment, host, ssh, sshutils.SSHCmdWithSudo); err != nil {
+		probe := "test ! -e " + deploy.AgentFile + " && test ! -e /usr/local/bin/kubeclipper-agent && " +
+			"test ! -e /usr/lib/systemd/system/kc-agent.service && test \"$(cat " + marker + ")\" = " + sshutils.ShellArg(
+			receipt,
+		)
+		if e := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, probe)); e != nil {
+			return err
+		}
+		cmdList = nil
+	} else if err := sshutils.InstallConfig(ssh, host, marker, receipt); err != nil {
+		return fmt.Errorf("remove agent on %s failed to save node identity: %w", host, err)
+	}
 	for _, v := range cmdList {
-		_, err := sshutils.SSHCmdWithSudo(ssh, host, v)
+		err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, v))
 		if err != nil {
 			return errors.WithMessagef(err, "remove agent on %s failed", host)
 		}
 	}
 
 	// 2. delete from etcd
-	err := c.client.DeleteNode(context.TODO(), node.Name)
+	err := c.client.DeleteNodeBound(context.TODO(), node.Name, string(node.UID))
 	if err != nil {
 		return errors.WithMessagef(err, "delete node %s failed", node.Name)
 	}
 
-	// 	3.rewrite deploy config
-	c.deployConfig.Agents.Delete(node.Name)
+	if cleanupErr := sshutils.DefaultWalk(
+		sshutils.SSHCmdWithSudo(ssh, host, "test \"$(cat "+marker+")\" = "+sshutils.ShellArg(receipt)+" && rm -f "+marker),
+	); cleanupErr != nil {
+		logger.Warnf("Failed to clear drain receipt on %s: %v", host, cleanupErr)
+	}
 	return nil
 }
 
 // checkOplogDir return oplog dir, avoid removing illegal folders
 func (c *DrainOptions) checkOplogDir() string {
-	if c.deployConfig.OpLog == nil || utils.ValidateRemoveDir("opLog.dir", c.deployConfig.OpLog.Dir) != nil {
+	if c.deployment.OpLog == nil || utils.ValidateRemoveDir("opLog.dir", c.deployment.OpLog.Dir) != nil {
 		return ""
 	}
-	return sshutils.ShellArg(c.deployConfig.OpLog.Dir)
+	return sshutils.ShellArg(c.deployment.OpLog.Dir)
 }

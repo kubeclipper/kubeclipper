@@ -24,12 +24,6 @@ const (
 )
 
 const (
-	DeployConfigConfigMapName = "deploy-config"
-	DeployConfigConfigMapKey  = "DeployConfig"
-
-	KcCertsConfigMapName     = "kc-ca"
-	KcEtcdCertsConfigMapName = "kc-etcd"
-
 	// DefaultImageRegistryName is the cluster image Registry resource seeded
 	// by kcctl deploy, mirroring the Package Registry endpoint.
 	DefaultImageRegistryName = "kc-package-registry"

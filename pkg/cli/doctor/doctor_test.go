@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,13 +138,13 @@ func TestAgentRegistrationUnknownWhenAPIInventoryUnavailable(t *testing.T) {
 }
 
 func TestMergeAgentTargets(t *testing.T) {
-	deployConfig := options.NewDeployOptions()
-	deployConfig.Agents["192.0.2.10"] = options.Metadata{AgentID: "worker-1"}
+	deployment := options.NewDeployOptions()
+	deployment.Agents["192.0.2.10"] = options.Metadata{AgentID: "worker-1"}
 	nodes := []corev1.Node{
 		{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.10"}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "worker-2", Labels: map[string]string{common.LabelNodeDisable: "true"}}, Status: corev1.NodeStatus{Ipv4DefaultIP: "192.0.2.11"}},
 	}
-	targets := mergeAgentTargets(deployConfig, nodes)
+	targets := mergeAgentTargets(deployment, nodes)
 	if len(targets) != 2 {
 		t.Fatalf("targets = %d, want 2", len(targets))
 	}
@@ -181,9 +180,9 @@ func TestEtcdSummaryUsesNativeEndpointHealth(t *testing.T) {
 }
 
 func TestEtcdClusterUsesServerHealthCheckCredentials(t *testing.T) {
-	deployConfig := options.NewDeployOptions()
-	deployConfig.ServerIPs = []string{"192.0.2.10"}
-	deployConfig.EtcdConfig.ClientPort = 12379
+	deployment := options.NewDeployOptions()
+	deployment.ServerIPs = []string{"192.0.2.10"}
+	deployment.EtcdConfig.ClientPort = 12379
 	var commands []string
 	runner := &remoteRunner{run: func(_ context.Context, _ *sshutils.SSH, host, command string) (sshutils.Result, error) {
 		if host != "192.0.2.10" {
@@ -205,7 +204,7 @@ func TestEtcdClusterUsesServerHealthCheckCredentials(t *testing.T) {
 
 	// A token-only login has no local etcd certificates. All credentials and
 	// etcdctl come from the server already used for SSH service checks.
-	check := checkEtcdCluster(deployConfig, runner, "192.0.2.10")
+	check := checkEtcdCluster(deployment, runner, "192.0.2.10")
 	if check.Status != platformstatus.Healthy {
 		t.Fatalf("check = %#v, want Healthy", check)
 	}
@@ -254,8 +253,8 @@ func TestEtcdClusterReportsRemoteProbeFailures(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			deployConfig := options.NewDeployOptions()
-			deployConfig.ServerIPs = []string{"192.0.2.10"}
+			deployment := options.NewDeployOptions()
+			deployment.ServerIPs = []string{"192.0.2.10"}
 			var stages []string
 			runner := &remoteRunner{run: func(_ context.Context, _ *sshutils.SSH, _, command string) (sshutils.Result, error) {
 				stage := "prerequisites"
@@ -274,7 +273,7 @@ func TestEtcdClusterReportsRemoteProbeFailures(t *testing.T) {
 				}
 				return sshutils.Result{}, nil
 			}}
-			check := checkEtcdCluster(deployConfig, runner, "192.0.2.10")
+			check := checkEtcdCluster(deployment, runner, "192.0.2.10")
 			if check.Status != test.wantStatus {
 				t.Fatalf("check = %#v, want %s", check, test.wantStatus)
 			}
@@ -378,58 +377,15 @@ func TestAgentSummaryExplainsStaleAPIStatus(t *testing.T) {
 	}
 }
 
-func TestLoadDeployConfigIgnoresUnrelatedDurations(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "deploy-config.yaml")
-	data := []byte(`
-serverIPs: [192.0.2.10]
-agents:
-  192.0.2.20:
-    agentID: worker-1
-ssh:
-  user: root
-  port: 22
-audit:
-  retentionPeriod: 168h
-`)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	config, err := loadDeployConfig(path)
-	if err != nil {
-		t.Fatalf("load deploy config: %v", err)
-	}
-	if len(config.ServerIPs) != 1 || config.ServerIPs[0] != "192.0.2.10" {
-		t.Fatalf("serverIPs = %v", config.ServerIPs)
-	}
-	if !config.Agents.ExistsByID("worker-1") {
-		t.Fatalf("agent was not loaded: %v", config.Agents)
-	}
-}
-
-func TestDoctorUsesLocalDeployConfigWhenAPIConfigIsUnavailable(t *testing.T) {
-	deployConfigPath := filepath.Join(t.TempDir(), "deploy-config.yaml")
-	data := []byte(`
-serverIPs: [192.0.2.10]
-ssh:
-  user: root
-  port: 22
-`)
-	if err := os.WriteFile(deployConfigPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	o := &Options{
-		configPath:       filepath.Join(t.TempDir(), "missing-config"),
-		deployConfigPath: deployConfigPath,
-	}
+func TestDoctorSkipsHostsWithoutAPIConfig(t *testing.T) {
+	o := &Options{configPath: filepath.Join(t.TempDir(), "missing")}
 	state := &diagnosticState{}
-	component := o.checkLocalAccess(context.Background(), state)
-
-	if state.deployConfig == nil || state.remote == nil {
-		t.Fatalf("local deploy config was not loaded: state=%#v", state)
+	component := o.checkLocalAccess(t.Context(), state)
+	if state.remote != nil || state.deployment != nil {
+		t.Fatal("unexpected offline host access")
 	}
-	if check := componentCheck(component, deployConfigCheck); check == nil || check.Status != platformstatus.Degraded {
-		t.Fatalf("deploy config fallback check = %#v", check)
+	if check := componentCheck(component, deploymentCheck); check == nil || check.Status != platformstatus.Degraded {
+		t.Fatalf("missing inventory warning: %#v", check)
 	}
 }
 

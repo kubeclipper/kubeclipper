@@ -20,11 +20,9 @@ package v1
 
 import (
 	"context"
-	"strings"
 
-	"sigs.k8s.io/yaml"
+	"github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 
-	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryindexer "github.com/kubeclipper/kubeclipper/pkg/delivery/indexer"
 	modelscore "github.com/kubeclipper/kubeclipper/pkg/models/core"
@@ -118,13 +116,18 @@ type DeliverySource struct {
 
 func resolveDeliverySource(ctx context.Context, platformOperator platform.Operator, coreOperator modelscore.Operator, cluster *corev1.Cluster, indexer RegistryPackageInventoryIndexer) (deliverySource, error) {
 	source := deliverySource{policyStore: newConfigMapPolicyStore(coreOperator)}
-	if registry := resolveDeployConfigPackageRegistry(ctx, coreOperator); registry != "" {
+	sourceRegistry, loadErr := registry.LoadServer()
+	if loadErr != nil {
+		return source, loadErr
+	}
+	address := sourceRegistry.Registry
+	if address != "" {
 		if indexer == nil {
 			indexer = defaultRegistryPackageInventoryIndexer
 		}
-		source.registry = registry
+		source.registry = address
 		source.inventoryStore = indexedInventoryStore{
-			registry: registry,
+			registry: address,
 			indexer:  indexer,
 			policy:   source.policyStore,
 		}
@@ -142,25 +145,4 @@ func ResolveDeliverySourceForConfig(ctx context.Context, platformOperator platfo
 		PolicyStore:    source.policyStore,
 		Registry:       source.registry,
 	}, nil
-}
-
-func resolveDeployConfigPackageRegistry(ctx context.Context, coreOperator modelscore.Operator) string {
-	if coreOperator == nil {
-		return ""
-	}
-	cm, err := coreOperator.GetConfigMap(ctx, constatns.DeployConfigConfigMapName)
-	if err != nil || cm == nil || cm.Data == nil {
-		return ""
-	}
-	data := strings.TrimSpace(cm.Data[constatns.DeployConfigConfigMapKey])
-	if data == "" {
-		return ""
-	}
-	var deployConfig struct {
-		PackageRegistry string `json:"packageRegistry" yaml:"packageRegistry"`
-	}
-	if err = yaml.Unmarshal([]byte(data), &deployConfig); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(deployConfig.PackageRegistry)
 }

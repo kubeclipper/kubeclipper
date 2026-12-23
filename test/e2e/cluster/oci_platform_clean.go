@@ -11,7 +11,6 @@ import (
 
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	authoptions "github.com/kubeclipper/kubeclipper/pkg/authentication/options"
@@ -24,8 +23,8 @@ var _ = ginkgo.Describe("[Serial] OCI platform cleanup and redeployment", func()
 	ginkgo.It("[OCI-PlatformClean] [1.3-03] cleans via the live platform and rebuilds a working cluster on the same hosts", func() {
 		checkOCIPlatformRedeploy("online")
 	})
-	ginkgo.It("[OCI-PlatformForceClean] [1.3-06] cleans via the saved deployment manifest with the API stopped and redeploys", func() {
-		checkOCIPlatformRedeploy("force")
+	ginkgo.It("[OCI-PlatformCleanRetry] [1.3-06] refuses cleanup during an API outage and retries after service returns", func() {
+		checkOCIPlatformRedeploy("retry")
 	})
 })
 
@@ -70,7 +69,8 @@ func snapshotOCIPlatformSSH(ctx context.Context, hosts []string) map[string]stri
 	return pids
 }
 
-func cleanOCIPlatform(ctx context.Context, cli ociPlatformCLI, client *kc.Client, config *options.DeployConfig,
+//nolint:funlen // Keep the ordered scenario and its assertions together.
+func cleanOCIPlatform(ctx context.Context, cli ociPlatformCLI, client *kc.Client, config *options.Deployment,
 	home, mode string, sshServices map[string]string) {
 	server := config.ServerIPs[0]
 	Expect(config.EtcdConfig).NotTo(BeNil())
@@ -104,29 +104,21 @@ func cleanOCIPlatform(ctx context.Context, cli ociPlatformCLI, client *kc.Client
 	Expect(os.WriteFile(unrelated, marker, 0600)).To(Succeed())
 	preserved := map[string][]byte{unrelated: marker}
 	args := []string{"clean", "--all"}
-	if mode == "force" {
-		ginkgo.By("Saving the current deployment manifest and stopping the real Server before force clean")
-		manifest := filepath.Join(home, "saved-deployment.yaml")
-		data, err := yaml.Marshal(config)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(os.WriteFile(manifest, data, 0600)).To(Succeed())
-		preserved[manifest] = data
-		for _, file := range []string{options.DefaultConfig, options.DefaultDeployConfig, filepath.Join(options.DefaultCaPath, options.Ca+".crt")} {
-			path := filepath.Join(configDir, file)
-			original, err := os.ReadFile(path)
-			Expect(err).NotTo(HaveOccurred())
-			preserved[path] = original
-		}
-		runOCIHostCommand(ctx, server, "sudo -n systemctl stop kc-server")
-		checkPorts(server, []int{config.ServerPort}, false)
-		probeCtx, done := context.WithTimeout(ctx, 10*time.Second)
-		err = client.Healthz(probeCtx)
-		done()
-		Expect(err).To(HaveOccurred())
-		args = append(args, "--force", "--deploy-config", manifest)
-	} else {
-		Expect(client.Healthz(ctx)).To(Succeed())
+	if mode == "retry" {
+		ginkgo.By("Rejecting cleanup without a live host inventory")
+		func() {
+			defer runOCIHostCommand(ctx, server, "sudo -n systemctl start kc-server")
+			runOCIHostCommand(ctx, server, "sudo -n systemctl stop kc-server")
+			checkPorts(server, []int{config.ServerPort}, false)
+			_, err := cli(time.Minute, nil, args...)
+			Expect(err).To(HaveOccurred())
+			checkAgentPorts(true)
+			checkPorts(server, []int{config.EtcdConfig.ClientPort}, true)
+			Expect(filepath.Join(configDir, options.DefaultConfig)).To(BeAnExistingFile())
+		}()
+		Eventually(func() error { return client.Healthz(ctx) }, time.Minute, time.Second).Should(Succeed())
 	}
+	Expect(client.Healthz(ctx)).To(Succeed())
 	ginkgo.By("Running the candidate clean command and checking the removed files and listeners")
 	output, err := cli(5*time.Minute, nil, args...)
 	Expect(err).NotTo(HaveOccurred(), "kcctl clean failed")
@@ -140,11 +132,9 @@ func cleanOCIPlatform(ctx context.Context, cli ociPlatformCLI, client *kc.Client
 		runOCIHostCommand(ctx, host, fmt.Sprintf("%s && sudo -n test ! -e %q && %s", noAgentFiles, config.OpLog.Dir, ociCleanPlatform))
 	}
 	Expect(snapshotOCIPlatformSSH(ctx, config.Agents.ListIP())).To(Equal(sshServices))
-	if mode == "online" {
-		for _, file := range []string{options.DefaultConfig, options.DefaultDeployConfig, options.DefaultCaPath} {
-			_, err := os.Stat(filepath.Join(configDir, file))
-			Expect(os.IsNotExist(err)).To(BeTrue(), "deployment file %s must be removed", file)
-		}
+	for _, file := range []string{options.DefaultConfig, options.DefaultCaPath} {
+		_, err := os.Stat(filepath.Join(configDir, file))
+		Expect(os.IsNotExist(err)).To(BeTrue(), "deployment file %s must be removed", file)
 	}
 	for path, expected := range preserved {
 		actual, err := os.ReadFile(path)

@@ -43,15 +43,15 @@ import (
 
 const (
 	longDescription = `Check access to deployment hosts. Pass --all to uninstall the platform.
-Use --force to read the local deployment configuration when the server is unavailable.`
+A reachable platform API is required to identify hosts.`
 	cleanExample = `  # Check host access without uninstalling
   kcctl clean
 
-  # Uninstall all components
-  kcctl clean --all
+  # Review all servers and agents without SSH
+  kcctl clean --all --dry-run
 
-  # Use a local deployment file when the server is unavailable
-  kcctl clean --all --force --deploy-config deploy-config.yaml`
+  # Uninstall all components and delete their data
+  kcctl clean --all`
 
 	unitDir = "/usr/lib/systemd/system"
 
@@ -83,28 +83,28 @@ done`
 
 type CleanOptions struct {
 	options.IOStreams
-	cliOpts              *options.CliOptions
-	deployConfig         *options.DeployConfig
-	cleanAll             bool
-	force                bool
-	explicitDeployConfig bool
-	allNodes             []string
-	runCommand           sshutils.SSHRunCmd
-	sshFlags             options.SSHFlags
-	access               map[string]*sshutils.SSH
+	cliOpts    *options.CliOptions
+	deployment *options.Deployment
+	cleanAll   bool
+	dry        bool
+	allNodes   []string
+	runCommand sshutils.SSHRunCmd
+	sshFlags   options.SSHFlags
+	access     map[string]*sshutils.SSH
 }
 
 func NewCleanOptions(streams options.IOStreams) *CleanOptions {
 	return &CleanOptions{
-		IOStreams:    streams,
-		cliOpts:      options.NewCliOptions(),
-		deployConfig: options.NewDeployOptions(),
-		runCommand:   sshutils.SSHCmdWithSudo,
+		IOStreams:  streams,
+		cliOpts:    options.NewCliOptions(),
+		deployment: options.NewDeployOptions(),
+		runCommand: sshutils.SSHCmdWithSudo,
 	}
 }
 
 func NewCmdClean(streams options.IOStreams) *cobra.Command {
 	o := NewCleanOptions(streams)
+
 	cmd := &cobra.Command{
 		Use: "clean [flags]", Args: cobra.NoArgs,
 		DisableFlagsInUseLine: true,
@@ -112,59 +112,78 @@ func NewCmdClean(streams options.IOStreams) *cobra.Command {
 		Long:                  longDescription,
 		Example:               cleanExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("deploy-config") && !o.force {
-				return fmt.Errorf("--deploy-config requires --force")
-			}
-			o.explicitDeployConfig = o.force && cmd.Flags().Changed("deploy-config")
 			if err := o.Complete(); err != nil {
 				return err
+			}
+			if o.dry {
+				action := "check access to"
+				if o.cleanAll {
+					action = "uninstall"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Would %s the following hosts (platform inventory only, no SSH checks)\n", action)
+				for _, host := range o.allNodes {
+					fmt.Fprint(cmd.OutOrStdout(), host)
+					if id := o.deployment.ServerIDs[host]; id != "" {
+						fmt.Fprintf(cmd.OutOrStdout(), "  server=%s", id)
+					}
+					if agent, ok := o.deployment.Agents[host]; ok {
+						fmt.Fprintf(cmd.OutOrStdout(), "  agent=%s", agent.AgentID)
+					}
+					fmt.Fprintln(cmd.OutOrStdout())
+				}
+				return nil
 			}
 			return o.RunClean()
 		},
 	}
+	cmd.Flags().BoolVar(&o.dry, "dry-run", false, "List target hosts and roles from the API without contacting them over SSH")
 	o.cliOpts.AddFlags(cmd.Flags())
 	o.sshFlags.AddFlags(cmd.Flags())
 	cmd.Flags().BoolVarP(&o.cleanAll, "all", "A", o.cleanAll, "Uninstall all KubeClipper components after checking host access")
-	cmd.Flags().BoolVarP(&o.force, "force", "f", o.force, "Read local deployment settings without contacting the server")
-	cmd.Flags().StringVar(&o.deployConfig.Config, "deploy-config", options.DefaultDeployConfigPath,
-		"Local deployment file to use with --force")
 	return cmd
 }
 
 func (c *CleanOptions) Complete() error {
-	if c.force {
-		if c.deployConfig.Config == "" {
-			return fmt.Errorf("deploy config path is empty")
-		}
-		if err := c.deployConfig.Complete(); err != nil {
-			return fmt.Errorf("read local deploy config: %w", err)
-		}
-	} else {
-		if err := c.cliOpts.Complete(); err != nil {
-			return err
-		}
-		client, err := kc.FromConfig(c.cliOpts.ToRawConfig())
-		if err != nil {
-			return err
-		}
-		c.deployConfig, err = deploy.GetDeployConfig(context.Background(), client, false)
-		if err != nil {
-			return fmt.Errorf("read online deploy config: %w", err)
-		}
+	if err := c.cliOpts.Complete(); err != nil {
+		return err
 	}
+	client, err := kc.FromConfig(c.cliOpts.ToRawConfig())
+	if err != nil {
+		return err
+	}
+	c.deployment, err = deploy.LoadInventory(context.Background(), client)
+	if err != nil {
+		return fmt.Errorf("read online host inventory: %w", err)
+	}
+	return c.prepareTargets()
+}
 
+func (c *CleanOptions) prepareTargets() error {
 	c.allNodes = sets.NewString().
-		Insert(c.deployConfig.ServerIPs...).
-		Insert(c.deployConfig.Agents.ListIP()...).
+		Insert(c.deployment.ServerIPs...).
+		Insert(c.deployment.Agents.ListIP()...).
 		List()
 	return c.validateTargets()
 }
 
 func (c *CleanOptions) validateTargets() error {
 	if len(c.allNodes) == 0 {
-		return fmt.Errorf("deploy config has no target nodes")
+		return fmt.Errorf("host inventory has no target nodes")
 	}
-	cfg := c.deployConfig
+	cfg := c.deployment
+	for _, host := range cfg.ServerIPs {
+		if cfg.ServerIDs[host] == "" {
+			return fmt.Errorf("missing server ID for %s", host)
+		}
+	}
+	for host, agent := range cfg.Agents {
+		if agent.AgentID == "" {
+			return fmt.Errorf("missing agent ID for %s", host)
+		}
+	}
+	if c.dry {
+		return nil
+	}
 	access, err := c.sshFlags.Targets(c.allNodes, nil, false)
 	if err != nil {
 		return err
@@ -181,7 +200,7 @@ func (c *CleanOptions) validateTargets() error {
 	return validateCleanupPaths(cfg)
 }
 
-func validateCleanupPaths(cfg *options.DeployConfig) error {
+func validateCleanupPaths(cfg *options.Deployment) error {
 	if cfg.TempDir == "" {
 		cfg.TempDir = config.DefaultPkgPath
 	}
@@ -190,7 +209,7 @@ func validateCleanupPaths(cfg *options.DeployConfig) error {
 	}
 	if len(cfg.ServerIPs) > 0 {
 		if cfg.EtcdConfig == nil {
-			return fmt.Errorf("deploy config has no etcd configuration")
+			return fmt.Errorf("host inventory has no etcd configuration")
 		}
 		if err := utils.ValidateRemoveDir("etcd.dataDir", cfg.EtcdConfig.DataDir); err != nil {
 			return err
@@ -198,7 +217,7 @@ func validateCleanupPaths(cfg *options.DeployConfig) error {
 	}
 	if len(cfg.Agents) > 0 {
 		if cfg.OpLog == nil {
-			return fmt.Errorf("deploy config has no agent log configuration")
+			return fmt.Errorf("host inventory has no agent log configuration")
 		}
 		if err := utils.ValidateRemoveDir("opLog.dir", cfg.OpLog.Dir); err != nil {
 			return err
@@ -211,35 +230,35 @@ func (c *CleanOptions) RunClean() error {
 	if err := sudo.CheckHosts(c.allNodes, c.access, c.IOStreams, c.runCommand); err != nil {
 		return err
 	}
+	for _, host := range c.allNodes {
+		if err := deploy.VerifyHost(c.deployment, host, c.access[host], c.runCommand); err != nil {
+			return err
+		}
+	}
 	if !c.cleanAll {
 		logger.Info("clean precheck successful")
 		return nil
 	}
-	if !c.force {
-		// Save the online configuration in case cleanup stops kc-server
-		// before another node can be cleaned.
-		if err := c.deployConfig.Write(); err != nil {
-			return fmt.Errorf("save deployment recovery config: %w", err)
-		}
-	}
-	servers := sets.NewString(c.deployConfig.ServerIPs...).List()
-	agents := sets.NewString(c.deployConfig.Agents.ListIP()...).List()
+	servers := sets.NewString(c.deployment.ServerIPs...).List()
+	agents := sets.NewString(c.deployment.Agents.ListIP()...).List()
 	logger.Infof("cleaning KubeClipper servers %v and agents %v", servers, agents)
 
 	if err := errors.Join(sshutils.HostErrors(c.allNodes, c.cleanNode)...); err != nil {
 		return err
 	}
-	if !c.explicitDeployConfig {
+	if c.cliOpts.Config == options.DefaultConfigPath {
 		if err := removeLocalDeploymentFiles(); err != nil {
 			return err
 		}
+	} else {
+		logger.Info("Custom --config selected. Local client files were preserved.")
 	}
 	logger.Info("clean successful")
 	return nil
 }
 
 func (c *CleanOptions) cleanNode(host string) error {
-	cfg := c.deployConfig
+	cfg := c.deployment
 	sshConfig := c.access[host]
 	run := func(step, command string) (sshutils.Result, error) {
 		result, err := c.runCommand(sshConfig, host, command)
@@ -312,11 +331,10 @@ func removeFilesCommand(paths []string) string {
 }
 
 func removeLocalDeploymentFiles() error {
-	dir := filepath.Dir(options.DefaultDeployConfigPath)
+	dir := filepath.Dir(options.DefaultConfigPath)
 	for _, file := range []string{
 		filepath.Join(dir, options.DefaultCaPath),
 		filepath.Join(dir, options.DefaultConfig),
-		options.DefaultDeployConfigPath,
 	} {
 		if err := os.RemoveAll(file); err != nil {
 			return fmt.Errorf("remove local deployment file %s: %w", file, err)

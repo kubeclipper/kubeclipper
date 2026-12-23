@@ -166,6 +166,9 @@ func NewCmdCreateCluster(streams options.IOStreams) *cobra.Command {
 			if err := o.PrintFlags.Validate(); err != nil {
 				return err
 			}
+			if !cmd.Flags().Changed("calico-ip-detect") {
+				o.IPv4AutoDetection = ""
+			}
 			if o.IPv4AutoDetection != "" && !autodetection.CheckCalicoMethod(o.IPv4AutoDetection) {
 				return utils.UsageErrorf(cmd, "invalid --calico-ip-detect, use first-found, interface=REGEX or can-reach=HOST")
 			}

@@ -28,7 +28,7 @@ import (
 
 func TestWriteToFileCreatesWithTightPermissions(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "sub", "deploy-config.yaml")
+	path := filepath.Join(dir, "sub", "file.yaml")
 
 	if err := WriteToFile(path, []byte("sensitive: true")); err != nil {
 		t.Fatalf("WriteToFile failed: %v", err)
@@ -51,7 +51,7 @@ func TestWriteToFileCreatesWithTightPermissions(t *testing.T) {
 
 func TestWriteToFileTightensExistingFile(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "deploy-config.yaml")
+	path := filepath.Join(dir, "file.yaml")
 
 	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
 		t.Fatalf("seed file failed: %v", err)
@@ -83,7 +83,7 @@ func TestWriteToFileIgnoresUmask(t *testing.T) {
 	defer syscall.Umask(old)
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "deploy-config.yaml")
+	path := filepath.Join(dir, "file.yaml")
 
 	if err := WriteToFile(path, []byte("secret")); err != nil {
 		t.Fatalf("WriteToFile failed: %v", err)
@@ -99,7 +99,7 @@ func TestWriteToFileIgnoresUmask(t *testing.T) {
 
 func TestWriteToFileRefusesSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "deploy-config.yaml")
+	path := filepath.Join(dir, "file.yaml")
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatalf("seed file failed: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestWriteToFileFailureKeepsOriginal(t *testing.T) {
 	// The target is a directory: Lstat passes, the temp write succeeds, and
 	// the final rename over the directory fails — the original must stay
 	// intact and no temp file may be left behind.
-	path := filepath.Join(dir, "deploy-config.yaml")
+	path := filepath.Join(dir, "file.yaml")
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}

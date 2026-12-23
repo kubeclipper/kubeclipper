@@ -85,11 +85,11 @@ const (
 )
 
 type UpgradeOptions struct {
-	deployConfig *cmdoptions.DeployConfig
-	CliOpts      *cmdoptions.CliOptions
-	client       *kc.Client
-	sshFlags     cmdoptions.SSHFlags
-	targets      map[string]*sshutils.SSH
+	deployment *cmdoptions.Deployment
+	CliOpts    *cmdoptions.CliOptions
+	client     *kc.Client
+	sshFlags   cmdoptions.SSHFlags
+	targets    map[string]*sshutils.SSH
 	cmdoptions.IOStreams
 
 	component       string
@@ -115,8 +115,8 @@ func NewUpgradeOptions(stream cmdoptions.IOStreams) *UpgradeOptions {
 		CliOpts:    cmdoptions.NewCliOptions(),
 		client:     nil,
 
-		IOStreams:    stream,
-		deployConfig: cmdoptions.NewDeployOptions(),
+		IOStreams:  stream,
+		deployment: cmdoptions.NewDeployOptions(),
 	}
 }
 
@@ -160,9 +160,9 @@ func (o *UpgradeOptions) Complete() error {
 		return err
 	}
 
-	o.deployConfig, err = deploy.GetDeployConfig(context.Background(), o.client, false)
+	o.deployment, err = deploy.LoadInventory(context.Background(), o.client)
 	if err != nil {
-		return errors.WithMessage(err, "get online deploy-config failed")
+		return errors.WithMessage(err, "read platform inventory")
 	}
 	return nil
 }
@@ -186,8 +186,8 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 		return utils.UsageErrorf(cmd, "exactly one of --version or --manifest must be specified")
 	}
 
-	if len(o.deployConfig.ServerIPs)%2 == 0 {
-		return fmt.Errorf("deploy config requires an odd number of servers")
+	if len(o.deployment.ServerIPs) == 0 {
+		return fmt.Errorf("no registered servers")
 	}
 	hosts := o.targetHosts()
 	targets, err := o.sshFlags.Targets(hosts, nil, false)
@@ -224,7 +224,7 @@ func (o *UpgradeOptions) Validate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	registryConfig, err := o.resolveRegistryConfig()
+	registryConfig, err := cmdoptions.ResolvePackageRegistry(o.registry, &o.registryOpts)
 	if err != nil {
 		return err
 	}
@@ -260,8 +260,8 @@ func (o *UpgradeOptions) loadManifest() error {
 		return fmt.Errorf("release version expected=%s actual=%s", o.version, manifest.Metadata.Version)
 	}
 	registry := o.packageRegistry
-	if registry == "" && o.deployConfig != nil {
-		registry = o.deployConfig.PackageRegistry
+	if registry == "" && o.deployment != nil {
+		registry = o.deployment.PackageRegistry
 	}
 	o.manifest, err = manifest.WithRegistry(registry)
 	return err
@@ -309,13 +309,6 @@ func evaluateVersionPolicy(platformVersion, targetVersion string) error {
 		logger.Warnf("cannot compare platform version %q with target %q; proceeding with upgrade", platformVersion, targetVersion)
 	}
 	return nil
-}
-
-func (o *UpgradeOptions) resolveRegistryConfig() (*deliveryregistry.Config, error) {
-	if o.registryOpts.Specified() {
-		return o.registryOpts.Resolve(o.registry)
-	}
-	return deliveryregistry.Resolve(o.registry)
 }
 
 type nodePlan struct {
@@ -426,9 +419,9 @@ func (o *UpgradeOptions) buildRolloutPlan() (*rolloutPlan, error) {
 // console and the kcctl binary live on the server nodes.
 func (o *UpgradeOptions) hostsForRole(role string) []string {
 	if role == roleAgent {
-		return o.deployConfig.Agents.ListIP()
+		return o.deployment.Agents.ListIP()
 	}
-	return o.deployConfig.ServerIPs
+	return o.deployment.ServerIPs
 }
 
 // dedupNodes drops (role, host) duplicates from the rollout plan. A node may
@@ -699,6 +692,9 @@ func (o *UpgradeOptions) fetchPackageFiles(ctx context.Context, artifact *releas
 }
 
 func (o *UpgradeOptions) checkNodeReadiness(node *nodePlan) error {
+	if err := deploy.VerifyHost(o.deployment, node.host, o.access(node.host), sshutils.SSHCmdWithSudo); err != nil {
+		return err
+	}
 	result, err := sshutils.SSHCmdWithSudo(o.access(node.host), node.host, "df -Pm /usr/local | awk 'NR==2 {print $4}'")
 	if err != nil {
 		return fmt.Errorf("check disk space on %s: %w", node.host, err)
@@ -714,7 +710,12 @@ func (o *UpgradeOptions) checkNodeReadiness(node *nodePlan) error {
 		return fmt.Errorf("node %s has only %dMB free under /usr/local, at least %dMB is required", node.host, freeMB, minFreeDiskMB)
 	}
 	if node.role == roleServer && !o.nodeHealthzOK(node.host) {
-		return fmt.Errorf("healthz endpoint of server node %s is unreachable; fix connectivity to %s:%v/healthz before upgrading", node.host, node.host, o.deployConfig.ServerPort)
+		return fmt.Errorf(
+			"healthz endpoint of server node %s is unreachable; fix connectivity to %s:%v/healthz before upgrading",
+			node.host,
+			node.host,
+			o.deployment.ServerPort,
+		)
 	}
 	return nil
 }
@@ -900,10 +901,19 @@ func (o *UpgradeOptions) nodeHealthzOK(host string) bool {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // health probe mirrors kcctl deploy behavior for self-signed platform certs
 	client := &http.Client{Transport: tr, Timeout: nodeHealthzTimeout}
 	scheme := "https"
-	if !o.deployConfig.TLS {
+	if !o.deployment.TLS {
 		scheme = "http"
 	}
-	resp, err := client.Get(fmt.Sprintf("%s://%s:%v/healthz", scheme, host, o.deployConfig.ServerPort))
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		fmt.Sprintf("%s://%s:%v/healthz", scheme, host, o.deployment.ServerPort),
+		http.NoBody,
+	)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
@@ -948,7 +958,16 @@ func (o *UpgradeOptions) waitAgentActive(host string) error {
 // serving the frontend.
 func (o *UpgradeOptions) consoleOK(host string) bool {
 	client := &http.Client{Timeout: nodeHealthzTimeout}
-	resp, err := client.Get(fmt.Sprintf("http://%s:%v/", host, o.deployConfig.ConsolePort))
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		fmt.Sprintf("http://%s:%v/", host, o.deployment.ConsolePort),
+		http.NoBody,
+	)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
@@ -966,7 +985,12 @@ func (o *UpgradeOptions) waitConsoleHealthy(host string) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("console on %s did not become healthy within %s (probing http port %v)", host, nodeHealthzWait, o.deployConfig.ConsolePort)
+			return fmt.Errorf(
+				"console on %s did not become healthy within %s (probing http port %v)",
+				host,
+				nodeHealthzWait,
+				o.deployment.ConsolePort,
+			)
 		}
 		<-ticker.C
 	}

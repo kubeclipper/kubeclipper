@@ -22,6 +22,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/kubeclipper/kubeclipper/pkg/membership"
+
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -87,6 +89,13 @@ func (LeaseStrategy) PrepareForUpdate(ctx context.Context, obj, old runtime.Obje
 }
 
 func (LeaseStrategy) Validate(ctx context.Context, obj runtime.Object) field.ErrorList {
+	l, ok := obj.(*coordinationv1.Lease)
+	if !ok {
+		return field.ErrorList{field.Invalid(field.NewPath("kind"), nil, "expected Lease")}
+	}
+	if l.Namespace == membership.Namespace && (l.Spec.RenewTime != nil || l.ResourceVersion != "") {
+		return field.ErrorList{field.Forbidden(field.NewPath("spec", "renewTime"), "renewal cannot create a server")}
+	}
 	return field.ErrorList{}
 }
 

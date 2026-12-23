@@ -58,9 +58,8 @@ const (
 
 type ResourceOptions struct {
 	options.IOStreams
-	PrintFlags   *printer.PrintFlags
-	deployConfig *options.DeployConfig
-	indexer      RegistryPackageInventoryIndexer
+	PrintFlags *printer.PrintFlags
+	indexer    RegistryPackageInventoryIndexer
 
 	List    string
 	Inspect string
@@ -86,11 +85,10 @@ type RefreshingRegistryPackageInventoryIndexer interface {
 
 func NewResourceOptions(streams options.IOStreams) *ResourceOptions {
 	return &ResourceOptions{
-		IOStreams:    streams,
-		PrintFlags:   printer.NewPrintFlags(),
-		deployConfig: options.NewDeployOptions(),
-		Arch:         "",
-		indexer:      deliveryindexer.NewRegistryPackageInventoryIndexer(nil),
+		IOStreams:  streams,
+		PrintFlags: printer.NewPrintFlags(),
+		Arch:       "",
+		indexer:    deliveryindexer.NewRegistryPackageInventoryIndexer(nil),
 	}
 }
 

@@ -12,11 +12,13 @@ import (
 )
 
 func TestForceDrainStopsOnSSHFailure(t *testing.T) {
-	c := &DrainOptions{force: true, deployConfig: &options.DeployConfig{}}
+	c := &DrainOptions{force: true, deployment: &options.Deployment{Agents: options.Agents{"192.0.2.1": {AgentID: "agent-one"}}}}
 	node := &v1.Node{}
-	node.Status.Ipv4DefaultIP = "192.0.2.1"
+	node.Name = "agent-one"
+	node.UID = "existing"
+	node.Status.Ipv4DefaultIP = "192.0.2.99"
 	s := &sshutils.SSH{User: "ops", Port: 22, PkFile: filepath.Join(t.TempDir(), "missing")}
 	err := c.removeAgentData(node, s)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "remove agent on 192.0.2.1 failed")
+	require.Contains(t, err.Error(), "cannot verify agentID on 192.0.2.1")
 }

@@ -16,10 +16,10 @@ import (
 
 func localInventory(t *testing.T) string {
 	t.Helper()
-	old := DefaultDeployConfigPath
+	old := DefaultSSHPath
 	dir := t.TempDir()
-	DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
-	t.Cleanup(func() { DefaultDeployConfigPath = old })
+	DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
+	t.Cleanup(func() { DefaultSSHPath = old })
 	return dir
 }
 
@@ -84,10 +84,6 @@ func TestSSHStaysOutOfTopology(t *testing.T) {
 	c.ServerIPs = []string{"192.0.2.1"}
 	c.SSHConfig = &sshutils.SSH{User: "operator", PkFile: "/key", Password: "secret", PkPassword: "phrase", PrivateKey: "private"}
 	data, err := yaml.Marshal(c)
-	require.NoError(t, err)
-	require.NotContains(t, string(data), "ssh:")
-	require.NoError(t, c.Write())
-	data, err = os.ReadFile(DefaultDeployConfigPath)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "ssh:")
 	require.Equal(t, "secret", c.SSHConfig.Password)

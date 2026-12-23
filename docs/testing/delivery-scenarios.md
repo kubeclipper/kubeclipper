@@ -54,36 +54,18 @@ kcctl registry import --help
 `registry export` 的默认目录为当前工作目录下的 `offline`，生成完整发行归档和独立
 Registry 小包。默认读取 kcctl 内置清单。`--manifest` 用于显式覆盖清单。
 
-## 共同的部署配置
+## 共同的部署参数
 
-在当前场景的证据目录保存私有 `deploy.yaml`，先部署 Server 主机上的一个 Agent，
-再通过 `join` 纳管 Worker，以覆盖两个取包入口。每轮从下列模板生成新文件。
-`deploy` 会把解析后的仓库和节点信息保存回配置文件，下一场景应重新生成配置。
+先在 Server 主机上部署一个 Agent，再通过 `join` 纳管 Worker。以下参数在同一 Bash 会话复用。关闭命令跟踪，避免输出初始口令。
 
 ```bash
-cat > "$KC_TEST_DIR/deploy.yaml" <<EOF
-ssh:
-  user: root
-  port: 22
-  pkFile: $KC_TEST_SSH_KEY
-serverIPs:
-  - $KC_TEST_SERVER
-agents:
-  $KC_TEST_SERVER:
-    region: default
-ipDetect: interface=$KC_TEST_IFACE
-nodeIPDetect: interface=$KC_TEST_IFACE
-tls: true
-serverPort: 8080
-consolePort: 80
-tempDir: $KC_TEST_DIR/temp
-authentication:
-  initialPassword: $KC_TEST_ADMIN_PASSWORD
-EOF
-chmod 0600 "$KC_TEST_DIR/deploy.yaml"
+set +x
+deploy_args=(--server "$KC_TEST_SERVER" --agent "$KC_TEST_SERVER"
+  --ssh-key-file "$KC_TEST_SSH_KEY" --ip-detect "interface=$KC_TEST_IFACE"
+  --server-port 8080 --console-port 80 --temp-dir "$KC_TEST_DIR/temp"
+  --initial-password "$KC_TEST_ADMIN_PASSWORD" -y)
 ```
 
-部署配置中的路径、地址、接口必须与本轮变量一致。设置文件权限为 0600。
 在线场景通过所在区域的默认 Package Registry 部署，离线场景显式传入本地仓库。
 
 ## 1.1-01 国外在线安装
@@ -126,7 +108,7 @@ curl -fsS "http://$KC_TEST_SERVER:$KC_TEST_REGISTRY_PORT/v2/"
 2. 从空缓存部署平台，保存完整退出码和日志。
 
 ```bash
-kcctl deploy --deploy-config "$KC_TEST_DIR/deploy.yaml" --assumeyes
+kcctl deploy "${deploy_args[@]}"
 kcctl login --host "https://$KC_TEST_SERVER:8080" --username admin \
   --password "$KC_TEST_ADMIN_PASSWORD"
 kcctl join --agent "$KC_TEST_WORKER" --pk-file "$KC_TEST_SSH_KEY" \
@@ -334,7 +316,7 @@ SHA256，断言每个 tag 包含 linux/amd64 与 linux/arm64。全量读取期�
 3. 在持续隔离公网的条件下通过本地仓库部署 KC、纳管第二台 Agent。
 
 ```bash
-KCZONE=cn kcctl deploy --deploy-config "$KC_TEST_DIR/deploy.yaml" --assumeyes \
+KCZONE=cn kcctl deploy "${deploy_args[@]}" \
   --package-registry "$KC_TEST_LOCAL_REGISTRY" --package-registry-scheme http
 kcctl login --host "https://$KC_TEST_SERVER:8080" --username admin \
   --password "$KC_TEST_ADMIN_PASSWORD"
@@ -483,6 +465,6 @@ kubectl get pods -A -o wide
 和离线隔离检查，使用已有本地二进制时注明来源。
 
 进入下一场景前通过 `kcctl delete cluster` 正常删除集群并等待节点释放，再清理平台。
-使用已核对目标的部署配置执行 `kcctl clean --all --force --deploy-config ... --assumeyes`。
+API 不可用时确认 `kcctl clean --all -y` 失败且未删除组件。恢复 API 后再次执行并验证清理结果。
 Registry 清理前确认当前 CLI Registry 配置指向本轮实例。仅清理本轮创建的服务、数据、
 防火墙规则、代理和缓存。核对共享 Registry、NFS 数据和既有 SSH 可用，记录最终保留环境。

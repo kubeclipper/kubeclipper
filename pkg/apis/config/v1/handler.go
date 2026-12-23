@@ -30,7 +30,7 @@ import (
 	"k8s.io/component-base/version"
 
 	deliverycore "github.com/kubeclipper/kubeclipper/pkg/apis/core/v1"
-	componentutils "github.com/kubeclipper/kubeclipper/pkg/component/utils"
+	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	deliveryapis "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	"github.com/kubeclipper/kubeclipper/pkg/models/core"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
@@ -110,12 +110,13 @@ func (h *handler) ListComponentMetadata(request *restful.Request, response *rest
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
-	defaultRegistry, err := componentutils.DefaultImageRegistryName(request.Request.Context(), h.coreOperator)
-	defaultError := ""
-	if err != nil {
-		defaultError = err.Error()
+	result := kc.ComponentMeta{
+		DefaultImageRegistry: constatns.DefaultImageRegistryName,
+		Rules:                projection.Rules,
+		Addons:               projection.Addons,
+		Unavailable:          projection.Unavailable,
+		Registry:             source.Registry,
 	}
-	result := kc.ComponentMeta{DefaultImageRegistry: defaultRegistry, DefaultImageRegistryError: defaultError, Rules: projection.Rules, Addons: projection.Addons, Unavailable: projection.Unavailable, Registry: source.Registry}
 	_ = response.WriteHeaderAndEntity(http.StatusOK, result)
 }
 

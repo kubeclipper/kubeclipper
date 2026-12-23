@@ -339,7 +339,7 @@ func TestLoadManifestUsesDomesticRegistryAndExplicitOverride(t *testing.T) {
 		{"docker.io/kubeclipper", "harbor.example.com/saved", "docker.io/kubeclipper"},
 	} {
 		o := &UpgradeOptions{version: "v2.0.3", packageRegistry: test.explicit,
-			deployConfig: &cmdoptions.DeployConfig{PackageRegistry: test.saved}}
+			deployment: &cmdoptions.Deployment{PackageRegistry: test.saved}}
 		if err := o.loadManifest(); err != nil {
 			t.Fatal(err)
 		}
@@ -358,7 +358,7 @@ func TestLocalManifestUsesSavedOfflineRegistry(t *testing.T) {
 	for _, explicit := range []string{"", "docker.io/kubeclipper"} {
 		saved := "offline.local:5000/kubeclipper"
 		o := &UpgradeOptions{manifestPath: file, packageRegistry: explicit,
-			deployConfig: &cmdoptions.DeployConfig{PackageRegistry: saved}}
+			deployment: &cmdoptions.Deployment{PackageRegistry: saved}}
 		if err := o.loadManifest(); err != nil {
 			t.Fatal(err)
 		}
@@ -434,13 +434,13 @@ func TestPlatformVersionVerificationMatchesUpgradeComponent(t *testing.T) {
 
 func TestUpgradeChecksOnlySelectedHostsBeforeFetching(t *testing.T) {
 	dir := t.TempDir()
-	old := cmdoptions.DefaultDeployConfigPath
-	cmdoptions.DefaultDeployConfigPath = filepath.Join(dir, "deploy-config.yaml")
-	t.Cleanup(func() { cmdoptions.DefaultDeployConfigPath = old })
+	old := cmdoptions.DefaultSSHPath
+	cmdoptions.DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
+	t.Cleanup(func() { cmdoptions.DefaultSSHPath = old })
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh.yaml"), []byte("hosts: {127.0.0.1: {connection: local}}"), 0600))
 
 	o := NewUpgradeOptions(cmdoptions.IOStreams{})
-	o.deployConfig = &cmdoptions.DeployConfig{ServerIPs: []string{"127.0.0.1"}, Agents: cmdoptions.Agents{"127.0.0.1": {}, "192.0.2.20": {}}}
+	o.deployment = &cmdoptions.Deployment{ServerIPs: []string{"127.0.0.1"}, Agents: cmdoptions.Agents{"127.0.0.1": {}, "192.0.2.20": {}}}
 	o.manifestPath = filepath.Join(t.TempDir(), "missing.yaml")
 	cmd := NewCmdUpgrade(cmdoptions.IOStreams{})
 	check := func(role, want string) {
@@ -456,7 +456,7 @@ func TestUpgradeChecksOnlySelectedHostsBeforeFetching(t *testing.T) {
 	check("all", "missing.yaml")
 	require.False(t, o.access("127.0.0.1").HasCredentials())
 	require.Equal(t, "temporary", o.access("192.0.2.20").Password)
-	o.deployConfig.ServerIPs = nil
+	o.deployment.ServerIPs = nil
 	check("all", "servers")
 }
 

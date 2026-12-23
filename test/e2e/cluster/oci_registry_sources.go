@@ -18,7 +18,6 @@ import (
 	kubev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kubeclipper/kubeclipper/pkg/constatns"
 	delivery "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
@@ -38,7 +37,7 @@ type ociRegistrySources struct {
 
 // configureOCIRegistrySources runs exclusively against the disposable platform.
 func configureOCIRegistrySources(ctx context.Context, client *kc.Client, requests []*corev1.Cluster) ociRegistrySources {
-	Expect(os.Getenv("KC_E2E_DISPOSABLE_PLATFORM")).To(Equal("1"), "the scenario temporarily edits this platform's deploy-config")
+	Expect(os.Getenv("KC_E2E_DISPOSABLE_PLATFORM")).To(Equal("1"), "this scenario creates disposable clusters")
 	sources := ociRegistrySources{
 		names:    [2]string{os.Getenv("KC_E2E_DEFAULT_IMAGE_REGISTRY"), os.Getenv("KC_E2E_IMAGE_REGISTRY")},
 		hostSSH:  strings.Fields(os.Getenv("KC_E2E_REGISTRY_NODE_SSH")),
@@ -62,85 +61,18 @@ func configureOCIRegistrySources(ctx context.Context, client *kc.Client, request
 	}
 	Expect(sources.mirrors[0].ImageRepository()).NotTo(Equal(sources.mirrors[1].ImageRepository()))
 
-	read := func(call context.Context) *corev1.ConfigMap {
-		config, err := client.DescribeConfigMap(call, constatns.DeployConfigConfigMapName)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(config.Items).To(HaveLen(1))
-		return &config.Items[0]
-	}
-	original := read(ctx)
-	const key = constatns.DeployConfigConfigMapKey
-	originalValue, hadKey := original.Data[key]
-	var deploy map[string]interface{}
-	Expect(yaml.Unmarshal([]byte(originalValue), &deploy)).To(Succeed())
-	if deploy == nil {
-		deploy = make(map[string]interface{})
-	}
-	changedValue := originalValue
-	configChanged := false
-	cleanup := func() {
-		if !configChanged {
-			return
-		}
-		call, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		current := read(call)
-		Expect(current.UID).To(Equal(original.UID))
-		currentValue, hasKey := current.Data[key]
-		if currentValue == originalValue && hasKey == hadKey {
-			return
-		}
-		Expect(currentValue == changedValue).To(BeTrue(), "deploy-config changed outside the test")
-		if hadKey {
-			current.Data[key] = originalValue
-		} else {
-			delete(current.Data, key)
-		}
-		_, err := client.UpdateConfigMap(call, current)
-		Expect(err).NotTo(HaveOccurred())
-	}
-	// Restore from the Ginkgo cleanup stack even when a negative admission assertion fails.
-	ginkgoCleanup := true
-	defer func() {
-		if ginkgoCleanup {
-			cleanup()
-		}
-	}()
-	updateDefault := func(value string) {
-		current := read(ctx)
-		Expect(current.UID).To(Equal(original.UID))
-		Expect(current.Data[key] == changedValue).To(BeTrue(), "deploy-config changed outside the test")
-		deploy["defaultImageRegistry"] = value
-		settings, err := yaml.Marshal(deploy)
-		Expect(err).NotTo(HaveOccurred())
-		if current.Data == nil {
-			current.Data = make(map[string]string)
-		}
-		current.Data[key] = string(settings)
-		updated, err := client.UpdateConfigMap(ctx, current)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(updated.Items).To(HaveLen(1))
-		changedValue = string(settings)
-		configChanged = true
-	}
-
-	ginkgo.By("Rejecting omission with no platform default and rejecting an invalid explicit Registry")
-	updateDefault("")
+	Expect(sources.names[0]).To(Equal(constatns.DefaultImageRegistryName))
+	ginkgo.By("Using the platform default Registry and rejecting an invalid explicit Registry")
 	requests[0].ImageRegistry = ""
-	status, reason := registrySourceRequest(ctx, client, "POST", "/clusters", requests[0])
-	Expect(status).To(Equal(http.StatusBadRequest))
-	Expect(reason).To(ContainSubstring("default image registry is not configured"))
-	updateDefault(sources.names[0])
 	invalid := requests[0].DeepCopy()
 	invalid.ImageRegistry = requests[0].Name + "-absent"
-	status, reason = registrySourceRequest(ctx, client, "POST", "/clusters", invalid)
+	status, reason := registrySourceRequest(ctx, client, "POST", "/clusters", invalid)
 	Expect(status).To(Equal(http.StatusBadRequest))
 	Expect(reason).To(ContainSubstring(invalid.ImageRegistry))
 	_, err := client.DescribeCluster(ctx, requests[0].Name)
 	Expect(apierror.IsNotFound(err)).To(BeTrue(), "rejected requests must not create a cluster")
 	requests[1].ImageRegistry = sources.names[1]
-	ginkgoCleanup = false
-	sources.restore = cleanup
+	sources.restore = func() {}
 	return sources
 }
 

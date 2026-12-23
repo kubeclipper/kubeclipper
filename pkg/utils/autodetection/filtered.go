@@ -27,8 +27,8 @@ import (
 // DefaultInterfacesToExclude Default interfaces to exclude for any logic following the first-found
 // autodetect IP method
 var DefaultInterfacesToExclude = []string{
-	"docker.*", "cbr.*", "dummy.*",
-	"virbr.*", "lxcbr.*", "veth.*", "lo",
+	"docker.*", "^br-[0-9a-f]{12}$", "cbr.*", "dummy.*",
+	"virbr.*", "lxcbr.*", "veth.*", "^lo$",
 	"vxlan.calico", "cali.*", "tunl.*", "flannel.*", "kube-ipvs.*", "cni.*",
 }
 

@@ -1013,6 +1013,10 @@ var Roles = GlobalRoleList{
 			},
 			{
 				APIGroups: []string{"core.kubeclipper.io"},
+				Resources: []string{"serverendpoints"},
+				Verbs:     []string{"get", "list"},
+			},
+			{APIGroups: []string{"core.kubeclipper.io"},
 				Resources: []string{"leases"},
 				Verbs:     []string{"get", "create", "update", "patch"},
 			},

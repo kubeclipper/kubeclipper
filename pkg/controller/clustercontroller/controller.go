@@ -445,12 +445,7 @@ func (r *ClusterReconciler) getKubeConfig(ctx context.Context, c *v1.Cluster) (s
 			zap.String("node", c.Masters[0].ID), zap.String("cluster", c.Name), zap.Error(err))
 		return "", err
 	}
-	// there is 2 ip maybe used in kubeconfig,sort by priority: floatIP > defaultIP
-	floatIP := node.Annotations[common.AnnotationMetadataFloatIP]
-	apiServer := node.Status.NodeIpv4DefaultIP + ":6443"
-	if floatIP != "" {
-		apiServer = floatIP + ":6443"
-	}
+	apiServer := node.KubernetesAPIAddress()
 	// kubeconfig already used same ip, do nothing.
 	// else we need use current ip to generate a new kubeconfig.
 	if _, exist := r.mgr.GetClusterClientSet(c.Name); exist && c.KubeConfig != nil && strings.Contains(string(c.KubeConfig), apiServer) {

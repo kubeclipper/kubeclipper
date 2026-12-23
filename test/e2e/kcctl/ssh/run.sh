@@ -5,7 +5,6 @@ set -eu
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 CGO_ENABLED=0 go build -o "$d/probe" ./test/e2e/kcctl/ssh/probe.go
-CGO_ENABLED=0 go build -o "$d/kcctl" ./cmd/kcctl
 docker run --network none --rm -v "$d:/probe:ro" --entrypoint /bin/sh "$KC_SSH_TEST_IMAGE" -sec '
 set -e
 mkdir -p /run/sshd
@@ -28,10 +27,9 @@ export KC_SSH_KNOWN_HOSTS=/known
 timeout 60 /probe/probe
 umask 077
 mkdir -p "$HOME/.kc"
-printf "serverIPs: [127.0.0.1]\n" > /deploy.yaml
 printf "hosts: {127.0.0.1: {user: pw, port: 2287, privateKey: /key}}\n" > "$HOME/.kc/ssh.yaml"
 precheck() {
-    timeout 15 /probe/kcctl clean --force --deploy-config /deploy.yaml "$@"
+    timeout 15 /probe/probe precheck "$@"
 }
 expect_failure() {
     expected=$1
@@ -63,7 +61,7 @@ recover() {
             exit 0
         fi
         sleep 0.1
-    done) | timeout 25 script -E never -qec "/probe/kcctl clean --force --deploy-config /deploy.yaml" /dev/null >/prompt 2>&1 || { cat /prompt; exit 1; }
+    done) | timeout 25 script -E never -qec "/probe/probe precheck" /dev/null >/prompt 2>&1 || { cat /prompt; exit 1; }
     grep -F "$2 for " /prompt
     if grep -F -- "$1" /prompt; then exit 1; fi
     precheck
@@ -88,7 +86,7 @@ echo "PASS SSH, passphrase and sudo credential rotation"
 mv /secret.bak /secret
 echo "pw:$(cat /secret)" | chpasswd
 echo "[127.0.0.2]:2287 $(cat /host.pub)" >>/known
-printf "agents: {127.0.0.2: {}, 127.0.0.3: {}}\n" >>/deploy.yaml
+export PROBE_HOSTS=127.0.0.1,127.0.0.2,127.0.0.3
 cat > "$HOME/.kc/ssh.yaml" <<EOF
 defaults: {port: 2287}
 hosts:

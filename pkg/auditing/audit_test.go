@@ -254,9 +254,9 @@ func TestRedactAuditObject(t *testing.T) {
 			secrets:  []string{"4d0b8b6e-1111-2222-3333-444455556666", "signing-key", "ssh-secret"},
 		},
 		{
-			name:     "deploy config embedded in ConfigMap",
+			name:     "opaque settings embedded in ConfigMap",
 			resource: "configmaps",
-			body:     `{"metadata":{"name":"deploy-config"},"Data":{"DeployConfig":"ssh:\n  privateKey: ssh-private-key\nauthentication:\n  initialPassword: initial-password"}}`,
+			body:     `{"metadata":{"name":"example"},"Data":{"settings":"ssh:\n  privateKey: ssh-private-key\nauthentication:\n  initialPassword: initial-password"}}`,
 			secrets:  []string{"ssh-private-key", "initial-password"},
 		},
 	}

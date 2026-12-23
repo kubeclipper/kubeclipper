@@ -45,6 +45,7 @@ type LoginOptions struct {
 	Username string
 	Password string
 	Host     string
+	CAFile   string
 }
 
 func NewLoginOptions(streams options.IOStreams) *LoginOptions {
@@ -71,6 +72,7 @@ func NewCmdLogin(streams options.IOStreams) *cobra.Command {
 	cmd.Flags().StringVarP(&o.Username, "username", "u", o.Username, "Username")
 	cmd.Flags().StringVarP(&o.Password, "password", "p", o.Password, "Password (prompted if omitted)")
 	cmd.Flags().StringVarP(&o.Host, "host", "H", o.Host, "KubeClipper server URL")
+	cmd.Flags().StringVar(&o.CAFile, "certificate-authority", "", "Trusted PEM CA bundle for the platform API")
 	_ = cmd.MarkFlagRequired("host")
 	_ = cmd.MarkFlagRequired("username")
 	return cmd
@@ -103,8 +105,17 @@ func (l *LoginOptions) RunLogin(ctx context.Context) error {
 		l.Password = string(pBytes)
 		_, _ = fmt.Fprintf(l.Out, "\n")
 	}
-	// TODO: use WithCAData instead of WithInsecureSkipTLSVerify.
-	c, err := kc.NewClientWithOpts(kc.WithEndpoint(l.Host), kc.WithInsecureSkipTLSVerify())
+	var ca []byte
+	var err error
+	opts := []kc.Opt{kc.WithEndpoint(l.Host)}
+	if l.CAFile != "" {
+		ca, err = os.ReadFile(l.CAFile)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, kc.WithCAData(ca))
+	}
+	c, err := kc.NewClientWithOpts(opts...)
 	if err != nil {
 		return err
 	}
@@ -126,9 +137,8 @@ func (l *LoginOptions) RunLogin(ctx context.Context) error {
 	newCfg := &config.Config{
 		Servers: map[string]*config.Server{
 			"default": {
-				Server: l.Host,
-				// TODO: get CA data from the kc server.
-				InsecureSkipTLSVerify: true,
+				Server:                   l.Host,
+				CertificateAuthorityData: ca,
 			},
 		},
 		AuthInfos: map[string]*config.AuthInfo{

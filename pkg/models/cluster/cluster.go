@@ -20,6 +20,7 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -177,6 +178,20 @@ func (c *clusterOperator) GetNodeEx(ctx context.Context, name string, resourceVe
 		return nil, err
 	}
 	return node.(*v1.Node), nil
+}
+
+func (c *clusterOperator) DeleteNodeBound(ctx context.Context, name, uid string) error {
+	if uid == "" {
+		return fmt.Errorf("empty node UID")
+	}
+	id := types.UID(uid)
+	_, _, err := c.nodeStorage.Delete(
+		ctx,
+		name,
+		rest.ValidateAllObjectFunc,
+		&metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &id}},
+	)
+	return err
 }
 
 func (c *clusterOperator) DeleteNode(ctx context.Context, name string) error {

@@ -67,6 +67,17 @@ func define[L printer.ResourcePrinter, E any, P interface {
 }
 
 var Types = map[string]Resource{
+	"server": {Headers: []string{"ID", "HOSTNAME", "IP", "ENDPOINT", "VERSION", "STATUS"},
+		List: func(c *kc.Client, ctx context.Context, _ kc.Queries) (printer.ResourcePrinter, error) {
+			return c.Servers(ctx)
+		},
+		Describe: func(c *kc.Client, ctx context.Context, id string) (printer.ResourcePrinter, error) {
+			list, err := c.Servers(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return list.Find(id)
+		}},
 	options.ResourceNode: define(kc.ListNodesPath, (*kc.Client).ListNodes, (*kc.Client).DescribeNode,
 		func(items []v1.Node) *kc.NodesList { return &kc.NodesList{Items: items} },
 		func(l *kc.NodesList) (string, []v1.Node) { return l.ResourceVersion, l.Items }),
@@ -92,7 +103,7 @@ func Singular(kind string) string {
 	switch kind {
 	case "registries":
 		return options.ResourceRegistry
-	case "nodes", "clusters", "users", "roles", "configmaps":
+	case "servers", "nodes", "clusters", "users", "roles", "configmaps":
 		return strings.TrimSuffix(kind, "s")
 	default:
 		return kind

@@ -208,32 +208,30 @@ kcctl version
 
 #### Get Started with Installation
 
-In this quick start tutorial, you only need to run just one command for installation:
-
-If you want to install AIO mode
+Run `kcctl deploy` as root to install both roles locally without SSH.
+The optional preview shows the selected address and ports before installation.
 
 ```bash
-# install default release
+kcctl deploy --dry-run
 kcctl deploy
+kcctl get servers
+kcctl get nodes
+kcctl doctor
 ```
 
-If you want to install a multi-node environment, use `kcctl deploy -h` for more information.
+To set the initial administrator password, use `kcctl deploy --initial-password-file ./admin.secret`.
+Use a private file containing one line of 8 to 16 characters with uppercase and lowercase letters and a digit.
 
-After you run this command, `kcctl` will check your installation environment and enter the
-installation process, if the conditions are met.
-
-After printing the KubeClipper banner, the installation is complete.
+For multiple hosts, specify the two roles separately. List an address twice across the two flags to run both roles on one host.
+The preview validates local settings only. Remove `--dry-run` to install.
 
 ```bash
-_   __      _          _____ _ _
-| | / /     | |        /  __ \ (_)
-| |/ / _   _| |__   ___| /  \/ |_ _ __  _ __   ___ _ __
-|    \| | | | '_ \ / _ \ |   | | | '_ \| '_ \ / _ \ '__|
-| |\  \ |_| | |_) |  __/ \__/\ | | |_) | |_) |  __/ |
-\_| \_/\__,_|_.__/ \___|\____/_|_| .__/| .__/ \___|_|
-                                 | |   | |
-                                 |_|   |_|
+kcctl deploy --server 192.0.2.1,192.0.2.2,192.0.2.3 \
+  --agent east:192.0.2.1,192.0.2.4 \
+  --ssh-user ops --ssh-key-file ~/.ssh/id_ed25519 --dry-run
 ```
+
+On success, kcctl prints the API address. Use `kcctl get servers` for servers and `kcctl get nodes` for registered agents.
 
 #### Expand an AIO deployment (optional)
 

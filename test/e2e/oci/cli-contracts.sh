@@ -17,15 +17,9 @@ assert actual["platform"] == os.environ["PLATFORM"], actual
 '
 printf '[3-28] Built CLI identity matches the candidate\n'
 
-"$kcctl" deploy config | python3 -c '
-import sys, yaml
-config = yaml.safe_load(sys.stdin)
-for field in ("ssh", "password", "pkFile", "pkPassword"):
-    assert field not in config, field
-for field in ("serverIPs", "agents", "etcd", "packageRegistry"):
-    assert field in config, field
-'
-printf '[3-27] Deploy template is valid and leaves credentials empty\n'
+help=$("$kcctl" deploy --help)
+[[ "$help" == *--server* && "$help" == *--agent* && "$help" != *--deploy-config* ]]
+printf '[3-27] Deploy accepts command-line flags only\n'
 
 "$kcctl" completion bash | bash -n
 "$kcctl" completion zsh | zsh -n

@@ -106,7 +106,7 @@ type sshFile struct {
 	Hosts    map[string]sshEntry `yaml:"hosts"`
 }
 
-func sshPath() string { return filepath.Join(filepath.Dir(DefaultDeployConfigPath), "ssh.yaml") }
+func sshPath() string { return DefaultSSHPath }
 
 func readSSHFile() (sshFile, error) {
 	var cfg sshFile

@@ -32,8 +32,9 @@ func checkOCIPlatformEtcdColdStart() {
 	spec := os.Getenv("KC_E2E_PLATFORM_ETCD_CONFIG")
 	Expect(spec).To(BeAnExistingFile())
 	input := options.NewDeployOptions()
-	input.Config = spec
-	Expect(input.Complete()).To(Succeed())
+	data, readErr := os.ReadFile(spec) //nolint:gosec // The runner supplies the local fixture path.
+	Expect(readErr).NotTo(HaveOccurred())
+	Expect(yaml.Unmarshal(data, input)).To(Succeed()) //nolint:gosec // Trusted deployment fixture selected by the test runner.
 	Expect(input.ServerIPs).To(HaveLen(1))
 	server := input.ServerIPs[0]
 	Expect(net.ParseIP(server).To4()).NotTo(BeNil())
@@ -56,11 +57,7 @@ func checkOCIPlatformEtcdColdStart() {
 	home, err := os.MkdirTemp("", "kc-e2e-etcd-cold-")
 	Expect(err).NotTo(HaveOccurred())
 	defer os.RemoveAll(home)
-	configPath := filepath.Join(home, "deploy.yaml")
 	input.KCServerHealthCheckTimeout = 2 * time.Minute
-	config, err := yaml.Marshal(input)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(os.WriteFile(configPath, config, 0600)).To(Succeed())
 	diagnostics, err := os.OpenFile(filepath.Join(home, "deploy.log"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	Expect(err).NotTo(HaveOccurred())
 	defer diagnostics.Close()
@@ -85,7 +82,7 @@ func checkOCIPlatformEtcdColdStart() {
 	}()
 
 	ginkgo.By("Starting the real deployment with the fresh etcd client port temporarily blocked")
-	install := exec.CommandContext(ctx, "kcctl", "deploy", "--deploy-config", configPath, "-y")
+	install := exec.CommandContext(ctx, "kcctl", platformDeployArgs(input, home)...) //nolint:gosec // Fixed executable, trusted test inputs.
 	install.Env = append(os.Environ(), "HOME="+home)
 	install.Stdout, install.Stderr = diagnostics, diagnostics
 	Expect(install.Start()).To(Succeed())

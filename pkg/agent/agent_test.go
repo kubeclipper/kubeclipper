@@ -79,6 +79,9 @@ func TestInitialNodeUsesExplicitKubernetesIPDetector(t *testing.T) {
 	cfg.NodeIPDetect = "interface=^kc-test-nonexistent$"
 	cfg.Metadata.FloatIP = "192.0.2.11"
 	node := server.initialNode()
+	if got := node.KubernetesAPIAddress(); got != "192.0.2.11:6443" {
+		t.Fatalf("mapped API address = %s", got)
+	}
 	if got := node.Annotations[common.AnnotationMetadataFloatIP]; got != cfg.Metadata.FloatIP {
 		t.Fatalf("registered floating IP = %q, want %q", got, cfg.Metadata.FloatIP)
 	}
@@ -178,4 +181,12 @@ func newMissingLeaseServer(t *testing.T) (server *httptest.Server, requests *int
 		}
 	}))
 	return server, &requestCount
+}
+
+func TestKubernetesAPIAddressWithoutMapping(t *testing.T) {
+	var node corev1.Node
+	node.Status.NodeIpv4DefaultIP = "10.0.0.11"
+	if got := node.KubernetesAPIAddress(); got != "10.0.0.11:6443" {
+		t.Fatalf("default API address = %s", got)
+	}
 }

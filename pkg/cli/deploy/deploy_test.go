@@ -19,7 +19,6 @@
 package deploy
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -161,8 +160,8 @@ func TestCheckEtcdEndpoints(t *testing.T) {
 
 func TestDeployOptionsEtcdEndpoints(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.0.2.10", "192.0.2.11"}
-	d.deployConfig.EtcdConfig.ClientPort = 22379
+	d.deployment.ServerIPs = []string{"192.0.2.10", "192.0.2.11"}
+	d.deployment.EtcdConfig.ClientPort = 22379
 
 	if got, want := d.etcdEndpoints(), []string{"192.0.2.10:22379", "192.0.2.11:22379"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("etcdEndpoints() = %v, want %v", got, want)
@@ -171,23 +170,23 @@ func TestDeployOptionsEtcdEndpoints(t *testing.T) {
 
 func TestDeployOptionsCompleteGeneratesAuthenticationJWTSecret(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.0.2.10"}
-	d.deployConfig.AuthenticationOpts.JwtSecret = ""
+	d.deployment.ServerIPs = []string{"192.0.2.10"}
+	d.deployment.AuthenticationOpts.JwtSecret = ""
 
 	if err := d.Complete(); err != nil {
 		t.Fatalf("Complete() error = %v", err)
 	}
-	if d.deployConfig.AuthenticationOpts.JwtSecret == "" {
+	if d.deployment.AuthenticationOpts.JwtSecret == "" {
 		t.Fatal("Complete() did not generate authentication JWT secret")
 	}
-	if errs := d.deployConfig.AuthenticationOpts.Validate(); len(errs) != 0 {
+	if errs := d.deployment.AuthenticationOpts.Validate(); len(errs) != 0 {
 		t.Fatalf("generated authentication options are invalid: %v", errs)
 	}
-	content, err := d.deployConfig.GetKcServerConfigTemplateContent("192.0.2.10")
+	content, err := d.deployment.GetKcServerConfigTemplateContent("192.0.2.10")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(content, fmt.Sprintf("jwtSecret: %q", d.deployConfig.AuthenticationOpts.JwtSecret)) {
+	if !strings.Contains(content, fmt.Sprintf("jwtSecret: %q", d.deployment.AuthenticationOpts.JwtSecret)) {
 		t.Fatal("server config does not contain the generated JWT secret")
 	}
 
@@ -206,9 +205,9 @@ func TestDeployOptionsValidateTempDir(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := NewDeployOptions(options.IOStreams{})
 			d.aio = true
-			d.deployConfig.PackageRegistry = "registry.example.test/kubeclipper"
-			d.deployConfig.ServerIPs = []string{"127.0.0.1"}
-			d.deployConfig.TempDir = tt.tempDir
+			d.deployment.PackageRegistry = "registry.example.test/kubeclipper"
+			d.deployment.ServerIPs = []string{"127.0.0.1"}
+			d.deployment.TempDir = tt.tempDir
 			if err := d.Complete(); err != nil {
 				t.Fatal(err)
 			}
@@ -226,10 +225,10 @@ func TestDeployOptionsValidateTempDir(t *testing.T) {
 
 func TestKcServerConfigUsesAuthenticationJWTSecret(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.0.2.10"}
-	d.deployConfig.AuthenticationOpts.JwtSecret = "authentication-secret"
+	d.deployment.ServerIPs = []string{"192.0.2.10"}
+	d.deployment.AuthenticationOpts.JwtSecret = "authentication-secret"
 
-	content, err := d.deployConfig.GetKcServerConfigTemplateContent("192.0.2.10")
+	content, err := d.deployment.GetKcServerConfigTemplateContent("192.0.2.10")
 	if err != nil {
 		t.Fatalf("GetKcServerConfigTemplateContent() error = %v", err)
 	}
@@ -241,8 +240,8 @@ func TestKcServerConfigUsesAuthenticationJWTSecret(t *testing.T) {
 func TestKcServerConfigIncludesOAuthOptions(t *testing.T) {
 	const clientSecret = "kc-test-'quoted'&secret"
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.AuthenticationOpts.OAuthOptions.AccessTokenMaxAge = 15 * time.Second
-	d.deployConfig.AuthenticationOpts.OAuthOptions.IdentityProviders = []oauth.IdentityProviderOptions{{
+	d.deployment.AuthenticationOpts.OAuthOptions.AccessTokenMaxAge = 15 * time.Second
+	d.deployment.AuthenticationOpts.OAuthOptions.IdentityProviders = []oauth.IdentityProviderOptions{{
 		Name:          "r34-oidc",
 		Type:          "OIDC",
 		MappingMethod: oauth.MappingMethodAuto,
@@ -257,7 +256,7 @@ func TestKcServerConfigIncludesOAuthOptions(t *testing.T) {
 		},
 	}}
 
-	content, err := d.deployConfig.GetKcServerConfigTemplateContent("192.0.2.10")
+	content, err := d.deployment.GetKcServerConfigTemplateContent("192.0.2.10")
 	if err != nil {
 		t.Fatalf("GetKcServerConfigTemplateContent() error = %v", err)
 	}
@@ -310,53 +309,53 @@ func TestKcServerCertificateUsesAuthenticatedServerIdentity(t *testing.T) {
 
 func TestDeployOptions_getEtcdTemplateContent(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
+	d.deployment.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
 	d.servers = map[string]string{
 		"192.168.234.3": "master1",
 		"192.168.234.4": "master2",
 		"192.168.234.5": "master3",
 	}
 
-	for _, s := range d.deployConfig.ServerIPs {
+	for _, s := range d.deployment.ServerIPs {
 		t.Log(d.etcdConfig(s, false))
 	}
 }
 
 func TestDeployOptions_getKcServerConfigTemplateContent(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
+	d.deployment.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
 	d.servers = map[string]string{
 		"192.168.234.3": "master1",
 		"192.168.234.4": "master2",
 		"192.168.234.5": "master3",
 	}
 
-	for _, s := range d.deployConfig.ServerIPs {
-		t.Log(d.deployConfig.GetKcServerConfigTemplateContent(s))
+	for _, s := range d.deployment.ServerIPs {
+		t.Log(d.deployment.GetKcServerConfigTemplateContent(s))
 	}
 }
 
 func TestDeployOptions_getKcAgentConfigTemplateContent(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
+	d.deployment.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
 	d.servers = map[string]string{
 		"192.168.234.3": "master1",
 		"192.168.234.4": "master2",
 		"192.168.234.5": "master3",
 	}
 	metadata := options.Metadata{
-		Region:  d.deployConfig.DefaultRegion,
+		Region:  d.deployment.DefaultRegion,
 		FloatIP: "1.1.1.1",
 	}
-	for range d.deployConfig.ServerIPs {
+	for range d.deployment.ServerIPs {
 		metadata.AgentID = uuid.New().String()
-		t.Log(d.deployConfig.GetKcAgentConfigTemplateContent(metadata))
+		t.Log(d.deployment.GetKcAgentConfigTemplateContent(metadata))
 	}
 }
 
 func TestDeployOptions_getKcConsoleTemplateContent(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
+	d.deployment.ServerIPs = []string{"192.168.234.3", "192.168.234.4", "192.168.234.5"}
 	d.servers = map[string]string{
 		"192.168.234.3": "master1",
 		"192.168.234.4": "master2",
@@ -406,10 +405,10 @@ func TestDeployOptions_nodeRole(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := NewDeployOptions(options.IOStreams{})
-			d.deployConfig.ServerIPs = tt.serverIPs
-			d.deployConfig.Agents = make(options.Agents)
+			d.deployment.ServerIPs = tt.serverIPs
+			d.deployment.Agents = make(options.Agents)
 			for _, ip := range tt.agentIPs {
-				d.deployConfig.Agents[ip] = options.Metadata{}
+				d.deployment.Agents[ip] = options.Metadata{}
 			}
 			got := d.nodeRole(tt.queryIP)
 			if got != tt.wantRole {
@@ -421,15 +420,15 @@ func TestDeployOptions_nodeRole(t *testing.T) {
 
 func TestDeployOptionsValidateArgsDefaultsPackageRegistry(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.AuthenticationOpts.JwtSecret = "test-configured-secret"
-	d.deployConfig.ServerIPs = []string{"10.0.0.1"}
-	d.deployConfig.SSHConfig.Password = "secret"
+	d.deployment.AuthenticationOpts.JwtSecret = "test-configured-secret"
+	d.deployment.ServerIPs = []string{"10.0.0.1"}
+	d.deployment.SSHConfig.Password = "secret"
 
 	if err := d.ValidateArgs(); err != nil {
 		t.Fatalf("ValidateArgs() unexpected error with unset package registry: %+v", err)
 	}
-	if d.deployConfig.PackageRegistry != deliveryregistry.DefaultPackageRegistry {
-		t.Fatalf("package registry = %q, want default %q", d.deployConfig.PackageRegistry, deliveryregistry.DefaultPackageRegistry)
+	if d.deployment.PackageRegistry != deliveryregistry.DefaultPackageRegistry {
+		t.Fatalf("package registry = %q, want default %q", d.deployment.PackageRegistry, deliveryregistry.DefaultPackageRegistry)
 	}
 	if !d.packageRegistryDefaulted {
 		t.Fatal("ValidateArgs() did not mark the package registry as defaulted")
@@ -439,14 +438,14 @@ func TestDeployOptionsValidateArgsDefaultsPackageRegistry(t *testing.T) {
 	}
 
 	explicit := NewDeployOptions(options.IOStreams{})
-	explicit.deployConfig.AuthenticationOpts.JwtSecret = "test-configured-secret"
-	explicit.deployConfig.ServerIPs = []string{"10.0.0.1"}
-	explicit.deployConfig.SSHConfig.Password = "secret"
-	explicit.deployConfig.PackageRegistry = "registry.local:5000"
+	explicit.deployment.AuthenticationOpts.JwtSecret = "test-configured-secret"
+	explicit.deployment.ServerIPs = []string{"10.0.0.1"}
+	explicit.deployment.SSHConfig.Password = "secret"
+	explicit.deployment.PackageRegistry = "registry.local:5000"
 	if err := explicit.ValidateArgs(); err != nil {
 		t.Fatalf("ValidateArgs() unexpected error: %+v", err)
 	}
-	if explicit.deployConfig.PackageRegistry != "registry.local:5000" {
+	if explicit.deployment.PackageRegistry != "registry.local:5000" {
 		t.Fatal("explicit package registry was overwritten")
 	}
 }
@@ -465,7 +464,7 @@ func TestPrecheckRequiresDeclaredTagWithoutListing(t *testing.T) {
 	defer server.Close()
 	prefix := strings.TrimPrefix(server.URL, "http://") + "/mirror"
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.PackageRegistry = prefix
+	d.deployment.PackageRegistry = prefix
 	d.packageRegistryConfig = &deliveryregistry.Config{Registry: prefix, Scheme: deliveryregistry.SchemeHTTP}
 	ref := prefix + "/" + manifest.BootstrapArtifact("kubeclipper").Target
 	require.NoError(t, crane.Push(empty.Image, prefix+"/package-kubeclipper:unrelated", crane.Insecure))
@@ -479,7 +478,7 @@ func TestPrecheckRequiresDeclaredTagWithoutListing(t *testing.T) {
 
 func TestPrecheckPackageRegistryFailureGuidance(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.PackageRegistry = "127.0.0.1:1"
+	d.deployment.PackageRegistry = "127.0.0.1:1"
 	d.packageRegistryDefaulted = true
 	d.packageRegistryConfig = &deliveryregistry.Config{Registry: "127.0.0.1:1", Scheme: deliveryregistry.SchemeHTTP}
 	err := d.precheckPackageRegistry()
@@ -495,10 +494,10 @@ func TestPrecheckPackageRegistryFailureGuidance(t *testing.T) {
 
 func TestDeployOptionsValidateArgsDoesNotRequirePackage(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.AuthenticationOpts.JwtSecret = "test-configured-secret"
-	d.deployConfig.ServerIPs = []string{"10.0.0.1"}
-	d.deployConfig.SSHConfig.Password = "secret"
-	d.deployConfig.PackageRegistry = "registry.local:5000"
+	d.deployment.AuthenticationOpts.JwtSecret = "test-configured-secret"
+	d.deployment.ServerIPs = []string{"10.0.0.1"}
+	d.deployment.SSHConfig.Password = "secret"
+	d.deployment.PackageRegistry = "registry.local:5000"
 
 	if err := d.ValidateArgs(); err != nil {
 		t.Fatalf("ValidateArgs() unexpected error: %+v", err)
@@ -545,80 +544,12 @@ func TestIsTransientConfigWrite(t *testing.T) {
 	}
 }
 
-// The deploy-config file must not discard an explicitly requested
-// --initial-password: the file load replaces the authentication section and
-// the flag used to bind straight into that struct (R21: the default password
-// came back even with the flag set).
-func TestCompleteReAppliesInitialPasswordFlag(t *testing.T) {
-	dir := t.TempDir()
-	cfg := filepath.Join(dir, "deploy-config.yaml")
-	body := `ssh:
-  user: root
-  port: 22
-serverIPs:
-- 10.0.0.1
-agents:
-  10.0.0.1:
-    region: default
-defaultRegion: default
-packageRegistry: 172.16.131.146:5003
-tls: true
-`
-	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.Config = cfg
-	d.agents = []string{"10.0.0.1"}
-	d.initialPasswordFlag = "Custom1Pass"
-
-	if err := d.Complete(); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
-	if got := d.deployConfig.AuthenticationOpts.InitialPassword; got != "Custom1Pass" {
-		t.Fatalf("initial password = %q, want the flag value", got)
-	}
+func TestDeployFlagsOnly(t *testing.T) {
+	cmd := NewCmdDeploy(options.IOStreams{})
+	require.Nil(t, cmd.Flags().Lookup("deploy-config"))
+	require.Nil(t, cmd.Flags().ShorthandLookup("c"))
+	require.False(t, cmd.HasSubCommands())
 }
-
-// Without the flag the deploy-config (or the built-in default) stays
-// authoritative.
-func TestCompleteKeepsConfigInitialPasswordWithoutFlag(t *testing.T) {
-	dir := t.TempDir()
-	cfg := filepath.Join(dir, "deploy-config.yaml")
-	body := `ssh:
-  user: root
-  port: 22
-serverIPs:
-- 10.0.0.1
-agents:
-  10.0.0.1:
-    region: default
-defaultRegion: default
-packageRegistry: 172.16.131.146:5003
-tls: true
-authentication:
-  initialPassword: FromConfig1
-`
-	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.Config = cfg
-	d.agents = []string{"10.0.0.1"}
-
-	if err := d.Complete(); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
-	if got := d.deployConfig.AuthenticationOpts.InitialPassword; got != "FromConfig1" {
-		t.Fatalf("initial password = %q, want the config value", got)
-	}
-}
-
-// The seeded default image registry resource must carry the scheme the
-// registry actually answers on: containerd turns it into hosts.toml, and a
-// mismatch fails every cluster image pull with "server gave HTTP response to
-// HTTPS client" (observed live while the configured scheme defaulted to
-// https against a plain-HTTP registry).
 
 func TestDialDirectIgnoresProxyEnvironment(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
@@ -724,7 +655,7 @@ func TestWaitAgentsReady(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := NewDeployOptions(options.IOStreams{})
-			d.deployConfig.Agents = options.Agents{"192.0.2.10": {AgentID: "agent-a"}, "192.0.2.11": {AgentID: "agent-b"}}
+			d.deployment.Agents = options.Agents{"192.0.2.10": {AgentID: "agent-a"}, "192.0.2.11": {AgentID: "agent-b"}}
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
 			checked := make(map[string]bool)
@@ -743,7 +674,7 @@ func TestWaitAgentsReady(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(checked) != len(d.deployConfig.Agents) {
+				if len(checked) != len(d.deployment.Agents) {
 					t.Fatalf("only checked processes %v", checked)
 				}
 				return
@@ -826,102 +757,20 @@ func TestUploadDefaultRegistryPrefixAndReconcile(t *testing.T) {
 	}
 }
 
-func TestExplicitPackageRegistryOverridesDeployConfig(t *testing.T) {
-	d := NewDeployOptions(options.IOStreams{})
-	path := filepath.Join(t.TempDir(), "deploy.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("packageRegistry: file.example.com/team\nserverIPs: [192.0.2.10]\n"), 0600))
-	d.deployConfig.Config = path
-	d.packageRegistryFlag = "flag.example.com/team"
-	require.NoError(t, d.Complete())
-	require.Equal(t, "flag.example.com/team", d.deployConfig.PackageRegistry)
-	require.Equal(t, "flag", d.packageRegistrySource())
-}
-
 func TestDeployUsesZoneWithExplicitRegistryOverride(t *testing.T) {
 	t.Setenv("KCZONE", "cn")
 	for _, test := range []struct {
-		explicit, saved, want, source string
+		explicit, want, source string
 	}{
-		{"", "", "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release", "KCZONE"},
-		{"harbor.example.com/kc", "", "harbor.example.com/kc", "flag"},
-		{"", "harbor.example.com/saved", "harbor.example.com/saved", "deploy-config"},
-		{"harbor.example.com/kc", "harbor.example.com/saved", "harbor.example.com/kc", "flag"},
+		{"", "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release", "KCZONE"},
+		{"harbor.example.com/kc", "harbor.example.com/kc", "flag"},
 	} {
 		d := NewDeployOptions(options.IOStreams{})
-		d.deployConfig.ServerIPs = []string{"192.0.2.10"}
-		d.deployConfig.PackageRegistry = test.saved
-		d.packageRegistryFlag = test.explicit
+		d.deployment.ServerIPs = []string{"192.0.2.10"}
+		d.deployment.PackageRegistry = test.explicit
 		require.NoError(t, d.Complete())
-		require.Equal(t, test.want, d.deployConfig.PackageRegistry)
+		require.Equal(t, test.want, d.deployment.PackageRegistry)
 		require.Equal(t, test.source, d.packageRegistrySource())
-	}
-}
-
-func TestWriteLocalDeployConfig(t *testing.T) {
-	dir := t.TempDir()
-	originalPath := options.DefaultDeployConfigPath
-	options.DefaultDeployConfigPath = filepath.Join(dir, options.DefaultDeployConfig)
-	t.Cleanup(func() { options.DefaultDeployConfigPath = originalPath })
-
-	input := filepath.Join(dir, "input.yaml")
-	data := []byte("# keep this input file\nserverIPs: [192.0.2.10]\netcd:\n  dataDir: /data/kc-etcd\n")
-	if err := os.WriteFile(input, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	// #nosec G306 -- The synthetic fixture represents an old, less restrictive cache.
-	if err := os.WriteFile(options.DefaultDeployConfigPath, []byte("old cache"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := options.NewDeployOptions()
-	cfg.Config = input
-	if err := cfg.Complete(); err != nil {
-		t.Fatal(err)
-	}
-	cfg.Agents.Add("192.0.2.11", options.Metadata{Region: cfg.DefaultRegion})
-	cfg.SSHConfig.PkFile = "test-id"
-	cfg.SSHConfig.PrivateKey = "already loaded from key file"
-	if err := writeLocalDeployConfig(cfg); err != nil {
-		t.Fatalf("save config: %v", err)
-	}
-	if got, err := os.ReadFile(input); err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("input changed: %q, %v", got, err)
-	}
-	info, err := os.Stat(options.DefaultDeployConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("recovery config mode = %o, want 0600", info.Mode().Perm())
-	}
-	recovery := options.NewDeployOptions()
-	recovery.Config = options.DefaultDeployConfigPath
-	if err := recovery.Complete(); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(recovery.ServerIPs, cfg.ServerIPs) || !recovery.Agents.Exists("192.0.2.11") ||
-		recovery.EtcdConfig.DataDir != "/data/kc-etcd" || recovery.SSHConfig.PkFile != "" ||
-		recovery.SSHConfig.PrivateKey != "" {
-		t.Fatalf("unexpected recovery configuration for %s", input)
-	}
-}
-
-func TestRunDeployRequiresRecoveryFileBeforeWritingCertificates(t *testing.T) {
-	dir := t.TempDir()
-	oldHome, oldPath := options.HomeDIR, options.DefaultDeployConfigPath
-	options.HomeDIR = dir
-	options.DefaultDeployConfigPath = filepath.Join(dir, "blocking-file", options.DefaultDeployConfig)
-	t.Cleanup(func() { options.HomeDIR, options.DefaultDeployConfigPath = oldHome, oldPath })
-	if err := os.WriteFile(filepath.Dir(options.DefaultDeployConfigPath), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	d := NewDeployOptions(options.IOStreams{})
-	if err := d.RunDeploy(); err == nil || !strings.Contains(err.Error(), "save deployment recovery config") {
-		t.Fatalf("RunDeploy() error = %v, want recovery config write error", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, options.DefaultPath)); !os.IsNotExist(err) {
-		t.Fatalf("deployment created files before saving the recovery config: %v", err)
 	}
 }
 
@@ -936,7 +785,7 @@ func TestPortChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.aio = true
-	c := d.deployConfig
+	c := d.deployment
 	c.PackageRegistry = "example.com/kc"
 	c.ServerIPs = []string{"192.0.2.1"}
 	agent := options.Metadata{AgentLogPort: c.ConsolePort}
@@ -986,9 +835,9 @@ func TestServerYAML(t *testing.T) {
 }
 func TestPreRunRejectsExistingEtcd(t *testing.T) {
 	d := NewDeployOptions(options.IOStreams{})
-	d.deployConfig.ServerIPs = []string{"127.0.0.1"}
-	d.deployConfig.EtcdConfig.DataDir = t.TempDir()
-	if err := os.Mkdir(d.deployConfig.EtcdConfig.DataDir+"/member", 0700); err != nil {
+	d.deployment.ServerIPs = []string{"127.0.0.1"}
+	d.deployment.EtcdConfig.DataDir = t.TempDir()
+	if err := os.Mkdir(d.deployment.EtcdConfig.DataDir+"/member", 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.preRun(); err == nil || !strings.Contains(err.Error(), "refusing to bootstrap") {
@@ -1001,7 +850,7 @@ func TestAgentIdentityValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.aio = true
-	c := d.deployConfig
+	c := d.deployment
 	c.PackageRegistry = "example.com/kc"
 	c.ServerIPs = []string{"192.0.2.1"}
 	c.Agents = options.Agents{"192.0.2.2": {AgentID: "shared"}, "192.0.2.3": {AgentID: "shared"}}
@@ -1042,4 +891,22 @@ func TestDeploymentStageReportsJournal(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "journalctl -u kc-agent") {
 		t.Fatal(err)
 	}
+}
+
+func TestMissingPlatformDefaultsNeverReadsOldInstallRecord(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/core.kubeclipper.io/v1/configmaps/kubeclipper-config" {
+			t.Errorf("unexpected fallback request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		if _, writeErr := w.Write([]byte(`{"status":"Failure","reason":"NotFound","code":404}`)); writeErr != nil {
+			t.Error(writeErr)
+		}
+	}))
+	defer srv.Close()
+	cli, err := kc.NewClientWithOpts(kc.WithEndpoint(srv.URL))
+	require.NoError(t, err)
+	_, err = LoadInventory(context.Background(), cli)
+	require.Error(t, err)
 }

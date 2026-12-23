@@ -32,13 +32,13 @@ func TestBuiltinViewerCannotReadDeploymentCredentials(t *testing.T) {
 		role, verb, resource, name string
 		allowed                    bool
 	}{
-		{"platform-view", "get", "configmaps", "deploy-config", false},
+		{"platform-view", "get", "configmaps", "kubeclipper-config", false},
 		{"platform-view", "list", "configmaps", "", false},
 		{"platform-view", "watch", "configmaps", "", false},
 		{"platform-view", "list", "clusters", "", true},
 		{"platform-view", "list", "registries", "", true},
-		{"platform-admin", "get", "configmaps", "deploy-config", true},
-		{"platform-admin", "update", "configmaps", "deploy-config", true},
+		{"platform-admin", "get", "configmaps", "kubeclipper-config", true},
+		{"platform-admin", "update", "configmaps", "kubeclipper-config", true},
 	} {
 		decision, _, err := auth.Authorize(context.Background(), &authorizer.AttributesRecord{User: &user.DefaultInfo{Name: test.role}, Verb: test.verb, APIGroup: "core.kubeclipper.io", Resource: test.resource, Name: test.name, ResourceRequest: true})
 		if err != nil || (decision == authorizer.DecisionAllow) != test.allowed {

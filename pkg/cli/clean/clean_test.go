@@ -28,32 +28,40 @@ import (
 	"sync"
 	"testing"
 
+	"gopkg.in/yaml.v2"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/utils/sshutils"
 )
 
-func useTemporaryDeployConfig(t *testing.T, data string) string {
+func cleanFixture(t *testing.T, data string) *CleanOptions {
 	t.Helper()
-	originalPath := options.DefaultDeployConfigPath
-	options.DefaultDeployConfigPath = filepath.Join(t.TempDir(), options.DefaultDeployConfig)
-	t.Cleanup(func() { options.DefaultDeployConfigPath = originalPath })
-	if err := os.WriteFile(options.DefaultDeployConfigPath, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	cfg, ssh := options.DefaultConfigPath, options.DefaultSSHPath
+	options.DefaultConfigPath = filepath.Join(dir, options.DefaultConfig)
+	options.DefaultSSHPath = filepath.Join(dir, "ssh.yaml")
+	t.Cleanup(func() { options.DefaultConfigPath, options.DefaultSSHPath = cfg, ssh })
+	require.NoError(t, os.WriteFile(options.DefaultConfigPath, []byte("client"), 0600))
 	if strings.Contains(data, "192.0.2.11") {
-		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(options.DefaultDeployConfigPath), "ssh.yaml"), []byte("defaults: {privateKey: /test/key}\n"), 0600))
+		require.NoError(t, os.WriteFile(options.DefaultSSHPath, []byte("defaults: {privateKey: /test/key}\n"), 0600))
 	}
-	return options.DefaultDeployConfigPath
+	c := NewCleanOptions(options.IOStreams{})
+	require.NoError(t, yaml.Unmarshal([]byte(data), c.deployment))
+	c.cleanAll = true
+	return c
 }
 
-const multiNodeConfig = `serverIPs:
+const multiNodeConfig = `serverIDs: {"192.0.2.10": server-one}
+serverIPs:
   - 192.0.2.10
 agents:
   192.0.2.10:
+    agentID: agent-one
     region: default
   192.0.2.11:
+    agentID: agent-one
     region: default
 tempDir: /var/tmp/kc-install
 etcd:
@@ -62,19 +70,14 @@ opLog:
   dir: /srv/kc-log
 `
 
-func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
-	defaultConfig := useTemporaryDeployConfig(t, "other deployment")
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(defaultConfig), "ssh.yaml"), []byte("defaults: {privateKey: /test/key}\n"), 0600))
-	explicitConfig := filepath.Join(t.TempDir(), "explicit.yaml")
-	if err := os.WriteFile(explicitConfig, []byte(multiNodeConfig), 0600); err != nil {
-		t.Fatal(err)
-	}
-	c := NewCleanOptions(options.IOStreams{})
-	c.force, c.cleanAll, c.explicitDeployConfig = true, true, true
-	c.deployConfig.Config = explicitConfig
+func TestCleanTargetsEachRoleOnce(t *testing.T) {
+	c := cleanFixture(t, multiNodeConfig)
 	var mu sync.Mutex
 	commands := map[string][]string{}
 	c.runCommand = func(_ *sshutils.SSH, host, command string) (sshutils.Result, error) {
+		if strings.HasPrefix(command, "cat /etc/kubeclipper-") {
+			return sshutils.Result{Stdout: "serverID: server-one\nagentID: agent-one\n"}, nil
+		}
 		mu.Lock()
 		commands[host] = append(commands[host], command)
 		mu.Unlock()
@@ -84,7 +87,7 @@ func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 		return sshutils.Result{Stdout: "0\n"}, nil
 	}
 
-	if err := c.Complete(); err != nil {
+	if err := c.prepareTargets(); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.RunClean(); err != nil {
@@ -105,27 +108,24 @@ func TestCleanExplicitConfigTargetsEachRoleOnce(t *testing.T) {
 	require.Contains(t, combined[5], " true etcd etcdctl etcdutl caddy")
 	require.Contains(t, agent[2], " true etcd etcdctl etcdutl caddy")
 	require.Equal(t, "rm -rf -- '/srv/kc-log'", agent[3])
-	for file, want := range map[string]string{defaultConfig: "other deployment", explicitConfig: multiNodeConfig} {
-		if got, err := os.ReadFile(file); err != nil || string(got) != want {
-			t.Errorf("configuration %s changed, read error: %v", file, err)
-		}
-	}
 }
 
-func TestCleanPartialFailureKeepsRecoveryConfig(t *testing.T) {
-	recovery := useTemporaryDeployConfig(t, multiNodeConfig)
-	unrelated := filepath.Join(filepath.Dir(recovery), "other.yaml")
+//nolint:gocyclo // Keep the ordered scenario and its assertions together.
+func TestCleanPartialFailureKeepsClientConfig(t *testing.T) {
+	c := cleanFixture(t, multiNodeConfig)
+	clientFile := options.DefaultConfigPath
+	unrelated := filepath.Join(filepath.Dir(clientFile), "other.yaml")
 	if err := os.WriteFile(unrelated, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	c := NewCleanOptions(options.IOStreams{})
-	c.force, c.cleanAll = true, true
-	c.deployConfig.Config = recovery
 	var mu sync.Mutex
 	cleaned := map[string]bool{}
 	unreachable := true
 	c.runCommand = func(_ *sshutils.SSH, host, command string) (sshutils.Result, error) {
+		if strings.HasPrefix(command, "cat /etc/kubeclipper-") {
+			return sshutils.Result{Stdout: "serverID: server-one\nagentID: agent-one\n"}, nil
+		}
 		if unreachable && host == "192.0.2.11" {
 			return sshutils.Result{}, errors.New("connection refused")
 		}
@@ -136,7 +136,7 @@ func TestCleanPartialFailureKeepsRecoveryConfig(t *testing.T) {
 		}
 		return sshutils.Result{Stdout: "0\n"}, nil
 	}
-	if err := c.Complete(); err != nil {
+	if err := c.prepareTargets(); err != nil {
 		t.Fatal(err)
 	}
 	err := c.RunClean()
@@ -146,15 +146,15 @@ func TestCleanPartialFailureKeepsRecoveryConfig(t *testing.T) {
 	if len(cleaned) != 0 {
 		t.Fatalf("unexpected initial results: %v", cleaned)
 	}
-	if _, err := os.Stat(recovery); err != nil {
-		t.Fatalf("recovery config unavailable after failure: %v", err)
+	if _, err := os.Stat(clientFile); err != nil {
+		t.Fatalf("client config unavailable after failure: %v", err)
 	}
 	unreachable = false
 	if err := c.RunClean(); err != nil || !cleaned["192.0.2.11"] || !cleaned["192.0.2.10"] {
 		t.Fatalf("retry results: %v, %v", cleaned, err)
 	}
-	if _, err := os.Stat(recovery); !os.IsNotExist(err) {
-		t.Errorf("recovery config remains after successful cleanup: %v", err)
+	if _, err := os.Stat(clientFile); !os.IsNotExist(err) {
+		t.Errorf("client config remains after successful cleanup: %v", err)
 	}
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Errorf("unrelated config was lost: %v", err)
@@ -162,12 +162,12 @@ func TestCleanPartialFailureKeepsRecoveryConfig(t *testing.T) {
 }
 
 func TestCleanBeforePackageInstallationPreservesDataDirs(t *testing.T) {
-	input := useTemporaryDeployConfig(t, multiNodeConfig)
-	c := NewCleanOptions(options.IOStreams{})
-	c.force, c.cleanAll, c.explicitDeployConfig = true, true, true
-	c.deployConfig.Config = input
+	c := cleanFixture(t, multiNodeConfig)
 	var removed string
 	c.runCommand = func(_ *sshutils.SSH, host, command string) (sshutils.Result, error) {
+		if strings.HasPrefix(command, "cat /etc/kubeclipper-") {
+			return sshutils.Result{Stdout: "serverID: server-one\nagentID: agent-one\n"}, nil
+		}
 		if command == "id -u" {
 			return sshutils.Result{Stdout: "0\n"}, nil
 		}
@@ -177,7 +177,7 @@ func TestCleanBeforePackageInstallationPreservesDataDirs(t *testing.T) {
 		return sshutils.Result{}, nil
 	}
 
-	require.NoError(t, c.Complete())
+	require.NoError(t, c.prepareTargets())
 	require.NoError(t, c.RunClean())
 	require.Contains(t, removed, options.DefaultKcServerConfigPath)
 	require.Contains(t, removed, options.DefaultKcAgentConfigPath)
@@ -238,7 +238,7 @@ func TestRemovePackageBinaries(t *testing.T) {
 }
 
 func TestCleanNodeFailureReportsStep(t *testing.T) {
-	recovery := useTemporaryDeployConfig(t, "serverIPs: [127.0.0.1]\n")
+	const data = "serverIPs: [127.0.0.1]\nserverIDs: {127.0.0.1: server-one}\n"
 	for _, test := range []struct {
 		name     string
 		match    string
@@ -251,11 +251,12 @@ func TestCleanNodeFailureReportsStep(t *testing.T) {
 		{"failed reload", "systemctl daemon-reload", "reload systemd", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			c := NewCleanOptions(options.IOStreams{})
-			c.force, c.cleanAll = true, true
-			c.deployConfig.Config = recovery
+			c := cleanFixture(t, data)
 			removed := false
 			c.runCommand = func(_ *sshutils.SSH, _, command string) (sshutils.Result, error) {
+				if strings.HasPrefix(command, "cat /etc/kubeclipper-") {
+					return sshutils.Result{Stdout: "serverID: server-one\nagentID: agent-one\n"}, nil
+				}
 				if strings.Contains(command, test.match) {
 					return sshutils.Result{ExitCode: 1, Stderr: "operation failed"}, nil
 				}
@@ -265,7 +266,7 @@ func TestCleanNodeFailureReportsStep(t *testing.T) {
 				removed = removed || strings.HasPrefix(command, "rm -rf -- '/usr/local/bin/kubeclipper-server'")
 				return sshutils.Result{Stdout: "0\n"}, nil
 			}
-			if err := c.Complete(); err != nil {
+			if err := c.prepareTargets(); err != nil {
 				t.Fatal(err)
 			}
 			if err := c.RunClean(); err == nil || !strings.Contains(err.Error(), "127.0.0.1, "+test.wantStep) {
@@ -276,9 +277,16 @@ func TestCleanNodeFailureReportsStep(t *testing.T) {
 			}
 		})
 	}
-	if _, err := os.Stat(recovery); err != nil {
-		t.Fatalf("recovery config unavailable after failure: %v", err)
-	}
+}
+
+func TestCleanRequiresPlatform(t *testing.T) {
+	cmd := NewCmdClean(options.IOStreams{})
+	require.Nil(t, cmd.Flags().Lookup("force"))
+	require.Nil(t, cmd.Flags().Lookup("recovery-file"))
+	cmd.SetArgs([]string{"--all", "--config", filepath.Join(t.TempDir(), "missing")})
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	require.Error(t, cmd.Execute())
 }
 
 func TestCleanValidatesTargetsBeforeRunning(t *testing.T) {
@@ -286,47 +294,40 @@ func TestCleanValidatesTargetsBeforeRunning(t *testing.T) {
 		name, data, want string
 	}{
 		{"no nodes", "{}", "no target nodes"},
-		{"no SSH credentials", "serverIPs: [192.0.2.10]\n", "requires SSH credentials"},
+		{"missing identity", "serverIPs: [192.0.2.10]\n", "missing server ID"},
+		{"no SSH credentials", "serverIPs: [192.0.2.10]\nserverIDs: {192.0.2.10: server-one}\n", "requires SSH credentials"},
 		{"shared directory", strings.Replace(multiNodeConfig, "/srv/kc-etcd", "/var/lib", 1), "unsafe etcd.dataDir"},
 		{"relative directory", strings.Replace(multiNodeConfig, "/srv/kc-log", "kc-log", 1), "unsafe opLog.dir"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			input := useTemporaryDeployConfig(t, test.data)
-			cmd := NewCmdClean(options.IOStreams{})
-			cmd.SilenceUsage, cmd.SilenceErrors = true, true
-			cmd.SetArgs([]string{"--all", "--force", "--deploy-config", input})
-			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("clean error = %v, want %s", err, test.want)
-			}
-			cmd.SetArgs([]string{"--all", "--force", "--deploy-config", input + ".missing"})
-			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "read local deploy config") {
-				t.Fatalf("clean error = %v, want missing deploy config", err)
-			}
+			c := cleanFixture(t, test.data)
+			err := c.prepareTargets()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), test.want)
 		})
 	}
 }
 
-func TestCleanWithoutAllOnlyChecksSudo(t *testing.T) {
-	const data = "serverIPs: [127.0.0.1]\n"
-	input := useTemporaryDeployConfig(t, data)
-	c := NewCleanOptions(options.IOStreams{})
-	c.force = true
-	c.deployConfig.Config = input
+func TestCleanWithoutAllOnlyChecksSudoAndIdentity(t *testing.T) {
+	const data = "serverIPs: [127.0.0.1]\nserverIDs: {127.0.0.1: server-one}\n"
+	c := cleanFixture(t, data)
+	c.cleanAll = false
 	c.runCommand = func(_ *sshutils.SSH, _, command string) (sshutils.Result, error) {
+		if strings.HasPrefix(command, "cat /etc/kubeclipper-") {
+			return sshutils.Result{Stdout: "serverID: server-one\nagentID: agent-one\n"}, nil
+		}
 		if command != "id -u" {
 			return sshutils.Result{}, errors.New("unexpected command: " + command)
 		}
 		return sshutils.Result{Stdout: "0\n"}, nil
 	}
-	if err := c.Complete(); err != nil {
+	if err := c.prepareTargets(); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.RunClean(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(input); err != nil || string(got) != data {
-		t.Errorf("precheck changed deployment config, read error: %v", err)
-	}
+	require.FileExists(t, options.DefaultConfigPath)
 }
 
 func TestShellArgPreservesLiteralPath(t *testing.T) {

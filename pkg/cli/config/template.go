@@ -104,7 +104,7 @@ const EtcdConfigTmpl = `name: {{printf "%q" .NodeName}}
 data-dir: {{printf "%q" .DataDIR}}
 initial-cluster: {{printf "%q" .InitialCluster}}
 initial-cluster-token: kc-etcd-cluster
-initial-cluster-state: new
+initial-cluster-state: {{.ClusterState}}
 listen-client-urls: {{printf "%q" .ClientURLs}}
 advertise-client-urls: "https://{{.AdvertiseAddress}}"
 listen-peer-urls: {{printf "%q" .PeerURLs}}
@@ -187,7 +187,8 @@ KillMode=control-group
 [Install]
 WantedBy=multi-user.target`
 
-const KcServerConfigTmpl = `generic:
+const KcServerConfigTmpl = `{{if .ServerID}}serverID: {{printf "%q" .ServerID}}
+{{end}}generic:
   bindAddress: {{.ServerAddress}}
 {{- if .TLS }}
   insecurePort: 0
@@ -268,6 +269,8 @@ log:
   useLocalTime: true
 apiServer:
   endpoint: {{.APIServerEndpoint}}
+  endpoints:{{range .APIServerEndpoints}}
+  - {{printf "%q" .}}{{end}}
   caFile: {{.APIServerCAFile}}
   certFile: {{.AgentCertFile}}
   keyFile: {{.AgentKeyFile}}

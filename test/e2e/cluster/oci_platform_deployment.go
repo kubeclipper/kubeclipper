@@ -15,6 +15,7 @@ import (
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
 
+	fixtureyaml "gopkg.in/yaml.v2"
 	kubev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -23,7 +24,6 @@ import (
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	cliconfig "github.com/kubeclipper/kubeclipper/pkg/cli/config"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/deploy"
-	"github.com/kubeclipper/kubeclipper/pkg/cli/join"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
 	apierror "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
@@ -35,6 +35,16 @@ import (
 )
 
 const ociCleanPlatform = `for u in kc-agent kc-server kc-etcd kc-console; do test "$(systemctl show -p LoadState --value "$u")" = not-found || exit 1; done; ! systemctl is-active --quiet kubelet`
+
+const (
+	platformYes     = "-y"
+	deployBudget    = 15 * time.Minute
+	joinBudget      = 7 * time.Minute
+	haDeployBudget  = 25 * time.Minute
+	sshDeployBudget = 16 * time.Minute
+	privateDirMode  = 0700
+	privateFileMode = 0600
+)
 
 var _ = ginkgo.Describe("[Serial] OCI platform deployment", func() {
 	ginkgo.It("[OCI-PlatformDeployAIO] [1.2-02, 1.2-05, 1.3-01, 1.3-04, 1.3-05] checks deploy preflight, co-locates a Server and Agent, rejects redeployment, and joins an independent Worker", func() {
@@ -56,7 +66,14 @@ type ociPreviousPlatform struct {
 	agentIDs []string
 }
 
-func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode string, previous *ociPreviousPlatform, release *ociReleaseLifecycle) *ociPreviousPlatform {
+//nolint:gocyclo,funlen // Keep the ordered scenario and its assertions together.
+func checkOCIPlatformDeployment(
+	configVar, joinIP string,
+	aio bool,
+	cleanMode string,
+	previous *ociPreviousPlatform,
+	release *ociReleaseLifecycle,
+) *ociPreviousPlatform {
 	Expect(os.Getenv("KC_E2E_DISPOSABLE_PLATFORM")).To(Equal("1"), "this spec provisions dedicated clean hosts")
 	configPath := os.Getenv(configVar)
 	Expect(configPath).To(BeAnExistingFile(), "assign a disposable fixture via %s", configVar)
@@ -64,8 +81,8 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	Expect(err).NotTo(HaveOccurred())
 	data, err := os.ReadFile(configPath)
 	Expect(err).NotTo(HaveOccurred())
-	input := options.DeployConfig{Config: configPath}
-	Expect(input.Complete()).To(Succeed())
+	input := options.NewDeployOptions()
+	Expect(fixtureyaml.Unmarshal(data, input)).To(Succeed()) //nolint:gosec // Trusted deployment fixture selected by the test runner.
 	Expect(input.ServerIPs).To(HaveLen(1))
 	Expect(input.PackageRegistry).NotTo(BeEmpty())
 	Expect(input.SSHConfig).NotTo(BeNil())
@@ -100,9 +117,6 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	home, err := os.MkdirTemp("", "kc-e2e-platform-")
 	Expect(err).NotTo(HaveOccurred())
 	defer os.RemoveAll(home)
-	// Deploy writes the generated settings back to the file passed on the CLI.
-	deployPath := filepath.Join(home, "deploy.yaml")
-	Expect(os.WriteFile(deployPath, data, 0600)).To(Succeed())
 	runCLI := func(budget time.Duration, extraEnv []string, args ...string) (string, error) {
 		call, done := context.WithTimeout(ctx, budget)
 		defer done()
@@ -130,10 +144,10 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	}
 
 	if aio && cleanMode == "" {
-		checkOCIPlatformPreflight(ctx, runCLI, input, data, home)
+		checkOCIPlatformPreflight(ctx, runCLI, input, home)
 	}
 	ginkgo.By("Deploying the candidate on clean hosts and comparing the platform API and host service layout")
-	_, err = runCLI(15*time.Minute, nil, "deploy", "--deploy-config", deployPath, "-y")
+	_, err = runCLI(deployBudget, nil, platformDeployArgs(input, home)...)
 	Expect(err).NotTo(HaveOccurred(), "kcctl deploy failed")
 	cfg, err := cliconfig.TryLoadFromFile(filepath.Join(home, ".kc", "config"))
 	Expect(err).NotTo(HaveOccurred())
@@ -146,7 +160,7 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 		Expect(candidate.GitVersion).To(Equal(release.manifest.BootstrapArtifact("kubeclipper").Component.Version))
 	}
 	Expect(client.Healthz(ctx)).To(Succeed())
-	baseline, err := deploy.GetDeployConfig(ctx, client, false)
+	baseline, err := deploy.LoadInventory(ctx, client)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(baseline.ServerIPs).To(Equal(input.ServerIPs))
 	Expect(baseline.Agents.ListIP()).To(ConsistOf(input.Agents.ListIP()))
@@ -195,9 +209,11 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 			const mainPIDs = "systemctl show --property=MainPID --value kc-server kc-etcd kc-agent"
 			before := runOCIHostCommand(ctx, server, mainPIDs)
 			Expect(before).To(MatchRegexp(`^[1-9][0-9]*\n+[1-9][0-9]*\n+[1-9][0-9]*$`))
-			output, err := runCLI(3*time.Minute, nil, "deploy", "--deploy-config", deployPath, "-y")
-			Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
-			Expect(strings.Contains(output, "clean old environment before deploying")).To(BeTrue(), "precheck must report the already deployed platform")
+			output, stepErr := runCLI(3*time.Minute, nil, platformDeployArgs(input, home)...)
+			Expect(stepErr).To(BeAssignableToTypeOf(&exec.ExitError{}))
+			Expect(
+				strings.Contains(output, "clean old environment before deploying"),
+			).To(BeTrue(), "precheck must report the already deployed platform")
 			Expect(runOCIHostCommand(ctx, server, mainPIDs)).To(Equal(before))
 			Expect(client.Healthz(ctx)).To(Succeed())
 			unchanged, err := client.DescribeConfigMap(ctx, marker)
@@ -212,19 +228,12 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 		registered, err := client.ListNodes(ctx, kc.Queries{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(registered.Items).To(HaveLen(1))
-		joinPath := filepath.Join(home, "join.yaml")
-		joinData, err := yaml.Marshal(join.JoinConfig{
-			Agents:       options.Agents{joinIP: {Region: baseline.DefaultRegion}},
-			IPDetect:     baseline.IPDetect,
-			NodeIPDetect: baseline.NodeIPDetect,
-			SSHConfig:    input.SSHConfig,
-		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(os.WriteFile(joinPath, joinData, 0600)).To(Succeed())
-		output, err := runCLI(7*time.Minute, nil, "join", "--join-config", joinPath, "-y")
+		args := append([]string{"join", "-y"}, platformAgentArgs(joinIP, options.Metadata{})...)
+		args = append(args, platformSSHArgs(input, home)...)
+		output, err := runCLI(joinBudget, nil, args...)
 		Expect(err).NotTo(HaveOccurred(), "kcctl join failed")
 		Expect(strings.Contains(output, "agent node join completed")).To(BeTrue())
-		after, err := deploy.GetDeployConfig(ctx, client, false)
+		after, err := deploy.LoadInventory(ctx, client)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.Agents[server]).To(Equal(baseline.Agents[server]))
 		Expect(after.ServerIPs).To(Equal(baseline.ServerIPs))
@@ -262,7 +271,7 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 	request.Name = marker
 	request.KubernetesVersion = version
 	request.Etcd.DataDir = kubeadm.EtcdDefaultDataDir
-	request.ImageRegistry = baseline.DefaultImageRegistry
+	request.ImageRegistry = "" // Resolve the platform Registry at admission.
 	if detection := os.Getenv("KC_E2E_CALICO_IPV4_DETECTION"); detection != "" {
 		request.CNI.Calico.IPv4AutoDetection = detection
 	}
@@ -350,7 +359,7 @@ func checkOCIPlatformDeployment(configVar, joinIP string, aio bool, cleanMode st
 }
 
 func checkOCIPlatformPreflight(ctx context.Context, runCLI ociPlatformCLI,
-	input options.DeployConfig, original []byte, home string) {
+	input *options.Deployment, home string) {
 	server := input.ServerIPs[0]
 	reject := func(env []string, args []string, diagnostics ...string) {
 		output, err := runCLI(time.Minute, env, args...)
@@ -363,17 +372,13 @@ func checkOCIPlatformPreflight(ctx context.Context, runCLI ociPlatformCLI,
 	}
 
 	ginkgo.By("Rejecting a reachable OCI registry with no bootstrap package")
-	// Preflight writes resolved settings before checking the hosts. Use a
-	// separate copy for each negative attempt so its changes do not leak.
-	missingPath := filepath.Join(home, "missing-bootstrap.yaml")
-	Expect(os.WriteFile(missingPath, original, 0600)).To(Succeed())
 	registry, err := deliveryregistry.Resolve(input.PackageRegistry)
 	Expect(err).NotTo(HaveOccurred())
 	registry.Registry += "/precheck-" + string(uuid.NewUUID())[:12]
 	registryPath := filepath.Join(home, "missing-bootstrap.json")
 	Expect(deliveryregistry.Write(registryPath, registry)).To(Succeed())
 	reject([]string{deliveryregistry.ConfigPathEnv + "=" + registryPath},
-		[]string{"deploy", "--deploy-config", missingPath, "--package-registry", registry.Registry, "-y"},
+		append(platformDeployArgs(input, home), "--package-registry", registry.Registry),
 		"PACKAGE-REGISTRY PRECHECK FAILED", registry.Registry+"/package-kubeclipper:", "404")
 
 	ginkgo.By("Identifying the unreachable SSH endpoint on the same Server")
@@ -381,21 +386,10 @@ func checkOCIPlatformPreflight(ctx context.Context, runCLI ociPlatformCLI,
 	port, err := strconv.Atoi(freePort)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(port).NotTo(Equal(input.SSHConfig.Port))
-	var config map[string]any
-	Expect(yaml.Unmarshal(original, &config)).To(Succeed())
-	ssh, ok := config["ssh"].(map[string]any)
-	Expect(ok).To(BeTrue(), "deploy fixture must contain an SSH mapping")
-	ssh["port"] = port
-	unreachable, err := yaml.Marshal(config)
-	Expect(err).NotTo(HaveOccurred())
-	sshPath := filepath.Join(home, "unreachable-ssh.yaml")
-	Expect(os.WriteFile(sshPath, unreachable, 0600)).To(Succeed())
-	reject(nil, []string{"deploy", "--deploy-config", sshPath, "-y"},
+	reject(nil, append(platformDeployArgs(input, home), "--ssh-port", freePort),
 		"check sudo", net.JoinHostPort(server, freePort))
 
 	ginkgo.By("Reporting a busy platform port and releasing it before deployment")
-	busyPath := filepath.Join(home, "busy-port.yaml")
-	Expect(os.WriteFile(busyPath, original, 0600)).To(Succeed())
 	serverPort := input.ServerPort
 	if serverPort == 0 {
 		serverPort = options.NewDeployOptions().ServerPort
@@ -412,8 +406,101 @@ func checkOCIPlatformPreflight(ctx context.Context, runCLI ociPlatformCLI,
 		Eventually(func() string {
 			return runOCIHostCommand(ctx, server, probe)
 		}, 15*time.Second, time.Second).Should(ContainSubstring("python3"))
-		reject(nil, []string{"deploy", "--deploy-config", busyPath, "-y"},
+		reject(nil, platformDeployArgs(input, home),
 			fmt.Sprintf("port %d is already in use, required by kc-server", serverPort), server)
 	}()
 	Expect(runOCIHostCommand(ctx, server, probe)).To(BeEmpty())
+}
+
+// The test harness owns the fixture. kcctl receives only command arguments.
+// Keep SSH passwords out of argv and command diagnostics.
+func platformDeployArgs(d *options.Deployment, home string) []string {
+	args := []string{
+		"deploy",
+		platformYes,
+		"--server",
+		strings.Join(d.ServerIPs, ","),
+		"--package-registry",
+		d.PackageRegistry,
+		fmt.Sprintf("--tls=%t", d.TLS),
+	}
+	add := func(key, value string) {
+		if value != "" {
+			args = append(args, "--"+key, value)
+		}
+	}
+	num := func(key string, n int) {
+		if n > 0 {
+			add(key, strconv.Itoa(n))
+		}
+	}
+	add("region", d.DefaultRegion)
+	add("temp-dir", d.TempDir)
+	add("ip-detect", d.IPDetect)
+	add("node-ip-detect", d.NodeIPDetect)
+	add("calico-ip-detect", d.CalicoIPDetect)
+	num("server-port", d.ServerPort)
+	num("console-port", d.ConsolePort)
+	if e := d.EtcdConfig; e != nil {
+		num("etcd-port", e.ClientPort)
+		num("etcd-peer-port", e.PeerPort)
+		num("etcd-metric-port", e.MetricsPort)
+		add("etcd-data-dir", e.DataDir)
+	}
+	if d.OpLog != nil {
+		add("oplog-dir", d.OpLog.Dir)
+		num("oplog-threshold", d.OpLog.Threshold)
+	}
+	if d.KCServerHealthCheckTimeout > 0 {
+		add("kc-server-health-check-timeout", d.KCServerHealthCheckTimeout.String())
+	}
+	if d.EtcdHealthCheckTimeout > 0 {
+		add("etcd-health-check-timeout", d.EtcdHealthCheckTimeout.String())
+	}
+	hosts := d.Agents.ListIP()
+	slices.Sort(hosts)
+	for _, ip := range hosts {
+		args = append(args, platformAgentArgs(ip, d.Agents[ip])...)
+	}
+	return append(args, platformSSHArgs(d, home)...)
+}
+
+func platformAgentArgs(ip string, m options.Metadata) []string {
+	spec := ip
+	if m.Region != "" {
+		spec = m.Region + ":" + ip
+	}
+	args := []string{"--agent", spec}
+	if m.FloatIP != "" {
+		args = append(args, "--float-ip", ip+":"+m.FloatIP)
+	}
+	if m.AgentLogPort > 0 {
+		args = append(args, "--agent-log-port", net.JoinHostPort(ip, strconv.Itoa(m.AgentLogPort)))
+	}
+	return args
+}
+
+func platformSSHArgs(d *options.Deployment, home string) []string {
+	var args []string
+	if s := d.SSHConfig; s != nil {
+		if s.User != "" {
+			args = append(args, "--ssh-user", s.User)
+		}
+		if s.Port > 0 {
+			args = append(args, "--ssh-port", strconv.Itoa(s.Port))
+		}
+		if s.PkFile != "" {
+			args = append(args, "--ssh-key-file", s.PkFile)
+		}
+		if s.Password != "" {
+			dir := filepath.Join(home, ".kc")
+			Expect(os.MkdirAll(dir, privateDirMode)).To(Succeed())
+			path := filepath.Join(dir, "test-password")
+			Expect(os.WriteFile(path, []byte(s.Password), privateFileMode)).To(Succeed())
+			data, err := yaml.Marshal(map[string]any{"defaults": map[string]string{"passwordFile": path}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(filepath.Join(dir, "ssh.yaml"), data, privateFileMode)).To(Succeed())
+		}
+	}
+	return args
 }
