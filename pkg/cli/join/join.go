@@ -307,7 +307,8 @@ func (c *JoinOptions) agentNodeFiles(node string, metadata options.Metadata, ver
 }
 
 func (c *JoinOptions) enableAgent(node string, metadata options.Metadata) error {
-	started := time.Now()
+	// The API reports Agent heartbeats with second precision.
+	started := time.Now().Truncate(time.Second)
 	if err := deploy.StartAgent(c.sshConfig, node, metadata, c.deployment.KCServerHealthCheckTimeout); err != nil {
 		return err
 	}

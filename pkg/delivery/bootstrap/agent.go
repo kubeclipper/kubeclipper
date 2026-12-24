@@ -118,11 +118,13 @@ func ReserveAgent(ssh *sshutils.SSH, host string) (func(), error) {
 // ReserveHost serializes SSH operations on one host across management machines.
 func ReserveHost(ssh *sshutils.SSH, host, lock string) (func(), error) {
 	lock = sshutils.ShellArg(lock)
-	if err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, "mkdir -m 700 "+lock)); err != nil {
+	// Use shell noclobber for exclusive creation. Some mkdir implementations
+	// report success when a concurrent caller creates the directory first.
+	if err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, "umask 077 && set -C && : > "+lock)); err != nil {
 		return nil, fmt.Errorf("cannot reserve %s; check for a running operation or stale %s: %w", host, lock, err)
 	}
 	return func() {
-		if err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, "rmdir "+lock)); err != nil {
+		if err := sshutils.DefaultWalk(sshutils.SSHCmdWithSudo(ssh, host, "rm -- "+lock)); err != nil {
 			logger.Warnf("Failed to release reservation on %s: %v", host, err)
 		}
 	}, nil
