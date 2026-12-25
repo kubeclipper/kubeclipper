@@ -842,7 +842,7 @@ func (h *handler) DisableUser(req *restful.Request, resp *restful.Response) {
 
 func (h *handler) changeUserState(req *restful.Request, resp *restful.Response, enable bool) {
 	name := req.PathParameter(query.ParameterName)
-	user, err := h.iamOperator.GetUserEx(req.Request.Context(), name, "0", false, false)
+	user, err := h.iamOperator.GetUser(req.Request.Context(), name)
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			logger.Warnf("user %s not exist", user)

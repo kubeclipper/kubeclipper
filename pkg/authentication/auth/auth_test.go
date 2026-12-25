@@ -19,7 +19,7 @@
 package auth
 
 import (
-	"fmt"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -30,53 +30,26 @@ import (
 	authuser "k8s.io/apiserver/pkg/authentication/user"
 
 	iammock "github.com/kubeclipper/kubeclipper/pkg/models/iam/mock"
+	"github.com/kubeclipper/kubeclipper/pkg/query"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/iam/v1"
 )
-
-func setupIAMMock(iamMockOpera *iammock.MockOperator) {
-	state := v1.UserActive
-	pwd, _ := hashutil.EncryptPassword("testPWD")
-	fmt.Println(pwd)
-	iamMockOpera.EXPECT().ListUsers(gomock.Any(), gomock.Any()).Return(
-		&v1.UserList{
-			TypeMeta: metav1.TypeMeta{},
-			ListMeta: metav1.ListMeta{},
-			Items: []v1.User{
-				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "testName",
-					},
-					Spec: v1.UserSpec{
-						EncryptedPassword: pwd,
-					},
-					Status: v1.UserStatus{
-						State: &state,
-					},
-				},
-			},
-		},
-		nil).AnyTimes()
-	iamMockOpera.EXPECT().GetUserEx(gomock.Any(), gomock.Any(), gomock.Eq("0"), gomock.Any(), gomock.Any()).Return(
-		&v1.User{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "testName",
-			},
-			Spec: v1.UserSpec{
-				EncryptedPassword: pwd,
-			},
-			Status: v1.UserStatus{
-				State: &state,
-			},
-		},
-		nil).AnyTimes()
-}
 
 func Test_passwordAuthenticator_Authenticate(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	iamMockOpera := iammock.NewMockOperator(ctrl)
-	setupIAMMock(iamMockOpera)
+	state := v1.UserActive
+	pwd, err := hashutil.EncryptPassword("testPWD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &v1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "testName"},
+		Spec:       v1.UserSpec{EncryptedPassword: pwd},
+		Status:     v1.UserStatus{State: &state},
+	}
+	iamMockOpera.EXPECT().GetUser(gomock.Any(), user.Name).Return(user, nil)
 
 	pwdAuth := &passwordAuthenticator{
 		iamOperator: iamMockOpera,
@@ -135,5 +108,17 @@ func Test_passwordAuthenticator_Authenticate(t *testing.T) {
 				t.Errorf(" Authenticate() got1 = %v, want %v", got1, tt.want1)
 			}
 		})
+	}
+
+	// A login immediately after disabling the account must read the latest state.
+	state = v1.UserDisabled
+	iamMockOpera.EXPECT().GetUser(gomock.Any(), user.Name).Return(user, nil)
+	iamMockOpera.EXPECT().ListUsers(gomock.Any(), &query.Query{
+		Pagination: query.NoPagination(), FieldSelector: "spec.email=test@example.org",
+	}).Return(&v1.UserList{Items: []v1.User{*user}}, nil)
+	for _, name := range []string{user.Name, "test@example.org"} {
+		if _, _, err := pwdAuth.Authenticate(name, "testPWD"); !errors.Is(err, ErrAccountIsNotActive) {
+			t.Errorf("disabled login via %s: got %v, want inactive account", name, err)
+		}
 	}
 }

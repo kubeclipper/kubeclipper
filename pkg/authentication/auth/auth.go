@@ -94,13 +94,13 @@ func (p *passwordAuthenticator) Authenticate(username, password string) (authuse
 }
 
 func (p *passwordAuthenticator) findUser(username string) (*v12.User, error) {
+	// Login must observe completed password and account state changes.
 	if _, err := mail.ParseAddress(username); err != nil {
-		return p.iamOperator.GetUserEx(context.TODO(), username, "0", false, false)
+		return p.iamOperator.GetUser(context.TODO(), username)
 	}
 	users, err := p.iamOperator.ListUsers(context.TODO(), &query.Query{
-		Pagination:      query.NoPagination(),
-		ResourceVersion: "0",
-		FieldSelector:   fmt.Sprintf("spec.email=%s", username),
+		Pagination:    query.NoPagination(),
+		FieldSelector: fmt.Sprintf("spec.email=%s", username),
 	})
 	if err != nil {
 		return nil, err
