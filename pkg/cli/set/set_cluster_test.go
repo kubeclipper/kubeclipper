@@ -136,7 +136,9 @@ func TestSetClusterRetriesWithoutLosingConcurrentLabels(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if req.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(cluster)
+			if encodeErr := json.NewEncoder(w).Encode(cluster); encodeErr != nil {
+				t.Error(encodeErr)
+			}
 			return
 		}
 		var updated v1.Cluster
@@ -150,7 +152,9 @@ func TestSetClusterRetriesWithoutLosingConcurrentLabels(t *testing.T) {
 			cluster.ResourceVersion = "2"
 			cluster.Labels[common.LabelExternalIP] = "192.0.2.8"
 			w.WriteHeader(http.StatusConflict)
-			_, _ = io.WriteString(w, `{"code":409,"message":"Request conflict"}`)
+			if _, writeErr := io.WriteString(w, `{"code":409,"message":"Request conflict"}`); writeErr != nil {
+				t.Error(writeErr)
+			}
 			return
 		}
 		if updated.ResourceVersion != "2" || updated.Labels[common.LabelExternalIP] != "192.0.2.8" ||

@@ -2606,7 +2606,8 @@ func (h *handler) SSHToPod(request *restful.Request, response *restful.Response)
 		return
 	}
 	const terminalContainer = "kc-kubectl"
-	for _, pod := range list.Items {
+	for i := range list.Items {
+		pod := &list.Items[i]
 		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
 			continue
 		}
@@ -3814,7 +3815,9 @@ func (h *handler) UpdateRegistry(req *restful.Request, resp *restful.Response) {
 		}
 	}
 	visible := strutil.HiddenPassword(*reg)
-	_ = resp.WriteHeaderAndEntity(http.StatusOK, &visible)
+	if writeErr := resp.WriteHeaderAndEntity(http.StatusOK, &visible); writeErr != nil {
+		logger.Errorf("write registry update response: %v", writeErr)
+	}
 }
 
 func (h *handler) DescribeRegistry(req *restful.Request, resp *restful.Response) {
@@ -3849,10 +3852,12 @@ func (h *handler) ListRegistry(req *restful.Request, resp *restful.Response) {
 		}
 		visible := *result
 		visible.Items = slices.Clone(result.Items)
-		for i, registry := range visible.Items {
-			visible.Items[i] = strutil.HiddenPassword(registry)
+		for i := range visible.Items {
+			visible.Items[i] = strutil.HiddenPassword(visible.Items[i])
 		}
-		_ = resp.WriteHeaderAndEntity(http.StatusOK, &visible)
+		if writeErr := resp.WriteHeaderAndEntity(http.StatusOK, &visible); writeErr != nil {
+			logger.Errorf("write registry list response: %v", writeErr)
+		}
 	} else {
 		result, err := h.clusterOperator.ListRegistriesEx(ctx, q)
 		if err != nil {

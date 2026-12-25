@@ -894,7 +894,9 @@ func TestClusterTerminalRejectsUnreadyPods(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(pods)
+		if encodeErr := json.NewEncoder(w).Encode(pods); encodeErr != nil {
+			t.Error(encodeErr)
+		}
 	}))
 	defer kubeAPI.Close()
 
@@ -923,7 +925,8 @@ users:
 	container.Add(ws)
 
 	response := httptest.NewRecorder()
-	container.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/clusters/cluster/terminal", nil))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/cluster/terminal", http.NoBody)
+	container.ServeHTTP(response, req)
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "terminal pod is not ready") {
 		t.Fatalf("terminal response = %d %s", response.Code, response.Body)
 	}
@@ -1029,7 +1032,7 @@ func TestRegistryReadResponsesMaskAuthentication(t *testing.T) {
 		{name: "watch", query: "?watch=true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/core.kubeclipper.io/v1/registries"+tc.query, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/core.kubeclipper.io/v1/registries"+tc.query, http.NoBody)
 			req.Header.Set("Accept", "application/json")
 			if tc.raw {
 				req.Header.Set(clientrest.QueryTypeHeader, clientrest.InformerQuery)
@@ -1074,7 +1077,7 @@ func TestUpdateClusterRejectsStaleResourceVersion(t *testing.T) {
 	ws.Route(ws.PUT("/clusters/{name}").To((&handler{clusterOperator: operator}).UpdateClusters))
 	container.Add(ws)
 
-	req := httptest.NewRequest(http.MethodPut, "/clusters/cluster", strings.NewReader(
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/clusters/cluster", strings.NewReader(
 		`{"metadata":{"resourceVersion":"1","labels":{"kubeclipper.io/externalDomain":"api.example.com"}}}`))
 	req.Header.Set("Content-Type", restful.MIME_JSON)
 	response := httptest.NewRecorder()
