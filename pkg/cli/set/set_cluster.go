@@ -23,11 +23,14 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/kubeclipper/kubeclipper/cmd/kcctl/app/options"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/internal/resources"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/printer"
 	"github.com/kubeclipper/kubeclipper/pkg/cli/utils"
+	apierrors "github.com/kubeclipper/kubeclipper/pkg/errors"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/client/kc"
@@ -188,59 +191,52 @@ func (o *SetClusterOptions) validateExternalDomainPort() error {
 }
 
 func (o *SetClusterOptions) Run() error {
-	clusterList, err := o.Client.DescribeCluster(context.TODO(), o.ClusterName)
-	if err != nil {
-		return err
-	}
-	if clusterList == nil || len(clusterList.Items) == 0 {
-		return fmt.Errorf("cluster %q not found", o.ClusterName)
-	}
-	cluster := clusterList.Items[0]
-
-	if cluster.Labels == nil {
-		cluster.Labels = make(map[string]string)
-	}
-
-	if o.changedExternalIP {
-		if o.ExternalIP == "" {
-			delete(cluster.Labels, common.LabelExternalIP)
-		} else {
-			cluster.Labels[common.LabelExternalIP] = o.ExternalIP
+	ctx := context.TODO()
+	var uid types.UID
+	if err := retry.OnError(retry.DefaultBackoff, apierrors.IsConflict, func() error {
+		clusters, err := o.Client.DescribeCluster(ctx, o.ClusterName)
+		if err != nil {
+			return err
 		}
-	}
-
-	if o.changedExternalDomain {
-		if o.ExternalDomain == "" {
-			delete(cluster.Labels, common.LabelExternalDomain)
-		} else {
-			cluster.Labels[common.LabelExternalDomain] = o.ExternalDomain
+		if clusters == nil || len(clusters.Items) == 0 {
+			return fmt.Errorf("cluster %q not found", o.ClusterName)
 		}
-	}
-
-	if o.changedExternalPort {
-		if o.ExternalPort == "" {
-			delete(cluster.Labels, common.LabelExternalPort)
-		} else {
-			cluster.Labels[common.LabelExternalPort] = o.ExternalPort
+		cluster := &clusters.Items[0]
+		if uid != "" && cluster.UID != uid {
+			return fmt.Errorf("cluster %q was replaced while updating it", o.ClusterName)
 		}
-	}
-
-	if o.changedExternalDomainPort {
-		if o.ExternalDomainPort == "" {
-			delete(cluster.Labels, common.LabelExternalDomainPort)
-		} else {
-			cluster.Labels[common.LabelExternalDomainPort] = o.ExternalDomainPort
+		uid = cluster.UID
+		if cluster.Labels == nil {
+			cluster.Labels = make(map[string]string)
 		}
-	}
-
-	if err := o.Client.UpdateCluster(context.TODO(), &cluster); err != nil {
+		for _, field := range []struct {
+			label   string
+			value   string
+			changed bool
+		}{
+			{common.LabelExternalIP, o.ExternalIP, o.changedExternalIP},
+			{common.LabelExternalDomain, o.ExternalDomain, o.changedExternalDomain},
+			{common.LabelExternalPort, o.ExternalPort, o.changedExternalPort},
+			{common.LabelExternalDomainPort, o.ExternalDomainPort, o.changedExternalDomainPort},
+		} {
+			if !field.changed {
+				continue
+			}
+			if field.value == "" {
+				delete(cluster.Labels, field.label)
+			} else {
+				cluster.Labels[field.label] = field.value
+			}
+		}
+		return o.Client.UpdateCluster(ctx, cluster)
+	}); err != nil {
 		return err
 	}
 
 	if o.PrintFlags.Format() != "table" {
 		return o.PrintFlags.PrintData(map[string]string{"name": o.ClusterName, "result": "updated"}, o.Out)
 	}
-	_, err = fmt.Fprintf(o.Out, "cluster %q updated\n", o.ClusterName)
+	_, err := fmt.Fprintf(o.Out, "cluster %q updated\n", o.ClusterName)
 	return err
 }
 

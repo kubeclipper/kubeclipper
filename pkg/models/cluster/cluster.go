@@ -944,16 +944,16 @@ func RegistryFuzzyFilter(obj runtime.Object, q *query.Query) []runtime.Object {
 		return nil
 	}
 	objs := make([]runtime.Object, 0, len(registries.Items))
-	for index, template := range registries.Items {
-		template = strutil.HiddenPassword(template)
+	for _, registry := range registries.Items {
 		selected := true
 		for k, v := range q.FuzzySearch {
-			if !models.ObjectMetaFilter(template.ObjectMeta, k, v) {
+			if !models.ObjectMetaFilter(registry.ObjectMeta, k, v) {
 				selected = false
 			}
 		}
 		if selected {
-			objs = append(objs, &registries.Items[index])
+			visible := strutil.HiddenPassword(registry)
+			objs = append(objs, &visible)
 		}
 	}
 	return objs

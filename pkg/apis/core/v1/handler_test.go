@@ -33,16 +33,22 @@ import (
 
 	"github.com/emicklei/go-restful"
 	"github.com/golang/mock/gomock"
+	kubev1 "k8s.io/api/core/v1"
 	apimachineryErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 
+	"github.com/kubeclipper/kubeclipper/pkg/client/clientrest"
+	"github.com/kubeclipper/kubeclipper/pkg/models"
+	clusterstore "github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	mock "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	operationv2store "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/query"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/strutil"
 )
 
 func TestUpdateBackupChangesOnlyDescription(t *testing.T) {
@@ -875,6 +881,54 @@ func TestClusterMetadataPreservesRegistryPrefix(t *testing.T) {
 	}
 }
 
+func TestClusterTerminalRejectsUnreadyPods(t *testing.T) {
+	pods := kubev1.PodList{
+		Items: []kubev1.Pod{{
+			ObjectMeta: metav1.ObjectMeta{Name: "kc-kubectl-pending"},
+			Status:     kubev1.PodStatus{Phase: kubev1.PodPending},
+		}},
+	}
+	kubeAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/namespaces/kube-system/pods" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(pods)
+	}))
+	defer kubeAPI.Close()
+
+	kubeconfig := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: cluster
+  cluster:
+    server: %s
+contexts:
+- name: context
+  context:
+    cluster: cluster
+    user: test
+current-context: context
+users:
+- name: test
+  user: {}
+`, kubeAPI.URL)
+	operator := mock.NewMockOperator(gomock.NewController(t))
+	operator.EXPECT().GetCluster(gomock.Any(), "cluster").Return(&v1.Cluster{KubeConfig: []byte(kubeconfig)}, nil)
+	container := restful.NewContainer()
+	ws := new(restful.WebService)
+	ws.Produces(restful.MIME_JSON)
+	ws.Route(ws.GET("/clusters/{name}/terminal").To((&handler{clusterOperator: operator}).SSHToPod))
+	container.Add(ws)
+
+	response := httptest.NewRecorder()
+	container.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/clusters/cluster/terminal", nil))
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "terminal pod is not ready") {
+		t.Fatalf("terminal response = %d %s", response.Code, response.Body)
+	}
+}
+
 func TestRegistryValidateRejectsInvalidRepository(t *testing.T) {
 	h := &handler{}
 	for _, r := range []v1.RegistrySpec{{Scheme: "https", Host: "registry.example.com/path"}, {Scheme: "https", Host: "registry.example.com", RepositoryPrefix: "a//b"}, {Scheme: "https", Host: "registry.example.com", RepositoryPrefix: "a:tag"}} {
@@ -899,11 +953,17 @@ func TestRegistryUpdateInvalidatesSeedDigestOnSpecChange(t *testing.T) {
 			old.Name = "kc-package-registry"
 			old.Annotations = map[string]string{"kubeclipper.io/package-registry-config-digest": "seed-digest"}
 			op.EXPECT().GetRegistryEx(gomock.Any(), old.Name, "0").Return(old, nil)
+			wantStored := tt.password
+			if wantStored == strutil.SensitiveData {
+				wantStored = old.RegistryAuth.Password
+			}
+			var stored *v1.Registry
 			op.EXPECT().UpdateRegistry(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r *v1.Registry) (*v1.Registry, error) {
 				digest := r.Annotations["kubeclipper.io/package-registry-config-digest"]
 				if (digest != "") != tt.wantDigest {
 					t.Errorf("stale seed digest retained after password change: %v", digest != "")
 				}
+				stored = r
 				return r, nil
 			})
 			h := &handler{clusterOperator: op}
@@ -919,6 +979,68 @@ func TestRegistryUpdateInvalidatesSeedDigestOnSpecChange(t *testing.T) {
 			container.ServeHTTP(resp, req)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("update status %d", resp.Code)
+			}
+			var visible v1.Registry
+			if err := json.NewDecoder(resp.Body).Decode(&visible); err != nil {
+				t.Fatal(err)
+			}
+			if visible.RegistryAuth == nil || visible.RegistryAuth.Password != strutil.SensitiveData {
+				t.Fatal("update response must mask registry authentication")
+			}
+			if stored.RegistryAuth.Password != wantStored || old.RegistryAuth.Password != "seed-password" {
+				t.Fatal("update changed the stored authentication unexpectedly")
+			}
+		})
+	}
+}
+
+func TestRegistryReadResponsesMaskAuthentication(t *testing.T) {
+	const fixture = "test-storage-value"
+	registries := &v1.RegistryList{Items: []v1.Registry{{
+		ObjectMeta: metav1.ObjectMeta{Name: "fixture", ResourceVersion: "42"},
+		RegistrySpec: v1.RegistrySpec{
+			RegistryAuth: &v1.RegistryAuth{Username: "fixture", Password: fixture},
+		},
+	}}}
+	registry := &registries.Items[0]
+	operator := mock.NewMockOperator(gomock.NewController(t))
+	operator.EXPECT().ListRegistries(gomock.Any(), gomock.Any()).Return(registries, nil)
+	operator.EXPECT().ListRegistriesEx(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, q *query.Query) (*models.PageableResponse, error) {
+		result := &models.PageableResponse{}
+		for _, item := range clusterstore.RegistryFuzzyFilter(registries, q) {
+			result.Items = append(result.Items, item)
+		}
+		return result, nil
+	})
+	stream := watch.NewRaceFreeFake()
+	stream.Modify(registry)
+	stream.Stop()
+	operator.EXPECT().WatchRegistries(gomock.Any(), gomock.Any()).Return(stream, nil)
+	container := restful.NewContainer()
+	container.Add(SetupWebService(newHandler(nil, operator, nil, nil, nil, nil, nil)))
+
+	for _, tc := range []struct {
+		name  string
+		query string
+		raw   bool
+	}{
+		{name: "page"},
+		{name: "raw list", raw: true},
+		{name: "watch", query: "?watch=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/core.kubeclipper.io/v1/registries"+tc.query, nil)
+			req.Header.Set("Accept", "application/json")
+			if tc.raw {
+				req.Header.Set(clientrest.QueryTypeHeader, clientrest.InformerQuery)
+			}
+			resp := httptest.NewRecorder()
+			container.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte(strutil.SensitiveData)) || bytes.Contains(resp.Body.Bytes(), []byte(fixture)) {
+				t.Fatalf("registry %s must return masked authentication (HTTP %d)", tc.name, resp.Code)
+			}
+			if registry.RegistryAuth.Password != fixture {
+				t.Fatal("displaying registry authentication changed storage")
 			}
 		})
 	}
@@ -936,6 +1058,29 @@ func TestUpgradeClusterRejectsRegistryOverride(t *testing.T) {
 	container.ServeHTTP(resp, req)
 	if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), `unknown field`) {
 		t.Fatalf("registry override response = %d %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestUpdateClusterRejectsStaleResourceVersion(t *testing.T) {
+	operator := mock.NewMockOperator(gomock.NewController(t))
+	current := &v1.Cluster{}
+	current.Name = "cluster"
+	current.ResourceVersion = "2"
+	operator.EXPECT().GetCluster(gomock.Any(), "cluster").Return(current, nil)
+
+	container := restful.NewContainer()
+	ws := new(restful.WebService)
+	ws.Consumes(restful.MIME_JSON).Produces(restful.MIME_JSON)
+	ws.Route(ws.PUT("/clusters/{name}").To((&handler{clusterOperator: operator}).UpdateClusters))
+	container.Add(ws)
+
+	req := httptest.NewRequest(http.MethodPut, "/clusters/cluster", strings.NewReader(
+		`{"metadata":{"resourceVersion":"1","labels":{"kubeclipper.io/externalDomain":"api.example.com"}}}`))
+	req.Header.Set("Content-Type", restful.MIME_JSON)
+	response := httptest.NewRecorder()
+	container.ServeHTTP(response, req)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("stale cluster update returned %d, want %d", response.Code, http.StatusConflict)
 	}
 }
 
