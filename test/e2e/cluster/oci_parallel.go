@@ -100,11 +100,12 @@ func registerOCIParallel(label, description string) bool {
 				}
 				agents[0] = checkOCIAgentNodeIdentity(ctx, f.Client, identities, agents)
 				// The re-registered Node carries the old Ready condition until the Agent restarts.
+				const agentRestartTimeout = 45 * time.Second
 				endpoint, err := agentclient.Endpoint(&agents[0])
 				Expect(err).NotTo(HaveOccurred())
 				Eventually(func() error {
 					return netutil.Reachable("tcp", strings.TrimPrefix(endpoint, "https://"), time.Second)
-				}, 45*time.Second, time.Second).Should(Succeed(), "waiting for the restarted Agent at %s", endpoint)
+				}, agentRestartTimeout, time.Second).Should(Succeed(), "waiting for the restarted Agent at %s", endpoint)
 			}
 
 			cleanup := func() {
