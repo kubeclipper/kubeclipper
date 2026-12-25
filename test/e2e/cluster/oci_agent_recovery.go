@@ -25,7 +25,7 @@ func checkOCIAgentRecovery(ctx context.Context, client *kc.Client, k8s *kubernet
 	agent := nodes[target.Masters[0].ID]
 	host := os.Getenv("KC_E2E_DELETE_SYNC_MASTER_SSH")
 	Expect(runOCIHostCommand(ctx, host, "hostname")).To(Equal(agent.Status.NodeInfo.Hostname))
-	runOCIHostCommand(ctx, host, "sudo -n systemctl is-active --quiet kubeclipper-agent")
+	runOCIHostCommand(ctx, host, "sudo -n systemctl is-active --quiet kc-agent")
 
 	ginkgo.By("Checking the original Agent identity and live Lease before stopping its service")
 	before := requireOCIAgentLease(ctx, client, agent.Name)
@@ -37,9 +37,9 @@ func checkOCIAgentRecovery(ctx context.Context, client *kc.Client, k8s *kubernet
 	leaseDuration := time.Duration(*before.Spec.LeaseDurationSeconds) * time.Second
 	// Start a recovery timer before stopping the dedicated Agent.
 	restartAfter := leaseDuration + 2*time.Minute
-	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --on-active=%ds /bin/systemctl start kubeclipper-agent", int(restartAfter.Seconds())))
-	defer runOCIHostCommand(context.Background(), host, "sudo -n systemctl start kubeclipper-agent")
-	runOCIHostCommand(ctx, host, "sudo -n systemctl stop kubeclipper-agent")
+	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --on-active=%ds /bin/systemctl start kc-agent", int(restartAfter.Seconds())))
+	defer runOCIHostCommand(context.Background(), host, "sudo -n systemctl start kc-agent")
+	runOCIHostCommand(ctx, host, "sudo -n systemctl stop kc-agent")
 	stopped := requireOCIAgentLease(ctx, client, agent.Name)
 	Expect(stopped.UID).To(Equal(before.UID))
 
@@ -61,7 +61,7 @@ func checkOCIAgentRecovery(ctx context.Context, client *kc.Client, k8s *kubernet
 	waitForOCIPendingTask(ctx, client, op)
 
 	ginkgo.By("Starting the original Agent and checking that the same pending Task succeeds after it renews")
-	runOCIHostCommand(ctx, host, "sudo -n systemctl start kubeclipper-agent")
+	runOCIHostCommand(ctx, host, "sudo -n systemctl start kc-agent")
 	waitForOCIAgentReadiness(ctx, client, agent, corev1.ConditionTrue, "AgentReady", 90*time.Second)
 	Eventually(func() bool {
 		l := requireOCIAgentLease(ctx, client, agent.Name)

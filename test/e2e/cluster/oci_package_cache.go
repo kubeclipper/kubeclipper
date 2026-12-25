@@ -58,7 +58,7 @@ func checkOCIPackageCache(ctx context.Context, client *kc.Client, kube *kubernet
 	cache := runOCIHostCommand(ctx, host, "sudo -n mktemp -d /var/tmp/kc-oci-cache.XXXXXXXX")
 	Expect(cache).To(MatchRegexp(`^/var/tmp/kc-oci-cache\.[a-zA-Z0-9]+$`))
 	defer runOCIHostCommand(context.Background(), host, "sudo -n rm -rf -- "+cache)
-	const unit = "kubeclipper-agent"
+	const unit = "kc-agent"
 	const dropins = "/run/systemd/system/" + unit + ".service.d"
 	dropin := dropins + "/99-" + target.Name + "-cache.conf"
 	runOCIHostCommand(ctx, host, "sudo -n mkdir -p "+dropins+" && sudo -n test ! -e "+dropin)
@@ -101,7 +101,7 @@ func checkOCIPackageCache(ctx context.Context, client *kc.Client, kube *kubernet
 	runOCIHostCommand(ctx, host, "sudo -n systemd-run --quiet --on-active=5m /usr/sbin/iptables -w -D OUTPUT "+rule)
 	runOCIHostCommand(ctx, host, "sudo -n iptables -w -I OUTPUT 1 "+rule)
 	packets := func() int {
-		raw := runOCIHostCommand(ctx, host, "sudo -n iptables -w -L OUTPUT -nxv | awk '/[/][*] "+target.Name+" [*][/]/ {print $1}'")
+		raw := runOCIHostCommand(ctx, host, "sudo -n iptables -w -L OUTPUT -nxv 2>&1 | awk '/[/][*] "+target.Name+" [*][/]/ {print $1}'")
 		count, err := strconv.Atoi(raw)
 		Expect(err).NotTo(HaveOccurred(), "the dedicated Registry reject rule should still be present")
 		return count

@@ -152,7 +152,7 @@ var _ = ginkgo.Describe("[OCI-MFA] [Serial]", func() {
 		issued := time.Now()
 		provider := challenge(login)
 		viewer := func(token string) *kc.Client {
-			client, err := kc.NewClientWithOpts(kc.WithEndpoint(base), kc.WithBearerAuth(token), kc.WithHTTPClient(f.Client.HTTPClient()))
+			client, err := framework.TokenClient(f.Client, token)
 			Expect(err).NotTo(HaveOccurred())
 			return client
 		}

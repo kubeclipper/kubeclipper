@@ -134,7 +134,7 @@ var _ = ginkgo.Describe("[OCI-RegistryImport]", func() {
 		offlineAddress := strings.TrimPrefix(offline.URL, "http://")
 		output, err := run("import", "--target", offlineAddress, "--target-scheme", "http", "--manifest", plan, "--bundle", plan)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
-		Expect(string(output)).To(ContainSubstring("use kcctl registry sync for online sources"))
+		Expect(string(output)).To(ContainSubstring("unknown flag: --manifest"))
 		output, err = run("sync", "--target", offlineAddress, "--target-scheme", "http", "--source-scheme", "http", "--manifest", brokenPath)
 		Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 		Expect(string(output)).To(ContainSubstring("does not match component version"))

@@ -55,14 +55,15 @@ func checkOCIPodExec(ctx context.Context, client *kc.Client, k8s *kubernetes.Cli
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
-	if transport, ok := client.HTTPClient().Transport.(*http.Transport); ok {
-		dialer.TLSClientConfig = transport.TLSClientConfig
+	if transport, ok := client.HTTPClient().Transport.(*http.Transport); ok && transport.TLSClientConfig != nil {
+		dialer.TLSClientConfig = transport.TLSClientConfig.Clone()
+		dialer.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	}
 	scheme := "ws"
 	if client.Scheme() == "https" {
 		scheme = "wss"
 	}
-	connect := func(pod, container, token string) (*websocket.Conn, int, error) {
+	connect := func(pod, container string, anonymous bool) (*websocket.Conn, int, error) {
 		// Pod exec splits on spaces. Keep the shell script in one argument.
 		params := url.Values{"container": {container}, "command": {`sh -c echo${IFS}"$OCI_CONTAINER_ID"`}}
 		endpoint := url.URL{
@@ -72,10 +73,16 @@ func checkOCIPodExec(ctx context.Context, client *kc.Client, k8s *kubernetes.Cli
 			RawQuery: params.Encode(),
 		}
 		headers := http.Header{}
-		if token != "" {
-			headers.Set("Authorization", "Bearer "+token)
+		d := dialer
+		if anonymous && d.TLSClientConfig != nil {
+			d.TLSClientConfig = d.TLSClientConfig.Clone()
+			d.TLSClientConfig.Certificates = nil
+			d.TLSClientConfig.GetClientCertificate = nil
 		}
-		conn, res, err := dialer.DialContext(ctx, endpoint.String(), headers)
+		if !anonymous && client.Token() != "" {
+			headers.Set("Authorization", "Bearer "+client.Token())
+		}
+		conn, res, err := d.DialContext(ctx, endpoint.String(), headers)
 		if res != nil {
 			defer res.Body.Close()
 			return conn, res.StatusCode, err
@@ -84,7 +91,7 @@ func checkOCIPodExec(ctx context.Context, client *kc.Client, k8s *kubernetes.Cli
 	}
 	for _, name := range []string{"first", "second"} {
 		func() {
-			conn, status, err := connect(podName, name, client.Token())
+			conn, status, err := connect(podName, name, false)
 			Expect(err).NotTo(HaveOccurred(), "opening WebSocket to %s", name)
 			defer conn.Close()
 			Expect(status).To(Equal(http.StatusSwitchingProtocols))
@@ -100,15 +107,16 @@ func checkOCIPodExec(ctx context.Context, client *kc.Client, k8s *kubernetes.Cli
 		}()
 	}
 	for _, check := range []struct {
-		pod, container, token string
-		status                int
+		pod, container string
+		anonymous      bool
+		status         int
 	}{
-		{podName, "", client.Token(), http.StatusBadRequest},
-		{podName, "unknown", client.Token(), http.StatusBadRequest},
-		{podName + "-missing", "first", client.Token(), http.StatusNotFound},
-		{podName, "first", "", http.StatusForbidden},
+		{podName, "", false, http.StatusBadRequest},
+		{podName, "unknown", false, http.StatusBadRequest},
+		{podName + "-missing", "first", false, http.StatusNotFound},
+		{podName, "first", true, http.StatusForbidden},
 	} {
-		conn, code, err := connect(check.pod, check.container, check.token)
+		conn, code, err := connect(check.pod, check.container, check.anonymous)
 		if conn != nil {
 			_ = conn.Close()
 		}

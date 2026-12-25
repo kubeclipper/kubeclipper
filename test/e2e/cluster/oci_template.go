@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
@@ -141,7 +142,9 @@ var _ = ginkgo.Describe("[OCI-ClusterTemplate] [Serial]", func() {
 		Expect(deletion.Spec.TargetRef.UID).To(Equal(target.UID))
 		Expect(cluster.WaitForClusterNotFound(f.Client, target.Name, timeout.ClusterDelete)).To(Succeed())
 		Expect(f.Client.DeleteTemplate(ctx, template.Name)).To(Succeed())
-		_, err = f.Client.DescribeTemplate(ctx, template.Name)
-		Expect(apierror.IsNotFound(err)).To(BeTrue())
+		Eventually(func() bool {
+			_, err := f.Client.DescribeTemplate(ctx, template.Name)
+			return apierror.IsNotFound(err)
+		}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 	})
 })

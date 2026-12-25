@@ -163,11 +163,21 @@ func (sources ociRegistrySources) check(ctx context.Context, client *kc.Client, 
 	ginkgo.By("Rejecting registry changes through the running cluster and upgrade APIs")
 	path := "/clusters/" + target.Name
 	for _, ref := range []string{"", sources.names[1-index]} {
-		change := target.DeepCopy()
-		change.ImageRegistry = ref
-		status, message := registrySourceRequest(ctx, client, "PUT", path, change)
-		Expect(status).To(Equal(http.StatusBadRequest))
-		Expect(message).To(ContainSubstring("imageRegistry cannot be changed"))
+		Eventually(func() bool {
+			latest, err := client.DescribeCluster(ctx, target.Name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(latest.Items).To(HaveLen(1))
+			Expect(latest.Items[0].UID).To(Equal(target.UID))
+			change := latest.Items[0].DeepCopy()
+			change.ImageRegistry = ref
+			status, message := registrySourceRequest(ctx, client, "PUT", path, change)
+			if status == http.StatusConflict && strings.Contains(message, "cluster resourceVersion changed") {
+				return false
+			}
+			Expect(status).To(Equal(http.StatusBadRequest), message)
+			Expect(message).To(ContainSubstring("imageRegistry cannot be changed"))
+			return true
+		}, 15*time.Second, time.Second).Should(BeTrue())
 	}
 	status, message := registrySourceRequest(ctx, client, "POST", path+"/upgrade", map[string]interface{}{
 		"version": "v1.38.0", "singleNodeMaintenance": true, "imageRegistry": sources.names[1-index],

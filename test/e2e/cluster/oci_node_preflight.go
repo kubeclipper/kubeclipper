@@ -49,7 +49,7 @@ func verifyOCIAdmissionPreflight(ctx context.Context, client *kc.Client, request
 	ginkgo.By("Rejecting a real install before admission when the API port is in use")
 	func() {
 		unit := request.Name + "-port"
-		const bind = "import socket,time; s=socket.socket(); s.bind(('0.0.0.0',6443)); s.listen(); time.sleep(180)"
+		const bind = "import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('0.0.0.0',6443)); s.listen(); time.sleep(180)"
 		Expect(runOCIHostCommand(ctx, host, `ss -Hln 'sport = :6443'`)).To(BeEmpty())
 		runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --unit=%s --property=RuntimeMaxSec=180s /usr/bin/python3 -c %q", unit, bind))
 		defer runOCIHostCommand(context.Background(), host, "sudo -n systemctl stop "+unit)

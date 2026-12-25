@@ -21,6 +21,7 @@ package framework
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 
 	"github.com/onsi/ginkgo"
@@ -104,6 +105,22 @@ func (f *Framework) AddAfterEach(name string, fn AfterEachActionFunc) {
 		f.afterEaches = map[string]AfterEachActionFunc{}
 	}
 	f.afterEaches[name] = fn
+}
+
+// TokenClient keeps the platform CA but never presents the admin certificate.
+// An empty token exercises anonymous access.
+func TokenClient(admin *kc.Client, token string) (*kc.Client, error) {
+	transport, ok := admin.HTTPClient().Transport.(*http.Transport)
+	if !ok {
+		return nil, fmt.Errorf("unexpected test transport %T", admin.HTTPClient().Transport)
+	}
+	tr := transport.Clone()
+	if tr.TLSClientConfig != nil {
+		tr.TLSClientConfig.Certificates = nil
+		tr.TLSClientConfig.GetClientCertificate = nil
+	}
+	return kc.NewClientWithOpts(kc.WithEndpoint(admin.Scheme()+"://"+admin.Host()),
+		kc.WithBearerAuth(token), kc.WithHTTPClient(&http.Client{Transport: tr, Timeout: admin.HTTPClient().Timeout}))
 }
 
 // BeforeEach gets a client
