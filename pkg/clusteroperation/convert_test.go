@@ -308,6 +308,9 @@ func TestDemoteDrainsBeforeRemovingLocalEtcd(t *testing.T) {
 	}
 	foundJoin := false
 	for i, step := range op.Steps {
+		if step.Name == "clearVIPDomain" {
+			t.Fatal("worker rejoin must preserve other aliases on the old API address")
+		}
 		if step.Name == "joinNode" {
 			foundJoin = true
 			if i == 0 {

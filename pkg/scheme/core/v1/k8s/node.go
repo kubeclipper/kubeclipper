@@ -313,9 +313,7 @@ func (stepper *GenNode) GetSteps(action v1.StepAction) []v1.Step {
 	return nil
 }
 
-// ClearVIPDomainSteps removes the apiserver domain entry the node carries in
-// /etc/hosts; the rejoin chain rewrites it. Exported for the ConvertNodes
-// demote flow which tears the control plane down before rejoining as worker.
+// ClearVIPDomainSteps removes the apiserver domain entry from /etc/hosts on a removed node.
 func ClearVIPDomainSteps(cluster v1.Cluster, nodes []v1.StepNode) []v1.Step {
 	apiServerDomain := APIServerDomainPrefix + strutil.StringDefaultIfEmpty("cluster.local",
 		cluster.Networking.DNSDomain)
