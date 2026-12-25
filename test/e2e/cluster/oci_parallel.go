@@ -21,6 +21,8 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
+	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/netutil"
 	"github.com/kubeclipper/kubeclipper/test/framework"
 )
 
@@ -97,6 +99,12 @@ func registerOCIParallel(label, description string) bool {
 					newOCIAgentIdentity(f.Client, os.Getenv("KC_E2E_EXTENSION_B_SSH")),
 				}
 				agents[0] = checkOCIAgentNodeIdentity(ctx, f.Client, identities, agents)
+				// The re-registered Node carries the old Ready condition until the Agent restarts.
+				endpoint, err := agentclient.Endpoint(&agents[0])
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func() error {
+					return netutil.Reachable("tcp", strings.TrimPrefix(endpoint, "https://"), time.Second)
+				}, 45*time.Second, time.Second).Should(Succeed(), "waiting for the restarted Agent at %s", endpoint)
 			}
 
 			cleanup := func() {
