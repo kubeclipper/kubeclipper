@@ -53,7 +53,7 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	Expect(runOCIHostCommand(ctx, host, "hostname")).To(Equal(old.Status.NodeInfo.Hostname))
 	Expect(baseline.ServerIPs).NotTo(BeEmpty())
 	Expect(baseline.PackageRegistry).NotTo(BeEmpty())
-	Expect(baseline.SSHConfig == nil).To(BeTrue())
+	Expect(baseline.SSHConfig.HasCredentials()).To(BeFalse(), "platform inventory must not contain SSH credentials")
 	access, err := (options.SSHFlags{}).Targets([]string{address}, nil, false)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(access[address].ValidateTarget(address)).To(Succeed())
@@ -83,6 +83,12 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	runOCIHostCommand(ctx, host, "sudo -n install -m 0600 "+identity.pki+"/ca.crt "+identity.pki+"/agent.crt "+identity.pki+"/agent.key "+saved)
 
 	args := append([]string{"join", platformYes}, platformAgentArgs(address, baseline.Agents[address])...)
+	if scheme := os.Getenv("KC_E2E_DRAIN_PACKAGE_REGISTRY_SCHEME"); scheme != "" {
+		args = append(args, "--package-registry-scheme", scheme)
+	}
+	if key := access[address].PkFile; key != "" {
+		args = append(args, "--ssh-key-file", key)
+	}
 	rejoin := func(call context.Context) {
 		const rejoinTimeout = 5 * time.Minute
 		output, stepErr := runOCIDrainCLI(call, "", rejoinTimeout, args...)
@@ -157,11 +163,11 @@ func checkOCIAgentDrain(ctx context.Context, client *kc.Client, kube *kubernetes
 	add(old)
 	output, err := runOCIDrainCLI(ctx, "", time.Minute, "drain", "--agent", id)
 	Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
-	Expect(output).To(ContainSubstring("used by the cluster " + target.Name))
+	Expect(output).To(ContainSubstring("used by cluster " + target.Name))
 	output, err = runOCIDrainCLI(ctx, "no\n", time.Minute, "drain", "--agent", id, "--force")
 	Expect(err).To(BeAssignableToTypeOf(&exec.ExitError{}))
 	Expect(output).To(ContainSubstring("drain canceled"))
-	Expect(output).To(ContainSubstring("Please input (yes/no)"))
+	Expect(output).To(ContainSubstring("[y/N]"))
 	current := waitForOCIDrainAgent(ctx, client, id)
 	Expect(current.UID).To(Equal(old.UID))
 	Expect(current.Labels[common.LabelClusterName]).To(Equal(target.Name))

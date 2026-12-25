@@ -50,7 +50,7 @@ func initMockToken(t *testing.T, ctrl *gomock.Controller) (iam.TokenReader, iam.
 	mock := iammock.NewMockOperator(ctrl)
 
 	// for exist
-	mock.EXPECT().GetTokenEx(gomock.Any(), "foo", "0").
+	mock.EXPECT().GetTokenEx(gomock.Any(), "foo", "").
 		Return(nil, apimachineryErrors.NewNotFound(schema.GroupResource{}, "")).
 		Times(1)
 
@@ -69,7 +69,7 @@ func initMockToken(t *testing.T, ctrl *gomock.Controller) (iam.TokenReader, iam.
 	})).Return(&expToken, nil).Times(1)
 
 	// for exist,get,expire,expire after get
-	mock.EXPECT().GetTokenEx(gomock.Any(), "foo", "0").Return(&expToken, nil).Times(4)
+	mock.EXPECT().GetTokenEx(gomock.Any(), "foo", "").Return(&expToken, nil).Times(4)
 
 	// for expire
 	mock.EXPECT().UpdateToken(gomock.Any(), tokenMatchFunc(func(token *iamv1.Token) bool {
@@ -86,7 +86,7 @@ func initMockToken(t *testing.T, ctrl *gomock.Controller) (iam.TokenReader, iam.
 	mock.EXPECT().DeleteToken(gomock.Any(), gomock.Eq("foo")).Return(nil).Times(1)
 
 	// for delete after get
-	mock.EXPECT().GetTokenEx(gomock.Any(), "foo", "0").
+	mock.EXPECT().GetTokenEx(gomock.Any(), "foo", "").
 		Return(nil, apimachineryErrors.NewNotFound(schema.GroupResource{}, "")).
 		Times(1)
 
@@ -115,7 +115,7 @@ func TestEtcdGetEnforcesTTLBeforeControllerCleanup(t *testing.T) {
 		ttl     time.Duration
 		expired bool
 	}{{20 * time.Second, true}, {time.Minute, false}, {NoExpiration, false}} {
-		reader.EXPECT().GetTokenEx(gomock.Any(), key, "0").Return(&iamv1.Token{
+		reader.EXPECT().GetTokenEx(gomock.Any(), key, "").Return(&iamv1.Token{
 			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: created},
 			Spec:       iamv1.TokenSpec{Token: "value", TTL: newTTL(tc.ttl)},
 		}, nil)

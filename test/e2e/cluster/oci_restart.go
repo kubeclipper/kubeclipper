@@ -27,7 +27,7 @@ func checkOCIAgentRestart(ctx context.Context, client *kc.Client, kube *kubernet
 	host := os.Getenv("KC_E2E_DELETE_SYNC_MASTER_SSH")
 	agent := nodes[target.Masters[0].ID]
 	Expect(runOCIHostCommand(ctx, host, "hostname")).To(Equal(agent.Status.NodeInfo.Hostname))
-	const unit = "kubeclipper-agent"
+	const unit = "kc-agent"
 
 	ginkgo.By("Interrupting the Agent after an observable write and before the Task confirms completion")
 	checkOCIRestartMarker(ctx, client, target, host, operations.OperationFailed, func(_ *operations.OperationTask) {
@@ -36,7 +36,7 @@ func checkOCIAgentRestart(ctx context.Context, client *kc.Client, kube *kubernet
 		Expect(runOCIHostCommand(ctx, host, "systemctl show -p KillMode --value "+unit)).To(Equal("control-group"))
 		// Kill the Agent first. Restart handles its remaining process group
 		// even when a short-lived shell child exits during the interruption.
-		runOCIHostCommand(ctx, host, "sudo -n systemctl kill --kill-whom=main --signal=KILL "+unit)
+		runOCIHostCommand(ctx, host, "sudo -n systemctl kill --kill-who=main --signal=KILL "+unit)
 		runOCIHostCommand(ctx, host, "sudo -n systemctl restart "+unit)
 		after := runOCIHostCommand(ctx, host, "systemctl show -p MainPID --value "+unit)
 		Expect(after).To(MatchRegexp(`^[1-9][0-9]*$`))

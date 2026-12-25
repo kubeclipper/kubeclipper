@@ -101,7 +101,7 @@ func checkOCIClusterAccess(ctx context.Context, admin *kc.Client, direct *kubern
 	token, err := admin.Login(ctx, kc.LoginRequest{Username: viewerName, Password: password})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(token.AccessToken != "").To(BeTrue())
-	viewer, err := kc.NewClientWithOpts(kc.WithEndpoint(admin.Scheme()+"://"+admin.Host()), kc.WithBearerAuth(token.AccessToken), kc.WithHTTPClient(admin.HTTPClient()))
+	viewer, err := framework.TokenClient(admin, token.AccessToken)
 	Expect(err).NotTo(HaveOccurred())
 	visible, err := viewer.DescribeCluster(ctx, target.Name)
 	Expect(err).NotTo(HaveOccurred())
@@ -143,7 +143,7 @@ func loadOCIProxyKubeconfig(ctx context.Context, admin *kc.Client, clusterName s
 	if err != nil {
 		return nil, cleanup, err
 	}
-	issuer, err := kc.NewClientWithOpts(kc.WithEndpoint(admin.Scheme()+"://"+admin.Host()), kc.WithBearerAuth(token.AccessToken), kc.WithHTTPClient(admin.HTTPClient()))
+	issuer, err := framework.TokenClient(admin, token.AccessToken)
 	if err != nil {
 		return nil, cleanup, err
 	}

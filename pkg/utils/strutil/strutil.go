@@ -62,12 +62,11 @@ func StealKubernetesMajorVersionNumber(version string) (int, error) {
 
 const SensitiveData = "******"
 
+// HiddenPassword returns a response copy without mutating the stored authentication.
 func HiddenPassword(registry v1.Registry) v1.Registry {
-	// hidden sensitive data
-	if registry.RegistryAuth != nil {
-		if registry.RegistryAuth.Password != "" {
-			registry.RegistryAuth.Password = SensitiveData
-		}
+	if registry.RegistryAuth != nil && registry.RegistryAuth.Password != "" {
+		registry.RegistryAuth = registry.RegistryAuth.DeepCopy()
+		registry.RegistryAuth.Password = SensitiveData
 	}
 	return registry
 }

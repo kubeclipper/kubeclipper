@@ -277,8 +277,6 @@ func (p *PatchConvertNodes) makeDemoteOperation(ctx context.Context, extra compo
 		k8s.DoCommandRemoveStep("removeKubeletDataDir", stepNodes, k8s.KubeletDefaultDataDir),
 		k8s.DoCommandRemoveStep("removeDockershimDataDir", stepNodes, k8s.DockershimDefaultDataDir),
 	)
-	op.Steps = append(op.Steps, k8s.ClearVIPDomainSteps(*cluster, stepNodes)...)
-
 	// rejoin phase as a worker: env setup, image loads, kubeadm join --token
 	gen := k8s.GenNode{}
 	if err = gen.InitStepper(&extra, cluster, common.NodeRoleWorker.String()).MakeInstallSteps(&extra, stepNodes, common.NodeRoleWorker.String()); err != nil {

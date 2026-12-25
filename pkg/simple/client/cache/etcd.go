@@ -64,7 +64,7 @@ func (e *etcdKV) Set(key, value string, expire time.Duration) error {
 
 func (e *etcdKV) Update(key, value string) error {
 	ctx := context.TODO()
-	token, err := e.reader.GetTokenEx(ctx, key, "0")
+	token, err := e.reader.GetTokenEx(ctx, key, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			return ErrNotExists
@@ -77,7 +77,8 @@ func (e *etcdKV) Update(key, value string) error {
 }
 
 func (e *etcdKV) Get(key string) (value string, err error) {
-	token, err := e.reader.GetTokenEx(context.TODO(), key, "0")
+	// MFA and other temporary credentials may be read immediately after a write or deletion.
+	token, err := e.reader.GetTokenEx(context.TODO(), key, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			return "", ErrNotExists
@@ -95,7 +96,7 @@ func (e *etcdKV) Get(key string) (value string, err error) {
 
 func (e *etcdKV) Exist(key string) (bool, error) {
 	ctx := context.TODO()
-	_, err := e.reader.GetTokenEx(ctx, key, "0")
+	_, err := e.reader.GetTokenEx(ctx, key, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			return false, nil
@@ -112,7 +113,7 @@ func (e *etcdKV) Remove(key string) error {
 
 func (e *etcdKV) Expire(key string, expire time.Duration) error {
 	ctx := context.TODO()
-	token, err := e.reader.GetTokenEx(ctx, key, "0")
+	token, err := e.reader.GetTokenEx(ctx, key, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
 			return ErrNotExists

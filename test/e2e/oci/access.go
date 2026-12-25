@@ -114,11 +114,11 @@ var _ = ginkgo.Describe("[OCI-Access] [Serial]", func() {
 		token, err := f.Client.Login(ctx, kc.LoginRequest{Username: unassignedName, Password: password})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(token.AccessToken != "").To(BeTrue(), "unassigned account was authenticated")
-		unassigned, err := kc.NewClientWithOpts(kc.WithEndpoint(endpoint), kc.WithBearerAuth(token.AccessToken), kc.WithHTTPClient(f.Client.HTTPClient()))
+		unassigned, err := framework.TokenClient(f.Client, token.AccessToken)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = unassigned.ListClusters(ctx, kc.Queries{})
 		Expect(apierror.CodeForError(err)).To(Equal(int32(http.StatusForbidden)), "unassigned account cannot list clusters")
-		anonymous, err := kc.NewClientWithOpts(kc.WithEndpoint(endpoint), kc.WithHTTPClient(f.Client.HTTPClient()))
+		anonymous, err := framework.TokenClient(f.Client, "")
 		Expect(err).NotTo(HaveOccurred())
 		_, err = anonymous.ListClusters(ctx, kc.Queries{})
 		Expect(apierror.CodeForError(err)).To(BeElementOf(int32(http.StatusUnauthorized), int32(http.StatusForbidden)))
@@ -131,8 +131,12 @@ var _ = ginkgo.Describe("[OCI-Access] [Serial]", func() {
 		Expect(existing.Items[0].UID).To(Equal(target.Items[0].UID))
 		Expect(existing.Items[0].ResourceVersion).To(Equal(target.Items[0].ResourceVersion))
 		Expect(f.Client.DeleteUser(ctx, unassignedName)).To(Succeed(), "admin can delete the same test account")
-		_, err = f.Client.DescribeUser(ctx, unassignedName)
-		Expect(apierror.IsNotFound(err)).To(BeTrue())
+		const deletionTimeout = 5 * time.Second
+		const deletionPoll = 100 * time.Millisecond
+		Eventually(func() bool {
+			_, err := f.Client.DescribeUser(ctx, unassignedName)
+			return apierror.IsNotFound(err)
+		}, deletionTimeout, deletionPoll).Should(BeTrue())
 		fmt.Fprintf(ginkgo.GinkgoWriter, "verified CLI context and access for test users %s and %s\n", viewerName, unassignedName)
 	})
 })
@@ -161,12 +165,14 @@ var _ = ginkgo.Describe("[OCI-Tokens] [Serial]", func() {
 			Expect(f.Client.DeleteUser(cleanup, name)).To(Succeed())
 		}()
 		endpoint := f.Client.Scheme() + "://" + f.Client.Host()
+		session, err := framework.TokenClient(f.Client, "")
+		Expect(err).NotTo(HaveOccurred())
 		refresh := func(token string, expected int) oauth.Token {
 			body := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}}
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/oauth/token", strings.NewReader(body.Encode()))
 			Expect(err).NotTo(HaveOccurred())
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			res, err := f.Client.HTTPClient().Do(req)
+			res, err := session.HTTPClient().Do(req)
 			Expect(err).NotTo(HaveOccurred())
 			defer res.Body.Close()
 			Expect(res.StatusCode).To(Equal(expected))
@@ -178,12 +184,12 @@ var _ = ginkgo.Describe("[OCI-Tokens] [Serial]", func() {
 			return result
 		}
 		list := func(token string) error {
-			client, err := kc.NewClientWithOpts(kc.WithEndpoint(endpoint), kc.WithBearerAuth(token), kc.WithHTTPClient(f.Client.HTTPClient()))
-			Expect(err).NotTo(HaveOccurred())
-			_, err = client.ListClusters(ctx, kc.Queries{})
-			return err
+			client, listErr := framework.TokenClient(f.Client, token)
+			Expect(listErr).NotTo(HaveOccurred())
+			_, listErr = client.ListClusters(ctx, kc.Queries{})
+			return listErr
 		}
-		issued, err := f.Client.Login(ctx, kc.LoginRequest{Username: name, Password: password})
+		issued, err := session.Login(ctx, kc.LoginRequest{Username: name, Password: password})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(issued.AccessToken != "" && issued.RefreshToken != "").To(BeTrue(), "login issued both tokens")
 		Expect(list(issued.AccessToken)).To(Succeed())
@@ -194,7 +200,7 @@ var _ = ginkgo.Describe("[OCI-Tokens] [Serial]", func() {
 		Expect(err).NotTo(HaveOccurred())
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+refreshed.AccessToken)
-		res, err := f.Client.HTTPClient().Do(req)
+		res, err := session.HTTPClient().Do(req)
 		Expect(err).NotTo(HaveOccurred())
 		res.Body.Close()
 		Expect(res.StatusCode).To(Equal(http.StatusOK))
@@ -313,7 +319,7 @@ var _ = ginkgo.Describe("[OCI-Accounts] [Serial]", func() {
 			token, err := login(credential)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(token.AccessToken != "").To(BeTrue())
-			session, err := kc.NewClientWithOpts(kc.WithEndpoint(endpoint), kc.WithBearerAuth(token.AccessToken), kc.WithHTTPClient(f.Client.HTTPClient()))
+			session, err := framework.TokenClient(f.Client, token.AccessToken)
 			Expect(err).NotTo(HaveOccurred())
 			_, err = session.ListClusters(ctx, kc.Queries{})
 			Expect(err).NotTo(HaveOccurred())

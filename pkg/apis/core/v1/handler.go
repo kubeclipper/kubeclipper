@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -234,7 +235,7 @@ func (h *handler) ListClusters(request *restful.Request, response *restful.Respo
 
 func (h *handler) DescribeCluster(request *restful.Request, response *restful.Response) {
 	name := request.PathParameter(query.ParameterName)
-	resourceVersion := strutil.StringDefaultIfEmpty("0", request.QueryParameter(query.ParameterResourceVersion))
+	resourceVersion := request.QueryParameter(query.ParameterResourceVersion)
 	c, err := h.clusterOperator.GetClusterEx(request.Request.Context(), name, resourceVersion)
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
@@ -888,6 +889,14 @@ func (h *handler) UpdateClusters(request *restful.Request, response *restful.Res
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
+	if c.UID != "" && c.UID != clu.UID {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster identity changed"))
+		return
+	}
+	if c.ResourceVersion != "" && c.ResourceVersion != clu.ResourceVersion {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster resourceVersion changed"))
+		return
+	}
 	if clu.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", clu.Status.Upgrade.OperationName))
 		return
@@ -906,7 +915,11 @@ func (h *handler) UpdateClusters(request *restful.Request, response *restful.Res
 			restplus.HandleBadRequest(response, request, err)
 			return
 		}
-		_, err = h.clusterOperator.UpdateCluster(context.TODO(), clu)
+		_, err = h.clusterOperator.UpdateCluster(request.Request.Context(), clu)
+		if apimachineryErrors.IsConflict(err) {
+			restplus.HandleConflict(response, request, err)
+			return
+		}
 		if err != nil {
 			restplus.HandleInternalError(response, request, err)
 			return
@@ -2592,15 +2605,22 @@ func (h *handler) SSHToPod(request *restful.Request, response *restful.Response)
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
-	if len(list.Items) == 0 {
-		restplus.HandleInternalError(response, request, errors.New("kubectl pod not exists"))
-		logger.Errorf("kubectl console, kubectl pod not exists: %v", err)
-		return
+	const terminalContainer = "kc-kubectl"
+	for i := range list.Items {
+		pod := &list.Items[i]
+		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		if slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+			return status.Name == terminalContainer && status.Ready
+		}) {
+			h.execPod(request, response, clientcfg, pod.Namespace, pod.Name, terminalContainer, []string{"sh", "-c", sshutils.MagicExecShell})
+			return
+		}
 	}
-	podName := list.Items[rand.Intn(len(list.Items))].GetName()
 
-	h.execPod(request, response, clientcfg,
-		"kube-system", podName, "kc-kubectl", []string{"sh", "-c", sshutils.MagicExecShell})
+	restplus.HandlerErrorWithCustomCode(response, request, http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+		http.StatusText(http.StatusServiceUnavailable), errors.New("cluster terminal pod is not ready"))
 }
 
 func parseCommand(c string) []string {
@@ -3773,13 +3793,12 @@ func (h *handler) UpdateRegistry(req *restful.Request, resp *restful.Response) {
 		restplus.HandleInternalError(resp, req, err)
 		return
 	}
-	// check is need update password
-	if reg.RegistryAuth != nil { // if auth is nil,mean use disable auth
-		// if password is default value(****) means not update password
-		if reg.RegistryAuth.Password == strutil.SensitiveData {
-			reg.RegistryAuth.Password = oldReg.RegistryAuth.Password
+	if reg.RegistryAuth != nil && reg.RegistryAuth.Password == strutil.SensitiveData {
+		if oldReg.RegistryAuth == nil || oldReg.RegistryAuth.Password == "" {
+			restplus.HandleBadRequest(resp, req, errors.New("registry has no existing password to preserve"))
+			return
 		}
-		// if not,use new password in request
+		reg.RegistryAuth.Password = oldReg.RegistryAuth.Password
 	}
 
 	// A changed spec invalidates the deploy digest, including password-only edits
@@ -3795,7 +3814,10 @@ func (h *handler) UpdateRegistry(req *restful.Request, resp *restful.Response) {
 			return
 		}
 	}
-	_ = resp.WriteHeaderAndEntity(http.StatusOK, reg)
+	visible := strutil.HiddenPassword(*reg)
+	if writeErr := resp.WriteHeaderAndEntity(http.StatusOK, &visible); writeErr != nil {
+		logger.Errorf("write registry update response: %v", writeErr)
+	}
 }
 
 func (h *handler) DescribeRegistry(req *restful.Request, resp *restful.Response) {
@@ -3828,7 +3850,14 @@ func (h *handler) ListRegistry(req *restful.Request, resp *restful.Response) {
 			restplus.HandleInternalError(resp, req, err)
 			return
 		}
-		_ = resp.WriteHeaderAndEntity(http.StatusOK, result)
+		visible := *result
+		visible.Items = slices.Clone(result.Items)
+		for i := range visible.Items {
+			visible.Items[i] = strutil.HiddenPassword(visible.Items[i])
+		}
+		if writeErr := resp.WriteHeaderAndEntity(http.StatusOK, &visible); writeErr != nil {
+			logger.Errorf("write registry list response: %v", writeErr)
+		}
 	} else {
 		result, err := h.clusterOperator.ListRegistriesEx(ctx, q)
 		if err != nil {
@@ -3847,7 +3876,17 @@ func (h *handler) watchRegistries(req *restful.Request, resp *restful.Response, 
 		restplus.HandleInternalError(resp, req, err)
 		return
 	}
-	restplus.ServeWatch(watcher, v1.SchemeGroupVersion.WithKind("Registry"), req, resp, timeout)
+	filtered := watch.Filter(watcher, func(event watch.Event) (watch.Event, bool) {
+		if cached, ok := event.Object.(runtime.CacheableObject); ok {
+			event.Object = cached.GetObject()
+		}
+		if registry, ok := event.Object.(*v1.Registry); ok {
+			visible := strutil.HiddenPassword(*registry)
+			event.Object = &visible
+		}
+		return event, true
+	})
+	restplus.ServeWatch(filtered, v1.SchemeGroupVersion.WithKind("Registry"), req, resp, timeout)
 }
 
 func (h *handler) DeleteRegistry(req *restful.Request, resp *restful.Response) {

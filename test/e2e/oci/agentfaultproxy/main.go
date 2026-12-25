@@ -97,6 +97,7 @@ func run(source, work string) error {
 		return err
 	}
 	defer listener.Close()
+	proxyURL := "https://" + listener.Addr().String()
 	controlListener, err := net.Listen("unix", filepath.Join(work, "control.sock"))
 	if err != nil {
 		return err
@@ -125,6 +126,12 @@ func run(source, work string) error {
 				http.Error(w, "unexpected fixture client", http.StatusForbidden)
 				return
 			}
+			// Discovery must keep the Agent behind the fault proxy.
+			if r.URL.Path == "/api/core.kubeclipper.io/v1/serverendpoints" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `[{"url":%q,"ready":true}]`, proxyURL)
+				return
+			}
 			state.forward(proxy, w, r)
 		}),
 	}
@@ -135,7 +142,8 @@ func run(source, work string) error {
 		}
 	}()
 
-	api["endpoint"], api["serverName"], api["caFile"] = "https://"+listener.Addr().String(), "127.0.0.1", bundleFile
+	delete(api, "endpoints")
+	api["endpoint"], api["serverName"], api["caFile"] = proxyURL, "127.0.0.1", bundleFile
 	rendered, err := yaml.Marshal(config)
 	if err != nil {
 		return err

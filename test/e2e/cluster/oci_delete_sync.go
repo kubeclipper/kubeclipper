@@ -38,15 +38,16 @@ func pauseOCISyncAgent(ctx context.Context, host string, agent corev1.Node) func
 
 func pauseOCIAgent(ctx context.Context, host string, agent corev1.Node, recoveryDelay time.Duration) func() {
 	Expect(runOCIHostCommand(ctx, host, "hostname")).To(Equal(agent.Status.NodeInfo.Hostname))
-	runOCIHostCommand(ctx, host, "sudo -n systemctl is-active --quiet kubeclipper-agent")
+	runOCIHostCommand(ctx, host, "sudo -n systemctl is-active --quiet kc-agent")
 	// Restore the dedicated Agent even if the test process gets interrupted.
 	unit := "kc-e2e-resume-agent-" + string(uuid.NewUUID())[:12]
-	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --unit=%s --on-active=%ds /bin/systemctl kill --kill-whom=main --signal=CONT kubeclipper-agent", unit, int(recoveryDelay.Seconds())))
-	runOCIHostCommand(ctx, host, "sudo -n systemctl kill --kill-whom=main --signal=STOP kubeclipper-agent")
+	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --unit=%s --on-active=%ds"+
+		" /bin/systemctl kill --kill-who=main --signal=CONT kc-agent", unit, int(recoveryDelay.Seconds())))
+	runOCIHostCommand(ctx, host, "sudo -n systemctl kill --kill-who=main --signal=STOP kc-agent")
 	resumed := false
 	return func() {
 		if !resumed {
-			runOCIHostCommand(context.Background(), host, "sudo -n systemctl kill --kill-whom=main --signal=CONT kubeclipper-agent")
+			runOCIHostCommand(context.Background(), host, "sudo -n systemctl kill --kill-who=main --signal=CONT kc-agent")
 			runOCIHostCommand(context.Background(), host, fmt.Sprintf("if systemctl is-active --quiet %[1]s.timer; then sudo -n systemctl stop %[1]s.timer; fi", unit))
 			resumed = true
 		}
