@@ -93,7 +93,7 @@ func (m *mfaAuthenticator) ProviderRequest(provider mfa.UserMFAProvider) error {
 	if err != nil {
 		return err
 	}
-	usr, err := m.iamOperator.GetUserEx(context.TODO(), usrName, "0", false, false)
+	usr, err := m.iamOperator.GetUserEx(context.TODO(), usrName, "", false, false)
 	if err != nil {
 		return err
 	}
@@ -123,7 +123,7 @@ func (m *mfaAuthenticator) Authenticate(provider string, token string, values ur
 	if err != nil {
 		return nil, err
 	}
-	usr, err := m.iamOperator.GetUserEx(context.TODO(), usrName, "0", false, false)
+	usr, err := m.iamOperator.GetUserEx(context.TODO(), usrName, "", false, false)
 	if err != nil {
 		return nil, err
 	}
