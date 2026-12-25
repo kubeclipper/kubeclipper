@@ -131,10 +131,12 @@ var _ = ginkgo.Describe("[OCI-Access] [Serial]", func() {
 		Expect(existing.Items[0].UID).To(Equal(target.Items[0].UID))
 		Expect(existing.Items[0].ResourceVersion).To(Equal(target.Items[0].ResourceVersion))
 		Expect(f.Client.DeleteUser(ctx, unassignedName)).To(Succeed(), "admin can delete the same test account")
+		const deletionTimeout = 5 * time.Second
+		const deletionPoll = 100 * time.Millisecond
 		Eventually(func() bool {
 			_, err := f.Client.DescribeUser(ctx, unassignedName)
 			return apierror.IsNotFound(err)
-		}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
+		}, deletionTimeout, deletionPoll).Should(BeTrue())
 		fmt.Fprintf(ginkgo.GinkgoWriter, "verified CLI context and access for test users %s and %s\n", viewerName, unassignedName)
 	})
 })
@@ -182,10 +184,10 @@ var _ = ginkgo.Describe("[OCI-Tokens] [Serial]", func() {
 			return result
 		}
 		list := func(token string) error {
-			client, err := framework.TokenClient(f.Client, token)
-			Expect(err).NotTo(HaveOccurred())
-			_, err = client.ListClusters(ctx, kc.Queries{})
-			return err
+			client, listErr := framework.TokenClient(f.Client, token)
+			Expect(listErr).NotTo(HaveOccurred())
+			_, listErr = client.ListClusters(ctx, kc.Queries{})
+			return listErr
 		}
 		issued, err := session.Login(ctx, kc.LoginRequest{Username: name, Password: password})
 		Expect(err).NotTo(HaveOccurred())

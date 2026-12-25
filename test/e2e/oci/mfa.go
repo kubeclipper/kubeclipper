@@ -152,8 +152,8 @@ var _ = ginkgo.Describe("[OCI-MFA] [Serial]", func() {
 		issued := time.Now()
 		provider := challenge(login)
 		viewer := func(token string) *kc.Client {
-			client, err := framework.TokenClient(f.Client, token)
-			Expect(err).NotTo(HaveOccurred())
+			client, clientErr := framework.TokenClient(f.Client, token)
+			Expect(clientErr).NotTo(HaveOccurred())
 			return client
 		}
 		_, err = viewer(provider.Token).ListClusters(ctx, kc.Queries{})

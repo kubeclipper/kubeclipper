@@ -41,7 +41,8 @@ func pauseOCIAgent(ctx context.Context, host string, agent corev1.Node, recovery
 	runOCIHostCommand(ctx, host, "sudo -n systemctl is-active --quiet kc-agent")
 	// Restore the dedicated Agent even if the test process gets interrupted.
 	unit := "kc-e2e-resume-agent-" + string(uuid.NewUUID())[:12]
-	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --unit=%s --on-active=%ds /bin/systemctl kill --kill-who=main --signal=CONT kc-agent", unit, int(recoveryDelay.Seconds())))
+	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --unit=%s --on-active=%ds"+
+		" /bin/systemctl kill --kill-who=main --signal=CONT kc-agent", unit, int(recoveryDelay.Seconds())))
 	runOCIHostCommand(ctx, host, "sudo -n systemctl kill --kill-who=main --signal=STOP kc-agent")
 	resumed := false
 	return func() {

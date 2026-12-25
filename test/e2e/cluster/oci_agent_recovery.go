@@ -37,7 +37,8 @@ func checkOCIAgentRecovery(ctx context.Context, client *kc.Client, k8s *kubernet
 	leaseDuration := time.Duration(*before.Spec.LeaseDurationSeconds) * time.Second
 	// Start a recovery timer before stopping the dedicated Agent.
 	restartAfter := leaseDuration + 2*time.Minute
-	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --on-active=%ds /bin/systemctl start kc-agent", int(restartAfter.Seconds())))
+	runOCIHostCommand(ctx, host, fmt.Sprintf("sudo -n systemd-run --quiet --on-active=%ds /bin/systemctl start kc-agent",
+		int(restartAfter.Seconds())))
 	defer runOCIHostCommand(context.Background(), host, "sudo -n systemctl start kc-agent")
 	runOCIHostCommand(ctx, host, "sudo -n systemctl stop kc-agent")
 	stopped := requireOCIAgentLease(ctx, client, agent.Name)
