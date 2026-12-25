@@ -266,7 +266,7 @@ func (t *topology) retireHost(ctx context.Context, h string) error {
 	}
 	delete(t.current, h)
 	delete(t.servers, h)
-	fmt.Fprintf(t.ErrOut, "Retired %s. Etcd data and PKI remain on the retired host; secure them before reuse.\n", h)
+	fmt.Fprintf(t.ErrOut, "Retired %s. Remove the disabled Server, Console and etcd units and archive their configuration and data before installing Server on this host again.\n", h)
 	return nil
 }
 
