@@ -93,9 +93,11 @@ Conventions that the tooling enforces:
   records schema version 2, identity, platform, file digests and layer mappings.
   External references have no layer. Standard OCI labels carry version,
   source and revision. No custom `artifactType` or ORAS client is required.
-- Publishers skip identical content and update changed tags, including version
-  tags. Publishing one package platform retains the other platform in the index.
-  A registry that enforces immutable tags can still reject the update.
+- The package builder and ordinary mirrors can update changed tags. Publishing
+  one package platform retains the other platform in the index. The stable KC
+  workflow promotes only the accepted core index, reuses matching official
+  tags, and blocks conflicts. Production ACR applies the same rule to all
+  release targets. See [release acceptance records](testing/acceptance/README.md).
 - Fixed-version bootstrap dependencies and resource packages are published with
   both Linux architectures under `ghcr.io/<owner>`. Subsequent KC
   candidates reuse the complete index, including its original digest and
