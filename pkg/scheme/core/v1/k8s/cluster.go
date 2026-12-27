@@ -606,8 +606,8 @@ func (stepper *Recovery) InitSteps(ctx context.Context) error {
 }
 
 func (stepper *Recovery) Validate() error {
-	if len(stepper.NodeIPList) == 0 || len(stepper.NodeNameList) == 0 {
-		return fmt.Errorf("number of master nodes cannot be empty")
+	if len(stepper.NodeIPList) == 0 || len(stepper.NodeIPList) != len(stepper.NodeNameList) {
+		return fmt.Errorf("recovery requires a name and IP for each master")
 	}
 	if stepper.RestoreDir == "" {
 		return fmt.Errorf("restore cannot be empty")
@@ -733,105 +733,113 @@ func (stepper *Recovery) MakeInstallSteps(ctx context.Context, metadata *compone
 }
 
 func (stepper *Recovery) Install(ctx context.Context, opts component.Options) ([]byte, error) {
-	_, err := stepper.Download(ctx, opts)
+	if err := stepper.Validate(); err != nil {
+		return nil, err
+	}
+	layout, err := stepper.recoveryLayout()
 	if err != nil {
 		return nil, err
 	}
-	_, err = stepper.BeforeRecovery(ctx, opts)
+	if downloadErr := stepper.download(ctx, layout); downloadErr != nil {
+		return nil, downloadErr
+	}
+	attempt, err := stepper.beforeRecovery(ctx, opts, layout)
 	if err != nil {
 		return nil, err
 	}
-	result, err := stepper.Recovering(ctx, opts)
-	if err != nil {
-		return nil, stepper.rollback(ctx, opts, true, err)
+	defer attempt.removeEmptyWorkDirs()
+	if err := stepper.recovering(ctx, opts, layout.snapshot.path, attempt); err != nil {
+		return nil, attempt.rollback(ctx, opts.DryRun, err)
 	}
-	return result, nil
+	return nil, nil
 }
 
 func (stepper *Recovery) Uninstall(ctx context.Context, opts component.Options) ([]byte, error) {
 	return nil, fmt.Errorf("recovery does not support uninstall")
 }
 
-func (stepper *Recovery) NewInstance() component.ObjectMeta {
-	return stepper
+func (*Recovery) NewInstance() component.ObjectMeta {
+	return &Recovery{}
 }
 
 func (stepper *Recovery) Download(ctx context.Context, _ component.Options) ([]byte, error) {
-	b, err := stepper.backupStoreCreate(ctx)
+	layout, err := stepper.recoveryLayout()
 	if err != nil {
-		logger.Errorf("create backup store failed: %s", err.Error())
 		return nil, err
 	}
-	downloadFile := filepath.Join(stepper.RestoreDir, filepath.Base(stepper.BackupFileName))
-	const snapshotMode = 0600
-	err = downloader.AtomicWriteContext(ctx, downloadFile, snapshotMode, func(writer io.Writer) error {
-		if stepper.BackupFileMD5 == "" && stepper.BackupFileSize == 0 {
-			return b.Download(ctx, stepper.BackupFileName, writer)
+	return nil, stepper.download(ctx, layout)
+}
+
+func (stepper *Recovery) download(ctx context.Context, layout *recoveryLayout) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if stepper.BackupFileSize <= 0 || !validRecoveryChecksum(stepper.BackupFileMD5) {
+		return fmt.Errorf("recovery requires positive snapshot size and a valid MD5 checksum")
+	}
+	store, err := stepper.backupStoreCreate(ctx)
+	if err != nil {
+		return fmt.Errorf("create backup store: %w", err)
+	}
+	if local, ok := store.(*bs.FilesystemStore); ok {
+		if sourceErr := layout.checkSource(local.RootDir, stepper.BackupFileName); sourceErr != nil {
+			return sourceErr
 		}
+	}
+	const snapshotMode = 0600
+	err = downloader.AtomicWriteContext(ctx, layout.snapshot.path, snapshotMode, func(writer io.Writer) error {
 		checksum := newSnapshotChecksum()
-		if downloadErr := b.Download(ctx, stepper.BackupFileName, io.MultiWriter(writer, checksum)); downloadErr != nil {
+		if downloadErr := store.Download(ctx, stepper.BackupFileName, io.MultiWriter(writer, checksum)); downloadErr != nil {
 			return downloadErr
 		}
 		return stepper.checkSnapshot(checksum)
 	})
 	if err != nil {
-		logger.Errorf("download backup file failed: %s", err.Error())
-		return nil, err
+		return fmt.Errorf("download backup file: %w", err)
 	}
-
-	logger.Info("download backup file successfully")
-
-	return nil, nil
+	return nil
 }
 
-func (stepper *Recovery) BeforeRecovery(ctx context.Context, opts component.Options) ([]byte, error) {
-	// check the download file's size and md5 value
-	downloadFile := filepath.Join(stepper.RestoreDir, filepath.Base(stepper.BackupFileName))
-	render, err := os.Open(downloadFile)
-	if err != nil {
-		logger.Errorf("open backup file %s failed: %s", downloadFile, err.Error())
-		return nil, err
-	}
-	defer render.Close()
-
-	fileInfo, err := render.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if fileInfo.Size() != stepper.BackupFileSize {
-		logger.Errorf("download backup file size is different from backup file size")
-		return nil, fmt.Errorf("download backup file size is different from backup file size")
-	}
-
-	checksum := newSnapshotChecksum()
-	if _, err := io.Copy(checksum, render); err != nil {
-		logger.Errorf("read download backup file failed: %v", err)
-		return nil, err
-	}
-	if err := stepper.checkSnapshot(checksum); err != nil {
+func (stepper *Recovery) beforeRecovery(ctx context.Context, opts component.Options, layout *recoveryLayout) (*recoveryAttempt, error) {
+	if err := stepper.verifySnapshot(layout.snapshot.path); err != nil {
 		return nil, err
 	}
 	if _, err := recoveryEtcdRunning(ctx, opts.DryRun); err != nil {
 		return nil, fmt.Errorf("check local etcd runtime before moving manifests: %w", err)
 	}
 
-	if err := moveRecoveryDirectory(ctx, opts.DryRun, stepper.ManifestsYaml, stepper.TmpStaticYaml); err != nil {
-		return nil, fmt.Errorf("move static manifests: %w", err)
+	attempt, err := newRecoveryAttempt(layout, opts.DryRun)
+	if err != nil {
+		return nil, err
 	}
-
-	if err := retryFunc(ctx, recoveryPollInterval, "wait for local etcd to stop", func(ctx context.Context) error {
-		return checkRecoveryEtcdStopped(ctx, opts.DryRun)
-	}); err != nil {
-		return nil, stepper.rollback(ctx, opts, false, err)
+	if err := attempt.moveOriginals(ctx, opts.DryRun); err != nil {
+		attempt.removeEmptyWorkDirs()
+		return nil, err
 	}
+	return attempt, nil
+}
 
-	if err := moveRecoveryDirectory(ctx, opts.DryRun, stepper.EtcdDataDir, stepper.TmpEtcdDataDir); err != nil {
-		return nil, stepper.rollback(ctx, opts, false, fmt.Errorf("move etcd data: %w", err))
+func (stepper *Recovery) verifySnapshot(path string) error {
+	if _, err := inspectRecoveryPath(path, false, true); err != nil {
+		return err
 	}
-
-	logger.Info("before-recovery successfully")
-
-	return nil, nil
+	reader, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open backup file %s: %w", path, err)
+	}
+	defer reader.Close()
+	info, err := reader.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != stepper.BackupFileSize {
+		return fmt.Errorf("download backup file size is different from backup file size")
+	}
+	checksum := newSnapshotChecksum()
+	if _, err := io.Copy(checksum, reader); err != nil {
+		return fmt.Errorf("read download backup file: %w", err)
+	}
+	return stepper.checkSnapshot(checksum)
 }
 
 type snapshotChecksum struct {
@@ -870,86 +878,52 @@ func snapshotRestoreCommand(hasEtcdutl bool, name, cluster, ip, snapshot, dataDi
 		"--initial-cluster-token", "etcd-cluster", "--initial-advertise-peer-urls", "https://" + ip + ":2380", "--data-dir", dataDir}
 }
 
-func (stepper *Recovery) Recovering(ctx context.Context, opts component.Options) ([]byte, error) {
-	// etcd snapshot
+func (stepper *Recovery) recovering(ctx context.Context, opts component.Options, snapshot string, attempt *recoveryAttempt) error {
 	hostInfo, err := sysutil.HostInfo()
 	if err != nil {
-		logger.Errorf("get host info failed: %s", err.Error())
-		return nil, err
+		return fmt.Errorf("get host info: %w", err)
 	}
 	agentConfig, err := config.TryLoadFromDisk()
 	if err != nil {
-		return nil, errors.WithMessage(err, "load agent config")
+		return errors.WithMessage(err, "load agent config")
 	}
 	ip, err := netutil.GetDefaultIP(true, agentConfig.IPDetect)
 	if err != nil {
-		logger.Errorf("get node ip failed: %s", err.Error())
-		return nil, err
+		return fmt.Errorf("get node ip: %w", err)
+	}
+	return stepper.restoreSnapshot(ctx, opts.DryRun, snapshot, attempt, hostInfo.Hostname, ip.String())
+}
+
+func (stepper *Recovery) restoreSnapshot(
+	ctx context.Context, dryRun bool, snapshot string, attempt *recoveryAttempt, hostname, ip string,
+) error {
+	peers := make([]string, 0, len(stepper.NodeNameList))
+	endpoints := make([]string, 0, len(stepper.NodeNameList))
+	for i, name := range stepper.NodeNameList {
+		peers = append(peers, fmt.Sprintf("%s=https://%s:2380", name, stepper.NodeIPList[i]))
+		endpoints = append(endpoints, "https://"+stepper.NodeIPList[i]+":2379")
 	}
 
-	ec, err := cmdutil.RunCmdWithContext(ctx, opts.DryRun, "mkdir", "-p", stepper.EtcdDataDir)
-	if err != nil {
-		if ec != nil {
-			logger.Errorf("mkdir etcd data dir failed: %s", ec.StdErr())
-		}
-		return nil, err
-	}
-
-	etcdCluster := fmt.Sprintf("%s=https://%s:2380",
-		stepper.NodeNameList[len(stepper.NodeNameList)-1], stepper.NodeIPList[len(stepper.NodeIPList)-1])
-	etcdHost := fmt.Sprintf("https://%s:2379", stepper.NodeIPList[len(stepper.NodeIPList)-1])
-	for i := len(stepper.NodeNameList) - 2; i >= 0; i-- {
-		etcdCluster = fmt.Sprintf("%s=https://%s:2380,%s",
-			stepper.NodeNameList[i], stepper.NodeIPList[i], etcdCluster)
-		etcdHost = fmt.Sprintf("https://%s:2379,%s", stepper.NodeIPList[i], etcdHost)
-	}
-
-	// etcd snapshot cmd
-	downloadFile := filepath.Join(stepper.RestoreDir, filepath.Base(stepper.BackupFileName))
+	// Restore to a private directory on the live volume before publishing anything.
 	_, lookupErr := exec.LookPath("etcdutl")
-	tool, args := snapshotRestoreCommand(lookupErr == nil, hostInfo.Hostname, etcdCluster, ip.String(), downloadFile, stepper.EtcdDataDir)
-	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, tool, args...)
-	if err != nil {
-		if ec != nil {
-			logger.Errorf("etcd snapshot cmd failed: %s", ec.StdErr())
-		}
-		return nil, err
+	tool, args := snapshotRestoreCommand(lookupErr == nil, hostname, strings.Join(peers, ","), ip, snapshot, attempt.etcd.staged())
+	if _, err := cmdutil.RunCmdWithContext(ctx, dryRun, tool, args...); err != nil {
+		return fmt.Errorf("restore etcd snapshot: %w", err)
 	}
-
-	// Publish the complete manifests together so kubelet cannot observe a partial copy.
-	if err = copyRecoveryDirectory(ctx, opts.DryRun, stepper.TmpStaticYaml, stepper.ManifestsYaml); err != nil {
-		return nil, fmt.Errorf("restore static manifests: %w", err)
+	if err := attempt.publish(ctx, dryRun); err != nil {
+		return err
 	}
-
-	// check etcd cluster health
-	err = retryFunc(ctx, recoveryPollInterval, "check etcd cluster status", func(ctx context.Context) error {
-		return checkRecoveryEtcd(ctx, opts.DryRun, etcdHost)
+	if err := retryFunc(ctx, recoveryPollInterval, "check etcd cluster status", func(ctx context.Context) error {
+		return checkRecoveryEtcd(ctx, dryRun, strings.Join(endpoints, ","))
+	}); err != nil {
+		return err
+	}
+	if _, err := cmdutil.RunCmdWithContext(ctx, dryRun, "systemctl", "restart", "kubelet"); err != nil {
+		return fmt.Errorf("restart kubelet: %w", err)
+	}
+	return retryFunc(ctx, recoveryPollInterval, "check kubelet status", func(ctx context.Context) error {
+		return checkRecoveryKubelet(ctx, dryRun)
 	})
-	if err != nil {
-		logger.Errorf("check etcd cmd failed: %s", err.Error())
-		return nil, err
-	}
-
-	// systemctl restart kubelet
-	ec, err = cmdutil.RunCmdWithContext(ctx, opts.DryRun, "systemctl", "restart", "kubelet")
-	if err != nil {
-		if ec != nil {
-			logger.Errorf("restart kubelet cmd failed: %s", ec.StdErr())
-		}
-		return nil, err
-	}
-
-	err = retryFunc(ctx, recoveryPollInterval, "check kubelet status", func(ctx context.Context) error {
-		return checkRecoveryKubelet(ctx, opts.DryRun)
-	})
-	if err != nil {
-		logger.Errorf("check kubelet status cmd failed: %s", err.Error())
-		return nil, err
-	}
-
-	logger.Info("recovering successfully")
-
-	return nil, nil
 }
 
 func checkRecoveryEtcd(ctx context.Context, dryRun bool, endpoints string) error {
@@ -1016,72 +990,6 @@ const (
 	recoveryPollInterval    = 5 * time.Second
 	recoveryRollbackTimeout = 5 * time.Minute
 )
-
-func moveRecoveryDirectory(ctx context.Context, dryRun bool, src, dst string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Let the move report its outcome before acting on cancellation. Across
-	// filesystems mv must finish copying before it removes the source.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryRollbackTimeout)
-	defer cancel()
-	_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "bash", "-c",
-		`test -d "$1" && mv --backup=numbered -T -- "$1" "$2"`, "move-aside", src, dst)
-	return err
-}
-
-func copyRecoveryDirectory(ctx context.Context, dryRun bool, src, dst string) error {
-	_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "bash", "-c", `
-		stage=$(mktemp -d -- "$2.kc-restore.XXXXXXXX") || exit
-		trap 'rm -rf -- "$stage"' EXIT
-		cp -aT -- "$1" "$stage/data" &&
-			rm -rf -- "$2" &&
-			mv -T -- "$stage/data" "$2"`, "restore-directory", src, filepath.Clean(dst))
-	return err
-}
-
-// Roll back only directories moved by this attempt, even if the task timed out.
-func (stepper *Recovery) rollback(ctx context.Context, opts component.Options, etcdMoved bool, cause error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryRollbackTimeout)
-	defer cancel()
-
-	err := stepper.restoreMovedDirectories(ctx, opts.DryRun, etcdMoved)
-	if err != nil {
-		return fmt.Errorf("%w; rollback failed (saved manifests %s, saved etcd %s): %w",
-			cause, stepper.TmpStaticYaml, stepper.TmpEtcdDataDir, err)
-	}
-	return cause
-}
-
-func (stepper *Recovery) restoreMovedDirectories(ctx context.Context, dryRun, etcdMoved bool) error {
-	if !etcdMoved {
-		// Live etcd was never moved. Never touch it, or replace a live manifests directory here.
-		_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "bash", "-c",
-			`test ! -e "$2" && test ! -L "$2" && mv -T -- "$1" "$2"`,
-			"restore-manifests", stepper.TmpStaticYaml, stepper.ManifestsYaml)
-		return err
-	}
-
-	// Check both backups before changing either live path. Retain manifests
-	// from the failed restore while kubelet stops those static pods.
-	_, err := cmdutil.RunCmdWithContext(ctx, dryRun, "bash", "-c", `
-		test -d "$1" && test -d "$2" || exit 1
-		if test -e "$3" || test -L "$3"; then
-			mv --backup=numbered -T -- "$3" "$1.failed"
-		fi`, "quiesce-restore", stepper.TmpStaticYaml, stepper.TmpEtcdDataDir, stepper.ManifestsYaml)
-	if err != nil {
-		return err
-	}
-	if err := retryFunc(ctx, recoveryPollInterval, "wait for local etcd to stop before rollback", func(ctx context.Context) error {
-		return checkRecoveryEtcdStopped(ctx, dryRun)
-	}); err != nil {
-		return err
-	}
-	if err := copyRecoveryDirectory(ctx, dryRun, stepper.TmpEtcdDataDir, stepper.EtcdDataDir); err != nil {
-		return fmt.Errorf("restore original etcd data: %w", err)
-	}
-	return copyRecoveryDirectory(ctx, dryRun, stepper.TmpStaticYaml, stepper.ManifestsYaml)
-}
 
 func retryFunc(ctx context.Context, intervalTime time.Duration, funcName string, fn func(ctx context.Context) error) error {
 	var lastErr error

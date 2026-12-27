@@ -2139,12 +2139,11 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 		return
 	}
 
-	// A backup that is being created, restored or deleted is not a usable
-	// restore source; a deleting/delete-failed record must be resolved first
-	// (retry the cleanup or keep the backup).
+	// Recovery needs a completed backup. A deleting/delete-failed record
+	// must be resolved first (retry the cleanup or keep the backup).
 	switch b.Status.ClusterBackupStatus {
 	case v1.ClusterBackupCreating, v1.ClusterBackupRestoring,
-		v1.ClusterBackupDeleting, v1.ClusterBackupDeleteFailed:
+		v1.ClusterBackupDeleting, v1.ClusterBackupDeleteFailed, v1.ClusterBackupError:
 		restplus.HandleBadRequest(response, request,
 			fmt.Errorf("backup %s is %s now, can't recovery", b.Name, b.Status.ClusterBackupStatus))
 		return

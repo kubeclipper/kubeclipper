@@ -3,29 +3,29 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 )
 
 func TestRecoveryDownload(t *testing.T) {
-	r := Recovery{StoreType: "fs", BackupPointRootDir: t.TempDir(), RestoreDir: t.TempDir(), BackupFileName: "snap"}
+	r := recoveryFixture(t)
 	src := filepath.Join(r.BackupPointRootDir, "snap")
 	dst := filepath.Join(r.RestoreDir, "snap")
 	for _, data := range []string{"long-old", "new"} {
 		if err := os.WriteFile(src, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
+		setRecoverySnapshotMetadata(t, r, data)
 		if _, err := r.Download(context.Background(), component.Options{}); err != nil {
 			t.Fatal(err)
 		}
@@ -68,10 +68,18 @@ func checkRecoveryFile(t *testing.T, path, want string) {
 func recoveryFixture(t *testing.T) *Recovery {
 	t.Helper()
 	root := t.TempDir()
-	r := &Recovery{RestoreDir: root, BackupFileName: "snap", FileDir: FileDir{
-		EtcdDataDir: filepath.Join(root, "data"), ManifestsYaml: filepath.Join(root, "manifests"),
-		TmpEtcdDataDir: filepath.Join(root, "old-data"), TmpStaticYaml: filepath.Join(root, "old-manifests"),
-	}}
+	restore := filepath.Join(root, "restore")
+	if err := os.Mkdir(restore, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := &Recovery{
+		RestoreDir: restore, BackupPointRootDir: t.TempDir(), BackupFileName: "snap",
+		NodeNameList: []string{"master"}, NodeIPList: []string{"192.0.2.1"},
+		FileDir: FileDir{
+			EtcdDataDir: filepath.Join(root, "data"), ManifestsYaml: filepath.Join(root, "manifests"),
+			TmpEtcdDataDir: filepath.Join(restore, "old-data"), TmpStaticYaml: filepath.Join(restore, "old-manifests"),
+		},
+	}
 	for _, dir := range []string{r.EtcdDataDir, r.ManifestsYaml} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -85,7 +93,7 @@ func recoveryFixture(t *testing.T) *Recovery {
 
 func TestRecoveryPreflightPreservesLiveData(t *testing.T) {
 	r := recoveryFixture(t)
-	if _, err := r.BeforeRecovery(context.Background(), component.Options{}); err == nil {
+	if _, err := prepareRecovery(t, r, context.Background()); err == nil {
 		t.Fatal("missing snapshot accepted")
 	}
 	for _, dir := range []string{r.EtcdDataDir, r.ManifestsYaml} {
@@ -100,7 +108,7 @@ func TestRecoveryPreflightRuntimeFailurePreservesLiveData(t *testing.T) {
 	marker := filepath.Join(bin, "moved")
 	t.Setenv("MOVE_MARKER", marker)
 	writeRecoveryCommand(t, bin, "mv", `touch "$MOVE_MARKER"; exit 20`)
-	_, err := r.BeforeRecovery(context.Background(), component.Options{})
+	_, err := prepareRecovery(t, r, context.Background())
 	if err == nil || !strings.Contains(err.Error(), "check local etcd runtime") {
 		t.Fatalf("expected preflight runtime failure: %v", err)
 	}
@@ -154,7 +162,7 @@ func writeRecoveryCommand(t *testing.T, dir, name, script string) {
 }
 
 func TestRecoveryCanceledDownloadPreservesSnapshot(t *testing.T) {
-	r := Recovery{StoreType: "fs", BackupPointRootDir: t.TempDir(), RestoreDir: t.TempDir(), BackupFileName: "snap"}
+	r := recoveryFixture(t)
 	for path, content := range map[string]string{
 		filepath.Join(r.BackupPointRootDir, "snap"): "new",
 		filepath.Join(r.RestoreDir, "snap"):         "old snapshot",
@@ -163,6 +171,7 @@ func TestRecoveryCanceledDownloadPreservesSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	setRecoverySnapshotMetadata(t, r, "new")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := r.Download(ctx, component.Options{}); !errors.Is(err, context.Canceled) {
@@ -181,51 +190,68 @@ func TestRecoveryRollback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recoveryFixture(t)
-			if err := os.Rename(r.ManifestsYaml, r.TmpStaticYaml); err != nil {
+			attempt := recoveryAttemptFixture(t, r)
+			ctx := context.Background()
+			if err := attempt.save(ctx, &attempt.manifests); err != nil {
 				t.Fatal(err)
 			}
 			if tc.etcdMoved {
-				prepareFailedRecovery(t, r, tc.missingBackup)
+				stageFailedRecovery(t, attempt)
+			}
+			if tc.missingBackup {
+				if err := os.RemoveAll(attempt.etcd.backup()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			fakeRecoveryRuntime(t, "exit 0")
 
-			ctx, cancel := context.WithCancel(context.Background())
+			canceled, cancel := context.WithCancel(ctx)
 			cancel()
 			cause := errors.New("restore failed")
-			err := r.rollback(ctx, component.Options{}, tc.etcdMoved, cause)
+			err := attempt.rollback(canceled, false, cause)
 			if !errors.Is(err, cause) || strings.Contains(err.Error(), "rollback failed") != tc.missingBackup {
 				t.Fatalf("unexpected rollback result: %v", err)
 			}
 			want := "live"
 			if tc.missingBackup {
 				want = "failed restore"
+				checkRecoveryFile(t, filepath.Join(attempt.manifests.backup(), "marker"), "live")
+				if !strings.Contains(err.Error(), attempt.manifests.backup()) || strings.Contains(err.Error(), r.TmpEtcdDataDir) {
+					t.Errorf("incorrect retained backup diagnostics: %v", err)
+				}
 			}
-			for _, dir := range []string{r.EtcdDataDir, r.ManifestsYaml} {
-				checkRecoveryFile(t, filepath.Join(dir, "marker"), want)
-			}
-			if tc.etcdMoved {
-				checkRecoveryFile(t, filepath.Join(r.TmpStaticYaml, "marker"), "live")
-			}
-			if tc.etcdMoved && !tc.missingBackup {
-				checkRecoveryFile(t, filepath.Join(r.TmpEtcdDataDir, "marker"), "live")
-				checkRecoveryFile(t, filepath.Join(r.TmpStaticYaml+".failed", "marker"), "failed restore")
+			for _, dir := range []recoveryDirectory{attempt.etcd, attempt.manifests} {
+				checkRecoveryFile(t, filepath.Join(dir.live, "marker"), want)
+				if tc.etcdMoved && !tc.missingBackup {
+					checkRecoveryFile(t, filepath.Join(dir.staged(), "marker"), "failed restore")
+					if err := checkDirectoryIdentity(dir.live, dir.original); err != nil {
+						t.Error(err)
+					}
+				}
 			}
 		})
 	}
 }
 
-func prepareFailedRecovery(t *testing.T, r *Recovery, missingBackup bool) {
+func stageFailedRecovery(t *testing.T, attempt *recoveryAttempt) {
 	t.Helper()
-	if !missingBackup {
-		if err := os.Rename(r.EtcdDataDir, r.TmpEtcdDataDir); err != nil {
-			t.Fatal(err)
-		}
+	ctx := context.Background()
+	if err := attempt.save(ctx, &attempt.etcd); err != nil {
+		t.Fatal(err)
 	}
-	for _, dir := range []string{r.ManifestsYaml, r.EtcdDataDir} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
+	for _, dir := range []*recoveryDirectory{&attempt.manifests, &attempt.etcd} {
+		if err := os.Mkdir(dir.staged(), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "marker"), []byte("failed restore"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir.staged(), "marker"), []byte("failed restore"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dir.staged())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir.replacement = info
+		if err := attempt.move(ctx, dir.staged(), dir.live, info); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -262,10 +288,12 @@ func TestRecoveryS3DownloadIsAtomic(t *testing.T) {
 	}))
 	defer server.Close()
 
-	r := Recovery{StoreType: "s3", Endpoint: strings.TrimPrefix(server.URL, "http://"),
-		Bucket: "snapshots", RestoreDir: t.TempDir(), BackupFileName: "nested/snap"}
+	r := recoveryFixture(t)
+	r.StoreType, r.Endpoint = "s3", strings.TrimPrefix(server.URL, "http://")
+	r.Bucket, r.BackupFileName = "snapshots", "nested/snap"
 	for i, want := range []string{long, short, short} {
 		response.Store(int32(i))
+		setRecoverySnapshotMetadata(t, r, want)
 		_, err := r.Download(context.Background(), component.Options{})
 		if (err != nil) != (i == 2) {
 			t.Fatalf("download %d: %v", i, err)
@@ -296,9 +324,40 @@ func writeRecoverySnapshot(t *testing.T, r *Recovery) {
 	r.BackupFileMD5 = "c322d3de29d2b0c5e2e011dad5e77df2"
 }
 
+func setRecoverySnapshotMetadata(t *testing.T, r *Recovery, data string) {
+	t.Helper()
+	sum := newSnapshotChecksum()
+	if _, err := io.WriteString(sum, data); err != nil {
+		t.Fatal(err)
+	}
+	r.BackupFileSize = int64(len(data))
+	r.BackupFileMD5 = fmt.Sprintf("%x", sum.Sum(nil))
+}
+
+func prepareRecovery(t *testing.T, r *Recovery, ctx context.Context) (*recoveryAttempt, error) {
+	t.Helper()
+	layout, err := r.recoveryLayout()
+	if err != nil {
+		return nil, err
+	}
+	return r.beforeRecovery(ctx, component.Options{}, layout)
+}
+
+func recoveryAttemptFixture(t *testing.T, r *Recovery) *recoveryAttempt {
+	t.Helper()
+	layout, err := r.recoveryLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := newRecoveryAttempt(layout, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func TestRecoveryMoveFailurePreservesLiveAndPriorCopies(t *testing.T) {
 	r := recoveryFixture(t)
-	writeRecoverySnapshot(t, r)
 	if err := os.Mkdir(r.TmpStaticYaml, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -306,9 +365,9 @@ func TestRecoveryMoveFailurePreservesLiveAndPriorCopies(t *testing.T) {
 	if err := os.WriteFile(prior, []byte("prior"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	bin := fakeRecoveryRuntime(t, "exit 0")
-	writeRecoveryCommand(t, bin, "mv", "exit 19")
-	if _, err := r.BeforeRecovery(context.Background(), component.Options{}); err == nil {
+	attempt := recoveryAttemptFixture(t, r)
+	attempt.rename = func(_, _ string) error { return errors.New("injected move failure") }
+	if err := attempt.moveOriginals(context.Background(), false); err == nil {
 		t.Fatal("failed manifests move reported success")
 	}
 	checkRecoveryFile(t, prior, "prior")
@@ -319,52 +378,26 @@ func TestRecoveryMoveFailurePreservesLiveAndPriorCopies(t *testing.T) {
 
 func TestRecoveryCancellationRestoresOnlyMovedManifests(t *testing.T) {
 	r := recoveryFixture(t)
-	writeRecoverySnapshot(t, r)
-	bin := fakeRecoveryRuntime(t, "echo running-etcd")
+	fakeRecoveryRuntime(t, "echo running-etcd")
+	attempt := recoveryAttemptFixture(t, r)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	original, err := os.Stat(r.ManifestsYaml)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Run the real move before signaling cancellation, without relying on probe timing.
-	realMove, err := exec.LookPath("mv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved := filepath.Join(bin, "moved")
-	t.Setenv("REAL_MV", realMove)
-	t.Setenv("MOVE_MARKER", moved)
-	writeRecoveryCommand(t, bin, "mv", `"$REAL_MV" "$@" && touch "$MOVE_MARKER"`)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if _, statErr := os.Stat(moved); statErr == nil {
-					cancel()
-					return
-				}
-			}
+	attempt.rename = func(source, target string) error {
+		err := renameRecoveryDirectory(source, target)
+		if source == r.ManifestsYaml && err == nil {
+			cancel()
 		}
-	}()
-	_, err = r.BeforeRecovery(ctx, component.Options{})
-	cancel()
-	<-done
-	if !errors.Is(err, context.Canceled) {
+		return err
+	}
+
+	if err := attempt.moveOriginals(ctx, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled preflight: %v", err)
 	}
-	info, err := os.Stat(r.ManifestsYaml)
-	if err != nil || !os.SameFile(original, info) {
+	if err := checkDirectoryIdentity(r.ManifestsYaml, attempt.manifests.original); err != nil {
 		t.Errorf("original manifests not restored: %v", err)
 	}
 	checkRecoveryFile(t, filepath.Join(r.EtcdDataDir, "marker"), "live")
-	if _, err := os.Stat(r.TmpEtcdDataDir); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(attempt.etcd.backup()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("unexpected etcd backup: %v", err)
 	}
 }
@@ -372,32 +405,28 @@ func TestRecoveryCancellationRestoresOnlyMovedManifests(t *testing.T) {
 func TestRecoveryEtcdMoveFailureCanRetry(t *testing.T) {
 	r := recoveryFixture(t)
 	writeRecoverySnapshot(t, r)
-	bin := fakeRecoveryRuntime(t, "exit 0")
-	realMove, err := exec.LookPath("mv")
-	if err != nil {
-		t.Fatal(err)
+	fakeRecoveryRuntime(t, "exit 0")
+	first := recoveryAttemptFixture(t, r)
+	first.rename = func(source, target string) error {
+		if source == r.EtcdDataDir {
+			return errors.New("injected etcd move failure")
+		}
+		return renameRecoveryDirectory(source, target)
 	}
-	t.Setenv("REAL_MV", realMove)
-	t.Setenv("OLD_DATA", r.TmpEtcdDataDir)
-	writeRecoveryCommand(t, bin, "mv", `
-		for arg do
-			test "$arg" != "$OLD_DATA" || exit 19
-		done
-		exec "$REAL_MV" "$@"`)
 	ctx := context.Background()
-	if _, err := r.BeforeRecovery(ctx, component.Options{}); err == nil || !strings.Contains(err.Error(), "move etcd data") {
+	if err := first.moveOriginals(ctx, false); err == nil || !strings.Contains(err.Error(), "move etcd data") {
 		t.Fatalf("expected etcd move failure: %v", err)
 	}
 	for _, dir := range []string{r.EtcdDataDir, r.ManifestsYaml} {
 		checkRecoveryFile(t, filepath.Join(dir, "marker"), "live")
 	}
 
-	writeRecoveryCommand(t, bin, "mv", `exec "$REAL_MV" "$@"`)
-	if _, err := r.BeforeRecovery(ctx, component.Options{}); err != nil {
+	second, err := prepareRecovery(t, r, ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{r.TmpEtcdDataDir, r.TmpStaticYaml} {
-		checkRecoveryFile(t, filepath.Join(dir, "marker"), "live")
+	for _, dir := range []recoveryDirectory{second.etcd, second.manifests} {
+		checkRecoveryFile(t, filepath.Join(dir.backup(), "marker"), "live")
 	}
 }
 

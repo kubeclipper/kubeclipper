@@ -70,7 +70,8 @@ func TestClusterAndNodeCleanupNeverRecursivelyRemoveMountedCalicoRuntime(t *test
 }
 
 func TestClusterCleanupReportsDirectoryFailures(t *testing.T) {
-	steps, err := Clear(masterStepFixtureCluster(), masterStepFixtureMetadata())
+	metadata := masterStepFixtureMetadata()
+	steps, err := Clear(masterStepFixtureCluster(), metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +83,18 @@ func TestClusterCleanupReportsDirectoryFailures(t *testing.T) {
 	}
 	if !findStep(t, steps, "removeDockershimDataDir").ErrIgnore {
 		t.Error("optional dockershim cleanup became mandatory")
+	}
+	config := findStep(t, steps, "removeKubernetesConfig")
+	if len(config.Nodes) != len(metadata.GetAllNodes()) {
+		t.Fatalf("Kubernetes config cleanup targets %v, want all cluster nodes", config.Nodes)
+	}
+	for i, node := range metadata.GetAllNodes() {
+		if config.Nodes[i].ID != node.ID {
+			t.Errorf("config cleanup target %d is %s, want %s", i, config.Nodes[i].ID, node.ID)
+		}
+	}
+	if !reflect.DeepEqual(config.Commands[0].ShellCommand, []string{"rm", "-rf", K8SDefaultConfigDir}) {
+		t.Fatalf("unexpected config cleanup: %v", config.Commands)
 	}
 }
 

@@ -1084,35 +1084,20 @@ func Clear(c *v1.Cluster, metadata *component.ExtraMetadata) ([]v1.Step, error) 
 	nodes := utils.UnwrapNodeList(metadata.GetAllNodes())
 	masters := utils.UnwrapNodeList(metadata.Masters)
 	workers := utils.UnwrapNodeList(metadata.Workers)
-	// remove etcd data dir
-	steps = append(steps,
-		doCommandRemoveStep("clearDatabase", masters,
-			strutil.StringDefaultIfEmpty(EtcdDefaultDataDir, c.Etcd.DataDir)))
-	kubeletDataDir := KubeletDefaultDataDir
-	if c.Kubelet.RootDir != "" {
-		kubeletDataDir = c.Kubelet.RootDir
+	requiredRemove := func(name string, targets []v1.StepNode, dirs ...string) v1.Step {
+		step := doCommandRemoveStep(name, targets, dirs...)
+		step.ErrIgnore = false
+		return step
 	}
+	kubeletDataDir := strutil.StringDefaultIfEmpty(KubeletDefaultDataDir, c.Kubelet.RootDir)
 	steps = append(steps,
-		doCommandRemoveStep("removeKubeletDataDir", nodes, kubeletDataDir),
+		requiredRemove("clearDatabase", masters, strutil.StringDefaultIfEmpty(EtcdDefaultDataDir, c.Etcd.DataDir)),
+		requiredRemove("removeKubeletDataDir", nodes, kubeletDataDir),
 		doCommandRemoveStep("removeDockershimDataDir", nodes, DockershimDefaultDataDir),
+		requiredRemove("cleanCNIConfig", nodes, CniDefaultConfigDir),
+		requiredRemove("removeCNIData", nodes, "/var/lib/cni", "/var/lib/calico"),
+		requiredRemove("removeKubernetesConfig", nodes, K8SDefaultConfigDir),
 	)
-
-	// clean CNI config
-	steps = append(steps,
-		doCommandRemoveStep("cleanCNIConfig", nodes, CniDefaultConfigDir),
-		doCommandRemoveStep("removeCNIData", nodes, "/var/lib/cni", "/var/lib/calico"),
-	)
-
-	// clean Kubernetes config
-	steps = append(steps,
-		doCommandRemoveStep("removeKubernetesConfig", masters, K8SDefaultConfigDir))
-
-	// A node is not reusable until the cluster data and configuration are gone.
-	for i := range steps {
-		if steps[i].Name != "removeDockershimDataDir" {
-			steps[i].ErrIgnore = false
-		}
-	}
 
 	// clear worker /etc/hosts vip domain
 	// sed -i '/apiserver.cluster.local/d' /etc/hosts
