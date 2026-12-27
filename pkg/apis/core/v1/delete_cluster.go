@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,15 +37,6 @@ const (
 	clusterDeleteOperationAnnotation   = "kubeclipper.io/delete-operation"
 	clusterDeleteReservationAnnotation = "kubeclipper.io/delete-reservation"
 )
-
-func validateOperationTimeout(raw string) error {
-	seconds, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || seconds < int64(operations.MinOperationTimeout/time.Second) || seconds > int64(operations.MaxOperationTimeout/time.Second) {
-		return fmt.Errorf("invalid operation timeout %q: must be between %d and %d seconds", raw,
-			int64(operations.MinOperationTimeout/time.Second), int64(operations.MaxOperationTimeout/time.Second))
-	}
-	return nil
-}
 
 // Inspect durable operations before recovering a Terminating cluster. Reuse the
 // reserved name when a request stopped between the cluster and operation writes.

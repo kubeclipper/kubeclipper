@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/emicklei/go-restful"
 	"github.com/google/uuid"
@@ -49,16 +48,11 @@ func (h *handler) UpgradeCluster(request *restful.Request, response *restful.Res
 	}
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
 	ctx := request.Request.Context()
-	timeout := v1.DefaultOperationTimeoutSecs
-	if raw := request.QueryParameter("timeout"); raw != "" {
-		timeout = raw
-	}
-	if err = validateOperationTimeout(timeout); err != nil {
+	timeout, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
-	seconds, _ := strconv.ParseInt(timeout, 10, 64)
-	timeout = strconv.FormatInt(seconds, 10)
 	active := clu.Status.Upgrade
 	if clu.UID == "" || clu.ResourceVersion == "" || !clu.DeletionTimestamp.IsZero() || len(clu.PendingOperations) > 0 ||
 		(active == nil && clu.Status.Phase != v1.ClusterRunning) || (active != nil && (clu.Status.Phase != v1.ClusterUpgrading || active.TargetVersion != body.Version || active.Timeout != timeout || active.SingleNodeMaintenance != body.SingleNodeMaintenance)) {

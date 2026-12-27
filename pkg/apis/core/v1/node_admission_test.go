@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -28,7 +29,6 @@ import (
 	operationbuilder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
-	operationvalidation "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/validation"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/generic"
 )
 
@@ -80,10 +80,10 @@ func nodeChangeCases(action, target string) []nodeChangeCase {
 		{"duplicate", "", []string{target, target}, "duplicate node"},
 		{"duplicate-filtered", "", []string{target, filtered, filtered}, "duplicate node"},
 		{"empty-ID", "", []string{target, ""}, "empty node ID"},
-		{"default", "", []string{target}, ""},
 		{"existing-filter", "", []string{target, filtered}, ""},
-		{"min", "60", []string{target}, ""},
-		{"max", "86400", []string{target}, ""},
+	}
+	for _, spelling := range operationTimeoutSpellings() {
+		tests = append(tests, nodeChangeCase{spelling.name, spelling.raw, []string{target}, ""})
 	}
 	for _, raw := range []string{"0", "59", "86401", "oops", "9223372036854775808"} {
 		tests = append(tests, nodeChangeCase{"timeout-" + raw, raw, []string{target}, "invalid operation timeout"})
@@ -203,31 +203,32 @@ func checkNodeChangeAdmission(t *testing.T, action *nodeChangeAction, tc nodeCha
 		require.Len(t, stored.PendingOperations, 1)
 		wantTimeout := corev1.DefaultOperationTimeoutSecs
 		if tc.timeout != "" {
-			wantTimeout = tc.timeout
+			seconds, err := strconv.Atoi(tc.timeout)
+			require.NoError(t, err)
+			wantTimeout = strconv.Itoa(seconds)
 		}
 		assert.Equal(t, wantTimeout, stored.PendingOperations[0].Timeout)
-		assertNodeChangePlan(t, operator, stored, wantTimeout)
+		pending := stored.PendingOperations[0]
+		require.Equal(t, initial.ResourceVersion, pending.ClusterResourceVersion)
+		assertNodeChangePlan(t, operator, initial, &pending, wantTimeout)
 	}
 }
 
 func requestNodeChange(t *testing.T, h *handler, action *nodeChangeAction, tc nodeChangeCase, dryRun bool) *httptest.ResponseRecorder {
 	t.Helper()
-	ws := new(restful.WebService).Consumes(restful.MIME_JSON).Produces(restful.MIME_JSON)
-	ws.Route(ws.PUT("/clusters/{name}/nodes").To(h.AddOrRemoveNodes))
-	ws.Route(ws.PUT("/clusters/{name}/nodes/convert").To(h.ConvertNodes))
 	api := restful.NewContainer()
-	api.Add(ws)
+	api.Add(SetupWebService(h))
 	nodes := make(corev1.WorkerNodeList, 0, len(tc.ids))
 	for _, id := range tc.ids {
 		nodes = append(nodes, corev1.WorkerNode{ID: id})
 	}
 	body, err := json.Marshal(map[string]any{"nodes": nodes, "role": action.role, "operation": action.operation})
 	require.NoError(t, err)
-	url := fmt.Sprintf("/clusters/target%s?dryRun=%t", action.path, dryRun)
+	path := fmt.Sprintf("/api/core.kubeclipper.io/v1/clusters/target%s?dryRun=%t", action.path, dryRun)
 	if tc.timeout != "" {
-		url += "&timeout=" + tc.timeout
+		path += "&timeout=" + url.QueryEscape(tc.timeout)
 	}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, url, bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", restful.MIME_JSON)
 	res := httptest.NewRecorder()
 	api.ServeHTTP(res, req)
@@ -238,26 +239,27 @@ func admissionNodeIP(id string) string {
 	return map[string]string{"m1": "127.0.0.52", "m2": "127.0.0.53", "w": "127.0.0.54", "new": "127.0.0.55", "m3": "127.0.0.56"}[id]
 }
 
-func assertNodeChangePlan(t *testing.T, operator cluster.Operator, stored *corev1.Cluster, wantTimeout string) {
+func assertNodeChangePlan(t *testing.T, operator cluster.Operator, snapshot *corev1.Cluster, pending *corev1.PendingOperation, wantTimeout string) {
 	t.Helper()
-	pending := stored.PendingOperations[0]
 	extra := &component.ExtraMetadata{
-		OperationID: pending.OperationID, ClusterName: stored.Name, KubeVersion: stored.KubernetesVersion,
-		CRI: stored.ContainerRuntime.Type, ImageRegistry: "example.invalid",
+		OperationID: pending.OperationID, ClusterName: snapshot.Name, KubeVersion: snapshot.KubernetesVersion,
+		CRI: snapshot.ContainerRuntime.Type, ImageRegistry: "example.invalid",
 	}
-	for _, node := range stored.Masters {
+	for _, node := range snapshot.Masters {
 		ip := admissionNodeIP(node.ID)
 		extra.Masters = append(extra.Masters, component.Node{ID: node.ID, IPv4: ip, NodeIPv4: ip, Hostname: node.ID})
 	}
-	for _, node := range stored.Workers {
+	for _, node := range snapshot.Workers {
 		ip := admissionNodeIP(node.ID)
 		extra.Workers = append(extra.Workers, component.Node{ID: node.ID, IPv4: ip, NodeIPv4: ip, Hostname: node.ID})
 	}
-	plan, err := clusteroperation.BuildOperationAdapter(stored.DeepCopy(), pending, extra, nil, operator)
+	plan, err := clusteroperation.BuildOperationAdapter(snapshot.DeepCopy(), *pending, extra, nil, operator)
 	require.NoError(t, err)
-	op, err := operationbuilder.FromCoreOperation(t.Context(), plan, stored, operator)
-	require.NoError(t, err)
-	require.NoError(t, operationvalidation.ValidateOperation(op).ToAggregate())
+	writer := newPreflightOperationStore(t)
+	op, err := operationbuilder.CreateFromCore(t.Context(), writer, operator, snapshot, plan)
+	require.NoError(t, err, "publication through the real Operation registry")
+	require.Equal(t, 1, writer.backend.created)
+	assert.Equal(t, wantTimeout, op.Labels[common.LabelTimeoutSeconds])
 	seconds, err := strconv.Atoi(wantTimeout)
 	require.NoError(t, err)
 	assert.Equal(t, time.Duration(seconds)*time.Second, op.Spec.Timeout.Duration)

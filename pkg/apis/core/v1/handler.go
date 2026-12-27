@@ -264,11 +264,8 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 	}
 	// cluster name in path
 	clu := request.PathParameter("name")
-	timeoutSecs := v1.DefaultOperationTimeoutSecs
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
-	}
-	if err := validateOperationTimeout(timeoutSecs); err != nil {
+	timeoutSecs, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
@@ -446,11 +443,8 @@ func (h *handler) ConvertNodes(request *restful.Request, response *restful.Respo
 	}
 	// cluster name in path
 	clu := request.PathParameter("name")
-	timeoutSecs := v1.DefaultOperationTimeoutSecs
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
-	}
-	if err := validateOperationTimeout(timeoutSecs); err != nil {
+	timeoutSecs, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
@@ -716,11 +710,8 @@ func (h *handler) CreateClusters(request *restful.Request, response *restful.Res
 	}
 
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
-	timeoutSecs := v1.DefaultOperationTimeoutSecs
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
-	}
-	if err := validateOperationTimeout(timeoutSecs); err != nil {
+	timeoutSecs, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
