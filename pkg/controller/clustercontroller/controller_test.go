@@ -24,6 +24,8 @@ import (
 	"testing"
 
 	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +33,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/tools/cache"
+
+	listerv1 "github.com/kubeclipper/kubeclipper/pkg/client/lister/core/v1"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component/utils"
 	"github.com/kubeclipper/kubeclipper/pkg/logger"
@@ -509,5 +514,113 @@ func TestRegistrySyncWaitsForSuccessfulRetry(t *testing.T) {
 	syncRegistries()
 	if len(c.Status.Registries) != 1 || len(c.ContainerRuntime.Registries) != 0 || c.Status.RegistryOperation != "" || c.Status.RegistryTargetHash != "" {
 		t.Fatal("registry state did not finalize")
+	}
+}
+
+func TestNodeRoleLabelUsesPrivateCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		labels     map[string]string
+		concurrent bool
+	}{
+		{"retry", map[string]string{"unrelated": "original"}, false},
+		{"nil-labels", nil, false},
+		{"concurrent-read", map[string]string{"unrelated": "original"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: tc.labels, ResourceVersion: "1"}}
+			original := node.DeepCopy()
+			index := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+			require.NoError(t, index.Add(node))
+			writer := clustermock.NewMockNodeWriter(gomock.NewController(t))
+			r := &ClusterReconciler{NodeLister: listerv1.NewNodeLister(index), NodeWriter: writer}
+			reconcile := func() error {
+				return r.updateNodeRoleLabel(t.Context(), "cluster-a", node.Name, common.NodeRoleWorker)
+			}
+			if tc.concurrent {
+				ready := make(chan struct{})
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					got, err := r.NodeLister.Get(node.Name)
+					close(ready)
+					if !assert.NoError(t, err) {
+						return
+					}
+					for range 256 {
+						assert.Equal(t, original.Labels[common.LabelNodeRole], got.Labels[common.LabelNodeRole])
+						assert.Equal(t, original.Labels[common.LabelClusterName], got.Labels[common.LabelClusterName])
+					}
+				}()
+				<-ready
+				defer func() { <-done }()
+			}
+
+			conflict := apierrors.NewConflict(v1.Resource("nodes"), node.Name, errors.New("stale version"))
+			writer.EXPECT().UpdateNode(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, got *v1.Node) (*v1.Node, error) {
+				assert.NotSame(t, node, got)
+				assert.Equal(t, "cluster-a", got.Labels[common.LabelClusterName])
+				assert.Equal(t, string(common.NodeRoleWorker), got.Labels[common.LabelNodeRole])
+				return nil, conflict
+			})
+			require.ErrorIs(t, reconcile(), conflict)
+			assert.Equal(t, original, node, "a failed write must leave the shared object untouched")
+
+			// Simulate the informer observing the concurrent writer's version.
+			fresh := original.DeepCopy()
+			fresh.ResourceVersion = "2"
+			fresh.Labels = map[string]string{"unrelated": "fresh"}
+			require.NoError(t, index.Update(fresh))
+			var updated *v1.Node
+			writer.EXPECT().UpdateNode(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, got *v1.Node) (*v1.Node, error) {
+				assert.NotSame(t, fresh, got)
+				assert.Equal(t, "2", got.ResourceVersion)
+				assert.Equal(t, map[string]string{
+					"unrelated": "fresh", common.LabelClusterName: "cluster-a",
+					common.LabelNodeRole: string(common.NodeRoleWorker),
+				}, got.Labels)
+				updated = got
+				return got, nil
+			})
+			require.NoError(t, reconcile())
+			assert.Equal(t, map[string]string{"unrelated": "fresh"}, fresh.Labels, "even a successful write leaves the shared pointer untouched")
+			require.NotNil(t, updated)
+			require.NoError(t, index.Update(updated))
+			require.NoError(t, reconcile(), "once the informer observes the update, repeat is a no-op")
+		})
+	}
+}
+
+func TestNodeRoleLabelChecksOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner string
+		hasRole     bool
+		wantError   bool
+	}{
+		{"same-owner", "cluster-a", true, false},
+		{"different-owner", "cluster-b", true, true},
+		{"different-owner-without-role", "cluster-b", false, true},
+		{"missing-owner", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{}}}
+			if tc.hasRole {
+				node.Labels[common.LabelNodeRole] = string(common.NodeRoleWorker)
+			}
+			if tc.owner != "" {
+				node.Labels[common.LabelClusterName] = tc.owner
+			}
+			r := &ClusterReconciler{
+				NodeLister: &fakeNodeLister{nodes: []*v1.Node{node}},
+				NodeWriter: clustermock.NewMockNodeWriter(gomock.NewController(t)),
+			}
+			err := r.updateNodeRoleLabel(t.Context(), "cluster-a", node.Name, common.NodeRoleMaster)
+			if tc.wantError {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "ownership")
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }

@@ -328,11 +328,18 @@ func (r *ClusterReconciler) updateNodeRoleLabel(ctx context.Context, clusterName
 	if err != nil {
 		return err
 	}
-	// check node role label exist.
-	// if existed, return direct
-	// if not add label and update node.
-	if _, ok := node.Labels[common.LabelNodeRole]; ok {
+	owner := node.Labels[common.LabelClusterName]
+	_, hasRole := node.Labels[common.LabelNodeRole]
+	if owner != clusterName && (owner != "" || hasRole) {
+		return fmt.Errorf("node %q ownership is %q, expected %q", nodeName, owner, clusterName)
+	}
+	if hasRole {
+		// NodeReconciler syncs role changes for nodes already in this cluster.
 		return nil
+	}
+	node = node.DeepCopy()
+	if node.Labels == nil {
+		node.Labels = make(map[string]string)
 	}
 	node.Labels[common.LabelNodeRole] = string(role)
 	node.Labels[common.LabelClusterName] = clusterName
