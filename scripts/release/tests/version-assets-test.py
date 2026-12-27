@@ -20,12 +20,13 @@ NAMES = ("first", "middle", "last")
 
 class VersionAssetsTest(unittest.TestCase):
     def test_github(self):
-        for kind in ("create", "partial", "same", "conflict", "read error"):
+        for kind in ("create", "partial", "same", "conflict", "read error", "interrupted"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 stored = {}
                 release = {"id": 10, "tag_name": TAG, "draft": False, "prerelease": False}
-                releases = [] if kind == "create" else [release]
+                releases = [] if kind in ("create", "interrupted") else [release]
+                interrupted = kind == "interrupted"
                 planned = [d / name for name in NAMES]
                 for file in planned:
                     file.write_text(file.name)
@@ -58,6 +59,8 @@ class VersionAssetsTest(unittest.TestCase):
                         assert "--clobber" not in args
                         file = Path(args[4])
                         assert file.name not in stored
+                        if interrupted and file.name == "middle":
+                            raise subprocess.CalledProcessError(1, args)
                         stored[file.name] = file.read_text()
                         writes.append(file.name)
                     else:
@@ -70,14 +73,21 @@ class VersionAssetsTest(unittest.TestCase):
                     if kind in ("conflict", "read error"):
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                             assets.github(REPO, TAG, planned, scratch)
+                    elif kind == "interrupted":
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            assets.github(REPO, TAG, planned, scratch)
+                        self.assertEqual(writes, ["create", "first"])
+                        interrupted = False
+                        assets.github(REPO, TAG, planned, scratch)
                     else:
                         assets.github(REPO, TAG, planned, scratch)
-                self.assertEqual(writes, {"create": ["create", *NAMES], "partial": ["first"]}.get(kind, []))
+                self.assertEqual(writes, {"create": ["create", *NAMES], "interrupted": ["create", *NAMES],
+                                         "partial": ["first"]}.get(kind, []))
                 if kind == "conflict":
                     self.assertEqual(stored["last"], "original")
 
     def test_oss(self):
-        for kind in ("create", "partial", "same", "conflict", "unknown 404", "forbidden", "interrupted"):
+        for kind in ("create", "partial", "same", "conflict", "unknown 404", "forbidden", "interrupted", "lost reply"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 planned = [d / name for name in NAMES]
@@ -112,6 +122,8 @@ class VersionAssetsTest(unittest.TestCase):
                         raise subprocess.CalledProcessError(1, args)
                     assert file.name not in stored
                     stored[file.name] = file.read_text()
+                    if kind == "lost reply" and file.name == "middle":
+                        raise subprocess.CalledProcessError(1, args)
                     return subprocess.CompletedProcess(args, 0)
 
                 with patch.object(assets, "run", oss), patch.dict(os.environ, {
@@ -124,10 +136,58 @@ class VersionAssetsTest(unittest.TestCase):
                             assets.oss(TAG, planned, scratch)
                     else:
                         assets.oss(TAG, planned, scratch)
-                self.assertEqual(writes, {"create": list(NAMES), "partial": ["first"],
+                self.assertEqual(writes, {"create": list(NAMES), "lost reply": list(NAMES), "partial": ["first"],
                                          "interrupted": ["first", "middle"]}.get(kind, []))
                 if kind == "conflict":
                     self.assertEqual(stored["last"], "original")
+
+    def test_root_installer(self):
+        for kind, prior, success, expected_writes in (
+            ("first", None, True, 1),
+            ("newer candidate", "DEFAULT_VERSION=v1.9.0\n", True, 1),
+            ("identical", "DEFAULT_VERSION=v2.0.0\naccepted\n", True, 0),
+            ("same version conflict", "DEFAULT_VERSION=v2.0.0\n", False, 0),
+            ("older replay", "DEFAULT_VERSION=v2.10.0\n", False, 0),
+            ("unreadable version", "malformed\n", False, 0),
+            ("ambiguous version", "DEFAULT_VERSION=v1.0.0\nDEFAULT_VERSION=v9.0.0\n", False, 0),
+            ("lost reply", None, True, 1),
+            ("wrong readback", None, False, 1),
+        ):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                file = d / "get-kubeclipper.sh"
+                file.write_text("DEFAULT_VERSION=v2.0.0\naccepted\n")
+                scratch = d / "downloads"
+                scratch.mkdir()
+                writes = []
+                state = prior
+
+                def oss(*args, **kwargs):
+                    nonlocal state
+                    if args[0] == "curl":
+                        assert args[-1] == "https://fixture.oss-ap-southeast-1.aliyuncs.com/get-kubeclipper.sh"
+                        missing = "<Error><Code>NoSuchKey</Code><Key>get-kubeclipper.sh</Key></Error>"
+                        Path(args[args.index("--output") + 1]).write_text(missing if state is None else state)
+                        return subprocess.CompletedProcess(args, 0, b"404" if state is None else b"200")
+                    assert args == ("ossutil", "cp", "-f", str(file), "oss://fixture/get-kubeclipper.sh")
+                    writes.append(args)
+                    state = "different bytes\n" if kind == "wrong readback" else file.read_text()
+                    if kind == "lost reply":
+                        raise subprocess.CalledProcessError(1, args)
+                    return subprocess.CompletedProcess(args, 0)
+
+                with patch.object(assets, "run", oss), patch.dict(os.environ, {
+                    "OSS_BUCKET": "fixture", "OSS_ENDPOINT": "oss-ap-southeast-1.aliyuncs.com",
+                }, clear=True):
+                    if success:
+                        assets.root_installer(TAG, file, scratch)
+                        assets.root_installer(TAG, file, scratch)
+                    else:
+                        with self.assertRaises(ValueError):
+                            assets.root_installer(TAG, file, scratch)
+                self.assertEqual(len(writes), expected_writes)
+                if expected_writes == 0:
+                    self.assertEqual(state, prior)
 
 
 if __name__ == "__main__":

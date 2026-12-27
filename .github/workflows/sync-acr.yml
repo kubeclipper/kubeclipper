@@ -18,6 +18,9 @@ on:
       manifest_sha256:
         type: string
         required: false
+    outputs:
+      attempt:
+        value: ${{ jobs.sync.outputs.attempt }}
     secrets:
       ACR_USERNAME:
         required: false
@@ -40,6 +43,8 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-24.04
+    outputs:
+      attempt: ${{ steps.roundtrip.outputs.attempt }}
     env:
       ACR_REGISTRY: ${{ vars[inputs.stable && 'ACR_REGISTRY' || 'ACR_TEST_REGISTRY'] }}
       ACR_NAMESPACE: ${{ vars[inputs.stable && 'ACR_NAMESPACE' || 'ACR_TEST_NAMESPACE'] }}
@@ -96,13 +101,13 @@ jobs:
         if: inputs.stable
         uses: actions/download-artifact@v8
         with:
-          name: kcctl-release-${{ github.run_id }}
+          name: kcctl-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cn-cli
       - name: Download approved release inventory
         if: inputs.stable
         uses: actions/download-artifact@v8
         with:
-          name: gated-release-${{ github.run_id }}
+          name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cn-manifest
       - name: Download current qualification inventory
         if: ${{ !inputs.stable && github.event_name == 'push' }}
@@ -148,7 +153,7 @@ jobs:
           go build -o "$RUNNER_TEMP/release-proof" ./tools/release-proof
           if [[ "$STABLE" == true ]]; then
             (cd "$RUNNER_TEMP/cn-manifest" &&
-              printf '%s  release-manifest.yaml\n%s  release-proof.json\n' "$MANIFEST_SHA" "$PROOF_SHA" | sha256sum --check)
+              printf '%s  release-manifest.yaml\n%s  release-proof.json\n' "$MANIFEST_SHA" "$PROOF_SHA" | sha256sum --check --strict)
             "$RUNNER_TEMP/release-proof" --manifest "$manifest" --proof "$proof" \
               --output "$RUNNER_TEMP/cn-cli" verify-cli
             chmod +x "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
@@ -210,7 +215,7 @@ jobs:
             docker rm "$id"
             digest="$(crane config --platform "linux/$arch" "$repo@$root" | jq -er \
               '.config.Labels["io.kubeclipper.package.manifest"] | fromjson | .contents[] | select(.name == "kubeclipper-agent") | .digest')"
-            printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/agent-$arch" | sha256sum --check
+            printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/agent-$arch" | sha256sum --check --strict
           done
 
       - name: Publish protected production tags to ACR
@@ -255,6 +260,9 @@ jobs:
             --registry "$CN_PACKAGE_REGISTRY"
 
       - name: Verify offline recovery from ACR and its local mirror
+        id: roundtrip
+        env:
+          STABLE: ${{ inputs.stable || false }}
         run: |
           set -euo pipefail
           cli="$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
@@ -264,6 +272,15 @@ jobs:
           docker run -d --name kc-acr-mirror -p 127.0.0.1:5000:5000 registry:2
           curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:5000/v2/
           "$cli" registry sync "${args[@]}" --target 127.0.0.1:5000/kc --target-scheme http --arch all
+          verify=("$RUNNER_TEMP/release-proof" --manifest "$SYNC_MANIFEST" --proof "$SYNC_PROOF")
+          if [[ "$STABLE" == true ]]; then
+            archive="kubeclipper-offline-$(jq -er .version "$SYNC_PROOF").tar.gz"
+            "${verify[@]}" --bundle "$RUNNER_TEMP/direct/$archive" check-bundle
+          fi
           bash test/e2e/oci/registry-roundtrip.sh "$cli" \
             "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
             kc-acr-mirror 127.0.0.1:5000/kc "$RUNNER_TEMP/direct"
+          if [[ "$STABLE" == true ]]; then
+            "${verify[@]}" --bundle "$RUNNER_TEMP/local/$archive" check-bundle
+          fi
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"

@@ -87,22 +87,83 @@ with tempfile.TemporaryDirectory() as tmp:
                             env=env, capture_output=True)
     assert result.returncode and b"duplicate result" in result.stderr and not output.read_text()
 
+with tempfile.TemporaryDirectory() as tmp:
+    git = Path(tmp, "git")
+    git.write_text("""#!/bin/bash
+set -eu
+case "$1" in
+  rev-parse) echo "$GITHUB_SHA" ;;
+  ls-remote) [[ "$*" == "ls-remote --exit-code origin refs/tags/v2.0.0 refs/tags/v2.0.0^{}" ]]
+             [[ -n "$REFS" ]] || exit 2
+             printf '%s\n' "$REFS" ;;
+  *) exit 22 ;;
+esac
+""")
+    git.chmod(0o755)
+    sha = "a" * 40
+    other = "b" * 40
+    env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_SHA=sha,
+               GITHUB_REF_NAME="v2.0.0", GITHUB_REF="refs/tags/v2.0.0")
+    command = gate_commands["Verify release tag still points at the candidate commit"]
+    for refs, valid in ((f"{sha}\trefs/tags/v2.0.0", True),
+                        (f"{other}\trefs/tags/v2.0.0\n{sha}\trefs/tags/v2.0.0^{{}}", True),
+                        (f"{other}\trefs/tags/v2.0.0", False), ("", False)):
+        result = subprocess.run(["bash", "-eu", "-c", command], cwd=tmp, env=dict(env, REFS=refs), capture_output=True)
+        assert (result.returncode == 0) == valid, result.stderr
+
 manifest = jobs["manifest"]
-assert manifest["needs"] == "release-gate"
+assert manifest["needs"] == ["release-gate", "acr-preflight"]
+plan = jobs["acr-preflight"]
+assert plan["needs"] == "release-gate"
+assert plan["permissions"] == {"contents": "read", "packages": "read"}
+assert "--candidate preflight-mirror" in str(plan)
+assert "mirror" not in [step.get("id") for step in plan["steps"]]
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    (work / "kc-preflight").mkdir()
+    for name in ("release-manifest.yaml", "release-proof.json"):
+        (work / "kc-preflight" / name).write_text(name)
+    crane = work / "crane"
+    crane.write_text('#!/bin/bash\n[[ "$1 $2" == "auth login" ]] && [[ "$(cat)" == fixture ]]\n')
+    crane.chmod(0o755)
+    go = work / "go"
+    go.write_text("""#!/bin/bash
+set -eu
+[[ "$*" == "run ./tools/release-proof --manifest $RUNNER_TEMP/kc-preflight/release-manifest.yaml --proof $RUNNER_TEMP/kc-preflight/release-proof.json --registry registry.cn-hangzhou.aliyuncs.com/kubeclipper-release --candidate preflight-mirror" ]]
+[[ "$FAULT" == none ]]
+""")
+    go.chmod(0o755)
+    output = work / "output"
+    env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+               GITHUB_RUN_ATTEMPT="2", GITHUB_REPOSITORY="kubeclipper/kubeclipper", GITHUB_EVENT_NAME="push",
+               GITHUB_REF="refs/tags/v2.0.0", GITHUB_REF_NAME="v2.0.0", GITHUB_ACTOR="fixture", GH_TOKEN="fixture",
+               ACR_REGISTRY="registry.cn-hangzhou.aliyuncs.com", ACR_NAMESPACE="kubeclipper-release",
+               ACR_USERNAME="fixture", ACR_PASSWORD="fixture",
+               MANIFEST_SHA=hashlib.sha256(b"release-manifest.yaml").hexdigest(),
+               PROOF_SHA=hashlib.sha256(b"release-proof.json").hexdigest())
+    command = next(step["run"] for step in plan["steps"] if step.get("id") == "preflight")
+    for changes, valid in (({}, True), ({"FAULT":"last-conflict"}, False),
+                           ({"PROOF_SHA":"bad"}, False), ({"GITHUB_REPOSITORY":"fixture/fork"}, False)):
+        output.write_text("")
+        result = subprocess.run(["bash", "-eu", "-c", command], cwd=tmp,
+                                env={**env, "FAULT":"none", **changes}, capture_output=True)
+        assert (result.returncode == 0) == valid, result.stderr
+        assert output.read_text() == ("attempt=2\n" if valid else "")
 assert manifest["permissions"]["packages"] == "write"
 verify = next(step["run"] for step in manifest["steps"] if step.get("name") == "Extract and promote the approved qualification content")
 assert verify.index("sha256sum --check") < verify.index(" extract") < verify.index("promote-core-tag.sh")
 manifest_download = next(
     step["with"] for step in manifest["steps"] if step.get("uses", "").startswith("actions/download-artifact@")
 )
-assert manifest_download["name"] == "gated-release-${{ github.run_id }}"
+assert manifest_download["name"] == "gated-release-${{ github.run_id }}-${{ github.run_attempt }}"
 assert "run-id" not in manifest_download
 
 cli = jobs["build-cli"]
 assert cli["needs"] == "manifest"
 embedded = next(step["with"] for step in cli["steps"]
                 if step.get("name") == "Download the extracted qualification CLI")
-assert embedded["name"] == "extracted-kcctl-${{ github.run_id }}"
+assert embedded["name"] == "extracted-kcctl-${{ github.run_id }}-${{ github.run_attempt }}"
 assert embedded["path"] == "dist"
 assert "make" not in str(cli) and "setup-go" not in str(cli)
 qualification = yaml.safe_load((Path(sys.argv[1]).parent / "publish-oci-qualification.yml").read_text())
@@ -133,11 +194,20 @@ for name in ("Sync release from ghcr into local registry", "Verify idempotent re
     assert "--arch all" in command
 
 release = jobs["github-release"]
-stamp_step = next(step for step in release["steps"]
+stamp_step = next(step for step in gate["steps"]
                   if step.get("name") == "Stamp installer release sources")
 assert "vars.OSS_DOWNLOAD_URL" in workflow["env"]["OSS_DOWNLOAD_URL"]
 assert "kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc" in workflow["env"]["OSS_DOWNLOAD_URL"]
 stamp = stamp_step["run"]
+assert "git show" in stamp and "release-proof.json" in stamp
+def fixture_installer(repo, version, cn_url):
+    script = (root / "scripts/get-kubeclipper.sh").read_text()
+    fixture = f"https://github.com/{repo}/releases/download"
+    import re
+    for name, value in (("DEFAULT_VERSION", version), ("DEFAULT_DOWNLOAD_URL", fixture),
+                        ("DEFAULT_CN_DOWNLOAD_URL", cn_url)):
+        script = re.sub(rf"^{name}=.*$", lambda _: f"{name}={shlex.quote(value)}", script, flags=re.MULTILINE)
+    return script
 root = Path(sys.argv[1]).resolve().parents[2]
 aio = yaml.safe_load((root / ".github/workflows/test-aio.yml").read_text())
 aio_job = aio["jobs"]["build"]
@@ -300,10 +370,24 @@ with tempfile.TemporaryDirectory() as tmp:
         ("kubeclipper/kubeclipper", "https://downloads.example.com/kc", "https://downloads.example.com/kc"),
         ("fixture/repo", "https://downloads.example.com/kc/", "https://downloads.example.com/kc"),
     ):
-        env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REF_NAME="v9.8.7",
+        revision = "a" * 40
+        proof = {"repository": repository, "revision": revision, "version": "v9.8.7",
+                 "global_release_base_url": f"https://github.com/{repository}/releases/download",
+                 "cn_release_base_url": expected}
+        approved = Path(tmp, "release-proof.json")
+        approved.write_text(json.dumps(proof))
+        env = dict(os.environ, GITHUB_SHA=revision, GITHUB_REF_NAME="v9.8.7",
                    GITHUB_REPOSITORY=repository, OSS_DOWNLOAD_URL=domestic)
-        subprocess.run(["bash", "-eu", "-c", stamp], cwd=root, env=env, check=True)
-        published = Path(tmp, "release/get-kubeclipper.sh").read_text()
+        command = ["python3", "scripts/release/stamp-release-installer.py", str(approved)]
+        template = (root / "scripts/get-kubeclipper.sh").read_text()
+        received = subprocess.run(command, input=template, cwd=root, env=env, text=True, check=True, capture_output=True)
+        published = received.stdout
+        Path(tmp, "release/get-kubeclipper.sh").write_text(published)
+        for changes in ({"GITHUB_SHA": "b" * 40}, {"GITHUB_REF_NAME": "v9.8.8"},
+                        {"OSS_DOWNLOAD_URL": "https://drift.invalid/kc"}):
+            rejected = subprocess.run(command, input=template, cwd=root, env=dict(env, **changes),
+                                      text=True, capture_output=True)
+            assert rejected.returncode and not rejected.stdout
         assert 'DEFAULT_VERSION=v9.8.7' in published
         assert f'DEFAULT_DOWNLOAD_URL=https://github.com/{repository}/releases/download' in published
         assert f'DEFAULT_CN_DOWNLOAD_URL={shlex.quote(expected)}' in published
@@ -625,7 +709,7 @@ env = dict(os.environ, GITHUB_REPOSITORY="fixture/repo",
            OSS_ACCESS_KEY="fixture-key", OSS_ACCESS_SECRET="fixture-secret",
            ACR_USERNAME="fixture-user", ACR_PASSWORD="fixture-password",
            ACR_REGISTRY="registry.cn-hangzhou.aliyuncs.com", ACR_NAMESPACE="kubeclipper-release",
-           OSS_DOWNLOAD_URL="https://downloads.example.com/kc")
+           OSS_DOWNLOAD_URL="https://downloads.example.com/kc", GITHUB_RUN_ATTEMPT="3", GITHUB_OUTPUT="/dev/null")
 subprocess.run(["bash", "-eu", "-c", preflight["run"]], env=env, check=True)
 for missing in (*required, "OSS_DOWNLOAD_URL", "ACR_REGISTRY", "ACR_NAMESPACE"):
     result = subprocess.run(["bash", "-eu", "-c", preflight["run"]],
@@ -649,7 +733,7 @@ assert "publish-version-assets.py oss" in upload
 assets = {"kcctl-linux-amd64", "kcctl-linux-arm64", "kcctl-checksums.txt",
           "release-manifest-v9.8.7.yaml", "release-manifest-v9.8.7.yaml.sha256",
           "get-kubeclipper.sh"}
-root_upload = "cp -f get-kubeclipper.sh oss://fixture-bucket/get-kubeclipper.sh"
+assert "publish-version-assets.py root" in promote
 # Both files must be requested from the same published GitHub release.
 download = next(step["run"] for step in oss["steps"] if step.get("name") == "Download the published GitHub assets")
 with tempfile.TemporaryDirectory() as tmp:
@@ -713,9 +797,9 @@ esac
         env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REF_NAME="v9.8.7", GITHUB_REPOSITORY="fixture/repo",
                    OSS_DOWNLOAD_URL=f"http://127.0.0.1:{server.server_port}", OSS_BUCKET="fixture-bucket",
                    PATH=f"{tools}:{os.environ['PATH']}", UPLOAD_LOG=str(dest / "uploads"), CLI_LOG=str(dest / "cli-log"))
-        subprocess.run(["bash", "-eu", "-c", stamp], cwd=root, env=env, check=True)
-        documents["get-kubeclipper.sh"] = (dest / "release/get-kubeclipper.sh").read_text().replace(
-            "https://github.com/fixture/repo/releases/download", env["OSS_DOWNLOAD_URL"]).encode()
+        documents["get-kubeclipper.sh"] = fixture_installer(
+            "fixture/repo", "v9.8.7", env["OSS_DOWNLOAD_URL"]).replace(
+                "https://github.com/fixture/repo/releases/download", env["OSS_DOWNLOAD_URL"]).encode()
         for name, body in documents.items():
             (original / name).write_bytes(body)
         for failure in ({}, {"missing": "kcctl-linux-arm64"}, {"corrupt": "kcctl-linux-amd64"},
@@ -725,11 +809,10 @@ esac
             fault.update(failure)
             (dest / "uploads").write_text("")
             (dest / "cli-log").write_text("")
-            result = subprocess.run(["bash", "-eu", "-c", public_check + "\n" + promote],
+            result = subprocess.run(["bash", "-eu", "-c", public_check],
                                     cwd=root, env=dict(env, REPORTED_VERSION=failure.get("reported_version", "v9.8.7")),
                                     capture_output=True)
             assert (result.returncode == 0) == (not failure), result.stderr
-            assert (root_upload in (dest / "uploads").read_text().splitlines()) == (not failure)
             if not failure:
                 assert (dest / "cli-log").read_text().splitlines() == [
                     "version -o json", "registry sync --target verification.invalid/kubeclipper --dry-run"] * 2
@@ -753,10 +836,24 @@ with tempfile.TemporaryDirectory() as tmp:
     manifest.write_bytes(b"release manifest fixture")
     checksum = dest / (manifest.name + ".sha256")
     checksum.write_text(f"{hashlib.sha256(manifest.read_bytes()).hexdigest()}  {manifest.name}\n")
+    installer = dest / "get-kubeclipper.sh"
+    installer.write_bytes(b"qualified installer")
+    approved = Path(tmp, "kc-gate")
+    approved.mkdir()
+    (approved / installer.name).write_bytes(installer.read_bytes())
+    bucket, endpoint = "fixture-bucket", "oss-ap-southeast-1.aliyuncs.com"
     env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REF_NAME="v9.8.7", AMD64_SHA=digests["amd64"],
-               ARM64_SHA=digests["arm64"], MANIFEST_SHA=hashlib.sha256(manifest.read_bytes()).hexdigest())
+               ARM64_SHA=digests["arm64"], MANIFEST_SHA=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+               INSTALLER_SHA=hashlib.sha256(installer.read_bytes()).hexdigest(), OSS_BUCKET=bucket, OSS_ENDPOINT=endpoint,
+               OSS_DESTINATION_SHA=hashlib.sha256(f"{endpoint}/{bucket}".encode()).hexdigest())
     result = subprocess.run(["bash", "-eu", "-c", verify], env=env, capture_output=True)
     assert result.returncode == 0, result.stderr
+    result = subprocess.run(["bash", "-eu", "-c", verify], env=dict(env, OSS_BUCKET="other-bucket"), capture_output=True)
+    assert result.returncode != 0, "destination drift must block uploads"
+    installer.write_bytes(b"substituted installer")
+    result = subprocess.run(["bash", "-eu", "-c", verify], env=env, capture_output=True)
+    assert result.returncode != 0, "substituting just the installer must block uploads"
+    installer.write_bytes((approved / installer.name).read_bytes())
     (dest / "kcctl-linux-amd64").write_bytes(b"substituted")
     original_checksums = (dest / "kcctl-checksums.txt").read_text()
     replaced = hashlib.sha256(b"substituted").hexdigest()
@@ -771,6 +868,21 @@ with tempfile.TemporaryDirectory() as tmp:
     checksum.unlink()
     result = subprocess.run(["bash", "-eu", "-c", verify], env=env, capture_output=True)
     assert result.returncode != 0, "missing manifest checksum must fail before OSS upload"
+for job, variable in (("release-gate", "PREPARE_ATTEMPT"), ("manifest", "PREFLIGHT_ATTEMPT"),
+                      ("github-release", "ACR_ATTEMPT"), ("oss-release", "GITHUB_RELEASE_ATTEMPT")):
+    command = jobs[job]["steps"][0]["run"]
+    for previous, valid in (("1", False), ("2", True), ("", False)):
+        result = subprocess.run(["bash", "-eu", "-c", command],
+                                env=dict(os.environ, GITHUB_RUN_ATTEMPT="2", **{variable: previous}), capture_output=True)
+        assert (result.returncode == 0) == valid
+for definition in (jobs, acr["jobs"]):
+    for job in definition.values():
+        for step in job.get("steps", ()):
+            name = step.get("with", {}).get("name", "")
+            if name.startswith(("gated-release-", "kcctl-release-", "extracted-kcctl-", "release-manifest-")):
+                assert name.endswith("-${{ github.run_attempt }}") and not step["with"].get("overwrite")
+roundtrip = steps["Verify offline recovery from ACR and its local mirror"]
+assert roundtrip.index("/direct/$archive") < roundtrip.index("registry-roundtrip.sh") < roundtrip.index("/local/$archive")
 assert not (root / ".github/workflows/sync-script.yml").exists()
 print("release workflow provenance, ACR sync, installer stamping and OSS upload checks passed")
 PY

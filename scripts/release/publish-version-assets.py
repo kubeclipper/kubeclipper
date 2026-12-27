@@ -57,38 +57,81 @@ def github(repo, tag, files, scratch):
         raise ValueError(f"incomplete GitHub release {tag}")
 
 
-def oss(tag, files, scratch):
+def oss_destination():
     bucket = os.environ["OSS_BUCKET"]
     endpoint = os.environ["OSS_ENDPOINT"]
     if (not re.fullmatch(r"[a-z0-9-]+", bucket)
             or not re.fullmatch(r"oss-[a-z0-9-]+\.aliyuncs\.com", endpoint)):
         raise ValueError("expected the production OSS bucket and native endpoint")
-    base = f"https://{bucket}.{endpoint}"
+    return bucket, f"https://{bucket}.{endpoint}"
+
+
+def fetch_oss(base, key, remote):
+    status = run("curl", "--silent", "--show-error", "--proto", "=https",
+                 "--connect-timeout", "15", "--max-time", "300",
+                 "--write-out", "%{http_code}", "--output", str(remote),
+                 f"{base}/{key}", stdout=subprocess.PIPE).stdout
+    if status == b"200":
+        return True
+    if status == b"404" and remote.stat().st_size < 65536:
+        response = ET.parse(remote).getroot()
+        if response.tag == "Error" and response.findtext("Code") == "NoSuchKey" and response.findtext("Key") == key:
+            return False
+    raise ValueError(f"could not confirm OSS object state: {key}, HTTP {status.decode()}")
+
+
+def upload_oss(file, bucket, base, key, scratch, overwrite=False):
+    remote = scratch / file.name
+    args = ["ossutil", "cp"]
+    if overwrite:
+        args.append("-f")
+    try:
+        run(*args, str(file), f"oss://{bucket}/{key}", stdin=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        # The response may have been lost after the write. Read back once.
+        if not fetch_oss(base, key, remote):
+            raise
+        compare(file, remote)
+        return
+    if not fetch_oss(base, key, remote):
+        raise ValueError(f"OSS did not confirm the uploaded bytes: {file.name}")
+    compare(file, remote)
+
+
+def oss(tag, files, scratch):
+    bucket, base = oss_destination()
 
     def exists(file):
-        key = f"kc/{tag}/{file.name}"
         remote = scratch / file.name
-        status = run("curl", "--silent", "--show-error", "--proto", "=https",
-                     "--connect-timeout", "15", "--max-time", "300",
-                     "--write-out", "%{http_code}", "--output", str(remote),
-                     f"{base}/{key}", stdout=subprocess.PIPE).stdout
-        if status == b"200":
+        if fetch_oss(base, f"kc/{tag}/{file.name}", remote):
             compare(file, remote)
             return True
-        if status == b"404" and remote.stat().st_size < 65536:
-            response = ET.parse(remote).getroot()
-            if response.tag == "Error" and response.findtext("Code") == "NoSuchKey" and response.findtext("Key") == key:
-                return False
-        raise ValueError(f"could not confirm OSS object state: {key}, HTTP {status.decode()}")
+        return False
 
     missing = [file for file in files if not exists(file)]
     for file in missing:
         if not exists(file):
-            # Leave ossutil's overwrite confirmation enabled. The readback
-            # also catches failures reported after an object was created.
-            run("ossutil", "cp", str(file), f"oss://{bucket}/kc/{tag}/{file.name}", stdin=subprocess.DEVNULL)
-        if not exists(file):
-            raise ValueError(f"OSS did not confirm the uploaded bytes: {file.name}")
+            # Keep ossutil's overwrite confirmation enabled for version objects.
+            upload_oss(file, bucket, base, f"kc/{tag}/{file.name}", scratch)
+
+
+def version_tuple(tag):
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def root_installer(tag, file, scratch):
+    bucket, base = oss_destination()
+    key = "get-kubeclipper.sh"
+    current = scratch / key
+    if fetch_oss(base, key, current):
+        if filecmp.cmp(file, current, shallow=False):
+            return
+        content = current.read_text(encoding="utf-8")
+        versions = re.findall(r"^DEFAULT_VERSION=(v[0-9]+\.[0-9]+\.[0-9]+)$", content, re.MULTILINE)
+        assignments = re.findall(r"^\s*DEFAULT_VERSION=", content, re.MULTILINE)
+        if len(versions) != 1 or len(assignments) != 1 or version_tuple(versions[0]) >= version_tuple(tag):
+            raise ValueError("root installer is current, newer or has an unknown version")
+    upload_oss(file, bucket, base, key, scratch, overwrite=True)
 
 
 def main():
@@ -108,8 +151,10 @@ def main():
             github(os.environ["GITHUB_REPOSITORY"], tag, files, Path(scratch))
         elif provider == "oss":
             oss(tag, files, Path(scratch))
+        elif provider == "root":
+            root_installer(tag, Path(directory, "get-kubeclipper.sh"), Path(scratch))
         else:
-            raise ValueError("expected github or oss")
+            raise ValueError("expected github, oss or root")
 
 
 if __name__ == "__main__":
