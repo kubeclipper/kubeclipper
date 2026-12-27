@@ -14,6 +14,8 @@ on:
       - "pkg/delivery/releasemanifest/**"
       - "pkg/delivery/bootstrap/**"
       - "tools/release-manifest/**"
+      - "tools/release-proof/**"
+      - "pkg/delivery/packageimage/**"
       - "scripts/release/**"
       - "scripts/get-kubeclipper.sh"
       - ".github/workflows/release.yml"
@@ -53,7 +55,10 @@ jobs:
         run: python3 scripts/release/tests/installer-test.py
 
       - name: Stable release workflow regression
-        run: bash scripts/release/tests/release-workflow-test.sh
+        run: |
+          bash scripts/release/test-release-gate.sh
+          bash scripts/release/tests/release-workflow-test.sh
+          python3 scripts/release/tests/version-assets-test.py
 
       - name: Python YAML dependency
         run: |
@@ -107,7 +112,7 @@ jobs:
           scripts/release/verify-release-manifest.sh --help >/dev/null
 
       - name: Native multi-architecture offline bundle and Registry tests
-        run: go test ./pkg/delivery/releasemanifest ./pkg/delivery/bootstrap ./pkg/cli/registry/...
+        run: go test ./tools/release-proof ./pkg/delivery/releasemanifest ./pkg/delivery/bootstrap ./pkg/cli/registry/...
 
       - name: Release catalog selection test
         run: scripts/release/tests/catalog-test.sh

@@ -93,9 +93,11 @@ Conventions that the tooling enforces:
   records schema version 2, identity, platform, file digests and layer mappings.
   External references have no layer. Standard OCI labels carry version,
   source and revision. No custom `artifactType` or ORAS client is required.
-- Publishers skip identical content and update changed tags, including version
-  tags. Publishing one package platform retains the other platform in the index.
-  A registry that enforces immutable tags can still reject the update.
+- The package builder and ordinary mirrors can update changed tags. Publishing
+  one package platform retains the other platform in the index. The stable KC
+  workflow promotes only the accepted core index, reuses matching official
+  tags, and blocks conflicts. Production ACR applies the same rule to all
+  release targets. See [release acceptance records](testing/acceptance/README.md).
 - Fixed-version bootstrap dependencies and resource packages are published with
   both Linux architectures under `ghcr.io/<owner>`. Subsequent KC
   candidates reuse the complete index, including its original digest and
@@ -310,7 +312,7 @@ Set each new package to Public once for anonymous pulls. All its tags share
 visibility, including candidate tags.
 
 For `package-kubeclipper`, pushes to master publish `latest`.
-Qualification publishes `candidate-<commit>` with the intended release version
+Qualification publishes `candidate-<commit>-<run-id>-<attempt>` with the intended release version
 inside the package. The release inventory keeps the version tag. After acceptance,
 the stable Git tag workflow checks the package name, version and Git revision
 on both amd64 and arm64 before applying the release tag to the candidate index.
@@ -322,40 +324,34 @@ Set these repository values under **Settings → Secrets and variables → Actio
 
 | Kind | Name | Value |
 | --- | --- | --- |
-| Variable | `ACR_REGISTRY` | Registry hostname only, e.g. `registry.cn-hangzhou.aliyuncs.com` |
-| Variable | `ACR_NAMESPACE` | One namespace, e.g. `kubeclipper-release` for production; use a separate test namespace for a fork |
-| Secret | `ACR_USERNAME` | Registry account with write access to the namespace |
-| Secret | `ACR_PASSWORD` | Registry password for that account |
+| Variable | `ACR_REGISTRY` | Production registry hostname `registry.cn-hangzhou.aliyuncs.com` |
+| Variable | `ACR_NAMESPACE` | Production namespace `kubeclipper-release` |
+| Secret | `ACR_USERNAME`, `ACR_PASSWORD` | Production registry account and password |
+| Variable | `ACR_TEST_REGISTRY`, `ACR_TEST_NAMESPACE` | Fork registry hostname and `qualification-<lowercase-owner>` namespace |
+| Secret | `ACR_TEST_USERNAME`, `ACR_TEST_PASSWORD` | Separate account and password scoped to the fork test namespace |
 
-Allow anonymous pulls for the probe and all inventory repositories. Ensure the account
-can create repositories or provision them in advance. GHCR reads use `GITHUB_TOKEN`.
+Allow anonymous pulls for the probe and inventory repositories. Provision the
+repositories in advance or grant the corresponding account permission to create
+them within its namespace. GHCR reads use `GITHUB_TOKEN`.
 
-On a fork, leave both variables unset for GHCR-only qualification. Setting either
-enables `sync-acr` after the `oci-qualification-*` tag run passes its GHCR round trip.
-Incomplete configuration fails the sync. To copy an existing candidate instead, once
-`sync-acr.yml` is on the fork's default branch, choose **Actions → sync-acr → Run workflow**
-and enter the numeric `qualification_run_id` from a successful `publish-oci-qualification`
-run in that fork. Its inventory artifact must still be available. The job uses that
-run's commit for the core candidate tag and its original manifest, not the dispatch
-branch's candidate. Neither path requires OSS credentials or creates a GitHub Release.
+A fork enables ACR after the GHCR roundtrip by configuring both test variables.
+To copy a prior candidate, choose **Actions → sync-acr → Run workflow** on the
+fork's default branch and enter the successful qualification run ID. The selected
+attempt's inventory and proof must still be available. Both entries require
+the fork test namespace and credentials before registry login.
 
-In `kubeclipper/kubeclipper`, only the gated stable release calls the shared workflow,
-using the approved release CLI and manifest. Both ACR variables and both secrets
-are required before publishing. Changing them does not change the `KCZONE=cn` default
-(`registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`). To use another mirror,
-pass `--package-registry <host>/<namespace>`; it takes precedence over `KCZONE`.
+The gated stable workflow uses the production settings. An isolated read-only
+job first checks the full ACR inventory with the approved GHCR candidate and
+version targets. Before production ACR writes, the shared workflow checks the
+stable GHCR sources and ACR targets again. It verifies both Agent architectures
+through the `qualification-kubeclipper` probe and publishes the approved roots.
+A same-digest release target is reused. A conflict blocks publishing. The fork
+path retains the ordinary mutable sync contract. Both paths exercise offline
+recovery, and the production path also compares the two actual bundle indexes
+against the qualification proof.
 
-Before writing release tags to ACR, the workflow copies the GHCR core index
-to `qualification-kubeclipper:<run-id>-<attempt>` in the same ACR namespace.
-This probe repository must allow anonymous pulls. The job checks the root digest
-and extracts and verifies the Agent with Docker for both Linux architectures.
-Only then does the workflow use `kcctl registry sync --arch all`
-to copy the approved inventory to `<ACR_REGISTRY>/<ACR_NAMESPACE>`.
-The sync replaces stale tags with the source multi-platform indexes and verifies their digests.
-The existing manifest verifier then checks the destination references using an empty Docker
-configuration so anonymous reads must succeed. The job exports directly from ACR,
-syncs to an empty local Registry, then tests offline recovery from both the direct
-and mirrored exports. A sync or verification failure stops release promotion.
+The `KCZONE=cn` default is `registry.cn-hangzhou.aliyuncs.com/kubeclipper-release`.
+Pass `--package-registry <host>/<namespace>` to select a private mirror.
 
 ### Publish release files to OSS
 

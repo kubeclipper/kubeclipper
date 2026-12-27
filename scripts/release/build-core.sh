@@ -112,10 +112,12 @@ kubeclipper_build_ldflags() (
   source "$ROOT/hack/lib/version.sh"
   local source_package=github.com/kubeclipper/kubeclipper/pkg/delivery/source
   local release_base="${KC_SOURCE_URL:-https://github.com/kubeclipper/kubeclipper}"
+  local domestic_base="${OSS_DOWNLOAD_URL:-https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc}"
+  while [[ "$domestic_base" == */ ]]; do domestic_base="${domestic_base%/}"; done
   printf '%s -X %s.GlobalPackageRegistry=%s -X %s.GlobalReleaseBaseURL=%s/releases/download -X %s.CNReleaseBaseURL=%s\n' \
     "$(kube::version::ldflags)" "$source_package" "${registry_prefix:-$DEFAULT_REGISTRY_PREFIX}" \
     "$source_package" "${release_base%/}" "$source_package" \
-    "${OSS_DOWNLOAD_URL:-https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc}"
+    "$domestic_base"
 )
 
 verify_core_binary_metadata() {

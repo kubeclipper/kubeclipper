@@ -21,6 +21,9 @@ env:
 jobs:
   prepare:
     if: github.repository == 'kubeclipper/kubeclipper'
+    outputs:
+      attempt: ${{ steps.prepare.outputs.attempt }}
+      oss_destination_sha256: ${{ steps.prepare.outputs.oss_destination_sha256 }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -29,6 +32,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Validate OSS and ACR release configuration
+        id: prepare
         env:
           OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
@@ -42,19 +46,29 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os
+          import re
           from urllib.parse import urlsplit
 
           for name in ("OSS_ENDPOINT", "OSS_BUCKET", "OSS_ACCESS_KEY", "OSS_ACCESS_SECRET",
                        "OSS_DOWNLOAD_URL", "ACR_REGISTRY", "ACR_NAMESPACE", "ACR_USERNAME", "ACR_PASSWORD"):
               if not os.environ.get(name):
                   raise SystemExit(f"{name} is required for release publishing")
+          if (not re.fullmatch(r"[a-z0-9-]+", os.environ["OSS_BUCKET"])
+                  or not re.fullmatch(r"oss-[a-z0-9-]+\.aliyuncs\.com", os.environ["OSS_ENDPOINT"])):
+              raise SystemExit("Production OSS requires the bucket and its native OSS endpoint")
           value = os.environ["OSS_DOWNLOAD_URL"]
           url = urlsplit(value)
           if (any(char.isspace() for char in value)
                   or url.scheme != "https" or not url.hostname or url.username is not None
                   or url.password is not None or url.query or url.fragment):
               raise SystemExit("OSS_DOWNLOAD_URL must be a public HTTPS release base URL")
+          expected = "registry.cn-hangzhou.aliyuncs.com/kubeclipper-release"
+          if f'{os.environ["ACR_REGISTRY"]}/{os.environ["ACR_NAMESPACE"]}' != expected:
+              raise SystemExit(f"Production ACR must match the kcctl cn source: {expected}")
           PY
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          destination_sha="$(printf '%s/%s' "$OSS_ENDPOINT" "$OSS_BUCKET" | sha256sum)"
+          echo "oss_destination_sha256=${destination_sha%% *}" >> "$GITHUB_OUTPUT"
       - name: Validate release tag and package policy
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -75,13 +89,28 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     outputs:
-      qualification_run_id: ${{ steps.qualification.outputs.run_id }}
+      manifest_sha256: ${{ steps.gate.outputs.manifest_sha256 }}
+      proof_sha256: ${{ steps.gate.outputs.proof_sha256 }}
+      installer_sha256: ${{ steps.installer.outputs.sha256 }}
+      root_before: ${{ steps.root.outputs.before }}
+      oss_download_url: ${{ steps.installer.outputs.cn_url }}
+      oss_destination_sha256: ${{ needs.prepare.outputs.oss_destination_sha256 }}
+      amd64_sha256: ${{ steps.gate.outputs.amd64_sha256 }}
+      arm64_sha256: ${{ steps.gate.outputs.arm64_sha256 }}
     permissions:
       contents: read
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Require same-attempt preparation
+        env:
+          PREPARE_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+        run: |
+          [[ "$PREPARE_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo "Re-run all release jobs to repeat preparation and the release gate" >&2
+            exit 1
+          }
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -92,22 +121,14 @@ jobs:
       - name: Verify release tag still points at the candidate commit
         run: |
           set -euo pipefail
-          tag_commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
+          [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          refs="$(git ls-remote --exit-code origin "$GITHUB_REF" "$GITHUB_REF^{}")"
+          tag_commit="$(awk -v ref="$GITHUB_REF" '$2 == ref {tag=$1} $2 == ref"^{}" {peeled=$1}
+            END {print peeled != "" ? peeled : tag}' <<< "$refs")"
           [[ "$tag_commit" == "$GITHUB_SHA" ]] || {
             echo "release tag $GITHUB_REF_NAME points at $tag_commit, but this workflow runs for $GITHUB_SHA; refusing to release a moved tag" >&2
             exit 1
           }
-      - name: Resolve successful qualification run
-        id: qualification
-        run: |
-          set -euo pipefail
-          run_id="$(gh api "repos/${{ github.repository }}/actions/workflows/publish-oci-qualification.yml/runs?head_sha=${GITHUB_SHA}&status=success&per_page=100" \
-            --jq '[.workflow_runs[]] | first | .id // empty')"
-          [[ -n "$run_id" ]] || {
-            echo "no successful publish-oci-qualification run for candidate $GITHUB_SHA; qualify the candidate first" >&2
-            exit 1
-          }
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - name: Resolve acceptance record from candidate refs
         env:
           CANDIDATE_SHA: ${{ github.sha }}
@@ -143,60 +164,144 @@ jobs:
             echo "no acceptance record for candidate $CANDIDATE_SHA in the candidate commit or a fetched descendant branch" >&2
             exit 1
           }
-      - name: Download qualification manifest
+      - name: Verify the qualification run specified by acceptance
+        id: qualification
+        run: |
+          set -euo pipefail
+          record="$(python3 scripts/release/acceptance-record.py "$RUNNER_TEMP/acceptance-$GITHUB_SHA.yaml" "$GITHUB_SHA" "$GITHUB_REF_NAME")"
+          read -r run_id attempt _ <<< "$record"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e \
+            --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
+            --arg id "$run_id" --arg attempt "$attempt" '
+              (.id | tostring) == $id and (.run_attempt | tostring) == $attempt and
+              .repository.full_name == $repo and .head_repository.full_name == $repo and
+              .path == ".github/workflows/publish-oci-qualification.yml" and
+              .event == "push" and (.head_branch | startswith("oci-qualification-")) and
+              .head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+      - name: Download qualification manifest and proof
         uses: actions/download-artifact@v8
         with:
-          pattern: oci-release-manifest-*
+          name: oci-release-manifest-${{ steps.qualification.outputs.run_id }}-${{ steps.qualification.outputs.attempt }}
           run-id: ${{ steps.qualification.outputs.run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/kc-qualification
-          merge-multiple: true
       - name: Enforce release gate
+        id: gate
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+          QUALIFICATION_ATTEMPT: ${{ steps.qualification.outputs.attempt }}
         run: |
           set -euo pipefail
           scripts/release/release-gate.sh \
             --release-tag "$RELEASE_TAG" \
             --candidate-sha "$GITHUB_SHA" \
             --qualification-manifest "$RUNNER_TEMP/kc-qualification/release-manifest.yaml" \
+            --qualification-proof "$RUNNER_TEMP/kc-qualification/release-proof.json" \
+            --qualification-run-id "$QUALIFICATION_RUN_ID" \
+            --qualification-run-attempt "$QUALIFICATION_ATTEMPT" \
             --acceptance-record "$RUNNER_TEMP/acceptance-$GITHUB_SHA.yaml"
+      - name: Stamp installer release sources
+        id: installer
+        run: |
+          set -euo pipefail
+          approved="$RUNNER_TEMP/kc-qualification"
+          git show "$GITHUB_SHA:scripts/get-kubeclipper.sh" |
+            python3 scripts/release/stamp-release-installer.py "$approved/release-proof.json" > "$approved/get-kubeclipper.sh"
+          installer_sha="$(sha256sum "$approved/get-kubeclipper.sh")"
+          echo "sha256=${installer_sha%% *}" >> "$GITHUB_OUTPUT"
+          echo "cn_url=$(jq -er .cn_release_base_url "$approved/release-proof.json")" >> "$GITHUB_OUTPUT"
+      - name: Preflight the OSS root installer
+        id: root
+        env:
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
+          OSS_DESTINATION_SHA: ${{ needs.prepare.outputs.oss_destination_sha256 }}
+        run: |
+          set -euo pipefail
+          destination_sha="$(printf '%s/%s' "$OSS_ENDPOINT" "$OSS_BUCKET" | sha256sum)"
+          [[ "${destination_sha%% *}" == "$OSS_DESTINATION_SHA" ]]
+          before="$(python3 scripts/release/publish-version-assets.py root-preflight "$RUNNER_TEMP/kc-qualification")"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/kc-qualification/release-manifest.yaml
+            ${{ runner.temp }}/kc-qualification/release-proof.json
+            ${{ runner.temp }}/kc-qualification/get-kubeclipper.sh
+          if-no-files-found: error
+
+  acr-preflight:
+    needs: release-gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      attempt: ${{ steps.preflight.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: imjasonh/setup-crane@v0.7
+      - uses: actions/download-artifact@v8
+        with:
+          name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kc-preflight
+      - name: Check production ACR before the first official write
+        id: preflight
+        env:
+          ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          PROOF_SHA: ${{ needs.release-gate.outputs.proof_sha256 }}
+          MANIFEST_SHA: ${{ needs.release-gate.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == kubeclipper/kubeclipper && "$GITHUB_EVENT_NAME" == push &&
+             "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" &&
+             "$ACR_REGISTRY/$ACR_NAMESPACE" == registry.cn-hangzhou.aliyuncs.com/kubeclipper-release ]]
+          approved="$RUNNER_TEMP/kc-preflight"
+          (cd "$approved" &&
+            printf '%s  release-manifest.yaml\n%s  release-proof.json\n' "$MANIFEST_SHA" "$PROOF_SHA" | sha256sum --check --strict)
+          export DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/preflight-acr.XXXXXXXX")"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$ACR_PASSWORD" | crane auth login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+          unset GH_TOKEN ACR_PASSWORD
+          go run ./tools/release-proof --manifest "$approved/release-manifest.yaml" --proof "$approved/release-proof.json" \
+            --registry "$ACR_REGISTRY/$ACR_NAMESPACE" --candidate preflight-mirror
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   build-cli:
     needs: manifest
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Download verified release inventory
+      - name: Download the extracted qualification CLI
         uses: actions/download-artifact@v8
         with:
-          name: release-manifest-${{ github.run_id }}
-          path: ${{ runner.temp }}/kc-build-manifest
-      - name: Build kcctl
-        run: |
-          set -euo pipefail
-          package_registry="$(go run ./tools/release-manifest --registry "$RUNNER_TEMP/kc-build-manifest/release-manifest.yaml")"
-          test -n "$package_registry"
-          source_package=github.com/kubeclipper/kubeclipper/pkg/delivery/source
-          export GOLDFLAGS="-s -w -buildid= -X $source_package.GlobalPackageRegistry=$package_registry -X $source_package.GlobalReleaseBaseURL=https://github.com/${GITHUB_REPOSITORY}/releases/download -X $source_package.CNReleaseBaseURL=${OSS_DOWNLOAD_URL%/}"
-          KUBE_BUILD_PLATFORMS="linux/amd64 linux/arm64" make build-cli
+          name: extracted-kcctl-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist
       - name: Package kcctl artifacts
+        env:
+          AMD64_SHA: ${{ needs.manifest.outputs.amd64_sha256 }}
+          ARM64_SHA: ${{ needs.manifest.outputs.arm64_sha256 }}
         run: |
           set -euo pipefail
-          pushd dist
-          cp kcctl kcctl-linux-amd64
-          cp linux_arm64/kcctl kcctl-linux-arm64
-          sha256sum kcctl-linux-amd64 kcctl-linux-arm64 > kcctl-checksums.txt
-          popd
+          cd dist
+          printf '%s  kcctl-linux-amd64\n%s  kcctl-linux-arm64\n' "$AMD64_SHA" "$ARM64_SHA" > kcctl-checksums.txt
+          sha256sum --check --strict kcctl-checksums.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: kcctl-release-${{ github.run_id }}
+          name: kcctl-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             dist/kcctl-linux-amd64
             dist/kcctl-linux-arm64
@@ -204,15 +309,30 @@ jobs:
           retention-days: 2
 
   manifest:
-    needs: release-gate
+    needs: [release-gate, acr-preflight]
+    outputs:
+      amd64_sha256: ${{ needs.release-gate.outputs.amd64_sha256 }}
+      arm64_sha256: ${{ needs.release-gate.outputs.arm64_sha256 }}
+      manifest_sha256: ${{ needs.release-gate.outputs.manifest_sha256 }}
+      proof_sha256: ${{ needs.release-gate.outputs.proof_sha256 }}
+      installer_sha256: ${{ needs.release-gate.outputs.installer_sha256 }}
+      root_before: ${{ needs.release-gate.outputs.root_before }}
+      oss_download_url: ${{ needs.release-gate.outputs.oss_download_url }}
+      oss_destination_sha256: ${{ needs.release-gate.outputs.oss_destination_sha256 }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
       packages: write
-    env:
-      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
     steps:
+      - name: Require same-attempt ACR preflight
+        env:
+          PREFLIGHT_ATTEMPT: ${{ needs.acr-preflight.outputs.attempt }}
+        run: |
+          [[ "$PREFLIGHT_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo "Re-run all release jobs to repeat the production ACR preflight" >&2
+            exit 1
+          }
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
@@ -222,31 +342,42 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: imjasonh/setup-crane@v0.7
-      - name: Install manifest dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml
       - uses: actions/download-artifact@v8
         with:
-          pattern: oci-release-manifest-*
-          run-id: ${{ needs.release-gate.outputs.qualification_run_id }}
-          github-token: ${{ github.token }}
+          name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kc-release
-          merge-multiple: true
-      - name: Verify approved qualification manifest
+      - name: Extract and promote the approved qualification content
+        env:
+          APPROVED_ROOT_STATE: ${{ needs.release-gate.outputs.root_before }}
+          OSS_DOWNLOAD_URL: ${{ needs.release-gate.outputs.oss_download_url }}
+          PROOF_SHA: ${{ needs.release-gate.outputs.proof_sha256 }}
+          MANIFEST_SHA: ${{ needs.release-gate.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
-          manifest="$RUNNER_TEMP/kc-release/release-manifest.yaml"
-          test -f "$manifest"
-          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/release/verify-release-manifest.sh \
-            --manifest "$manifest" \
-            --registry "$REGISTRY_PREFIX"
-          scripts/release/promote-core-tag.sh "$REGISTRY_PREFIX" "$GITHUB_REF_NAME" "$GITHUB_SHA"
-          sha256sum "$manifest" > "$manifest.sha256"
+          [[ "$APPROVED_ROOT_STATE" =~ ^(missing|[a-f0-9]{64})$ ]] || {
+            echo "Missing same-attempt OSS root preflight" >&2
+            exit 1
+          }
+          cd "$RUNNER_TEMP/kc-release"
+          printf '%s  release-manifest.yaml\n%s  release-proof.json\n' "$MANIFEST_SHA" "$PROOF_SHA" | sha256sum --check --strict
+          printf '%s  release-manifest.yaml\n' "$MANIFEST_SHA" > release-manifest.yaml.sha256
+          cd "$GITHUB_WORKSPACE"
+          go build -o "$RUNNER_TEMP/release-proof" ./tools/release-proof
+          verify=("$RUNNER_TEMP/release-proof" --manifest "$RUNNER_TEMP/kc-release/release-manifest.yaml"
+                  --proof "$RUNNER_TEMP/kc-release/release-proof.json")
+          "${verify[@]}" --output "$RUNNER_TEMP/qualified-kcctl" extract
+          scripts/release/promote-core-tag.sh "$RUNNER_TEMP/release-proof" "$RUNNER_TEMP/kc-release" "$RUNNER_TEMP/qualified-kcctl"
       - uses: actions/upload-artifact@v7
         with:
-          name: release-manifest-${{ github.run_id }}
+          name: extracted-kcctl-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/qualified-kcctl/kcctl-linux-amd64
+            ${{ runner.temp }}/qualified-kcctl/kcctl-linux-arm64
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/kc-release/release-manifest.yaml
             ${{ runner.temp }}/kc-release/release-manifest.yaml.sha256
@@ -261,50 +392,55 @@ jobs:
     uses: ./.github/workflows/sync-acr.yml
     with:
       stable: true
+      proof_sha256: ${{ needs.manifest.outputs.proof_sha256 }}
+      manifest_sha256: ${{ needs.manifest.outputs.manifest_sha256 }}
     secrets:
       ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
       ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
 
   github-release:
     needs: [build-cli, manifest, cn-registry]
+    outputs:
+      attempt: ${{ steps.publish.outputs.attempt }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Require same-attempt ACR publication and verification
+        env:
+          ACR_ATTEMPT: ${{ needs.cn-registry.outputs.attempt }}
+        run: |
+          [[ "$ACR_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo "Re-run all release jobs to repeat ACR verification" >&2
+            exit 1
+          }
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: kcctl-release-${{ github.run_id }}
+          name: kcctl-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release
       - uses: actions/download-artifact@v8
         with:
-          name: release-manifest-${{ github.run_id }}
+          name: release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release
-      - name: Stamp installer release sources
+      - uses: actions/download-artifact@v8
+        with:
+          name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kc-gate
+      - name: Verify the approved CLI and manifest bytes
+        env:
+          INSTALLER_SHA: ${{ needs.manifest.outputs.installer_sha256 }}
+          AMD64_SHA: ${{ needs.manifest.outputs.amd64_sha256 }}
+          ARM64_SHA: ${{ needs.manifest.outputs.arm64_sha256 }}
+          MANIFEST_SHA: ${{ needs.manifest.outputs.manifest_sha256 }}
         run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          import re
-          import shlex
-
-          repository = os.environ["GITHUB_REPOSITORY"]
-          domestic = os.environ["OSS_DOWNLOAD_URL"].rstrip("/")
-          values = {
-              "DEFAULT_VERSION": os.environ["GITHUB_REF_NAME"],
-              "DEFAULT_DOWNLOAD_URL": f"https://github.com/{repository}/releases/download",
-              "DEFAULT_CN_DOWNLOAD_URL": domestic,
-          }
-          script = Path("scripts/get-kubeclipper.sh").read_text()
-          for name, value in values.items():
-              script, count = re.subn(
-                  rf"^{name}=.*$", lambda match: f"{name}={shlex.quote(value)}",
-                  script, flags=re.MULTILINE,
-              )
-              if count != 1:
-                  raise SystemExit(f"expected exactly one {name} assignment")
-          Path(os.environ["RUNNER_TEMP"], "release/get-kubeclipper.sh").write_text(script)
-          PY
+          set -euo pipefail
+          cp "$RUNNER_TEMP/kc-gate/get-kubeclipper.sh" "$RUNNER_TEMP/release/get-kubeclipper.sh"
+          cd "$RUNNER_TEMP/release"
+          printf '%s  get-kubeclipper.sh\n' "$INSTALLER_SHA" | sha256sum --check --strict
+          printf '%s  kcctl-linux-amd64\n%s  kcctl-linux-arm64\n' "$AMD64_SHA" "$ARM64_SHA" | cmp - kcctl-checksums.txt
+          sha256sum --check --strict kcctl-checksums.txt
+          printf '%s  release-manifest.yaml\n' "$MANIFEST_SHA" | sha256sum --check --strict
       - name: Name manifest assets for version downloads
         run: |
           set -euo pipefail
@@ -312,16 +448,32 @@ jobs:
           mv release-manifest.yaml "release-manifest-${GITHUB_REF_NAME}.yaml"
           rm release-manifest.yaml.sha256
           sha256sum "release-manifest-${GITHUB_REF_NAME}.yaml" > "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: ${{ runner.temp }}/release/*
-          generate_release_notes: true
+      - name: Publish GitHub release and missing version assets
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/publish-version-assets.py github "$RUNNER_TEMP/release"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   oss-release:
-    needs: github-release
+    needs: [github-release, manifest]
     runs-on: ubuntu-24.04
     steps:
+      - name: Require same-attempt GitHub publication
+        env:
+          GITHUB_RELEASE_ATTEMPT: ${{ needs.github-release.outputs.attempt }}
+        run: |
+          [[ "$GITHUB_RELEASE_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo "Re-run all release jobs to repeat GitHub verification" >&2
+            exit 1
+          }
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kc-gate
       - name: Download the published GitHub assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -332,11 +484,27 @@ jobs:
             --pattern 'kcctl-checksums.txt' --pattern 'get-kubeclipper.sh' \
             --pattern "release-manifest-${GITHUB_REF_NAME}.yaml" \
             --pattern "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
-      - name: Verify release checksums
+      - name: Verify release checksums against the release gate
+        env:
+          INSTALLER_SHA: ${{ needs.manifest.outputs.installer_sha256 }}
+          OSS_DESTINATION_SHA: ${{ needs.manifest.outputs.oss_destination_sha256 }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
+          AMD64_SHA: ${{ needs.manifest.outputs.amd64_sha256 }}
+          ARM64_SHA: ${{ needs.manifest.outputs.arm64_sha256 }}
+          MANIFEST_SHA: ${{ needs.manifest.outputs.manifest_sha256 }}
         run: |
+          set -euo pipefail
+          destination_sha="$(printf '%s/%s' "$OSS_ENDPOINT" "$OSS_BUCKET" | sha256sum)"
+          [[ "${destination_sha%% *}" == "$OSS_DESTINATION_SHA" ]]
           cd "$RUNNER_TEMP/oss-release"
-          sha256sum --check kcctl-checksums.txt
-          sha256sum --check "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
+          printf '%s  get-kubeclipper.sh\n' "$INSTALLER_SHA" | sha256sum --check --strict
+          cmp "$RUNNER_TEMP/kc-gate/get-kubeclipper.sh" get-kubeclipper.sh
+          printf '%s  kcctl-linux-amd64\n%s  kcctl-linux-arm64\n' "$AMD64_SHA" "$ARM64_SHA" | cmp - kcctl-checksums.txt
+          printf '%s  release-manifest-%s.yaml\n' "$MANIFEST_SHA" "$GITHUB_REF_NAME" |
+            cmp - "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
+          sha256sum --check --strict kcctl-checksums.txt
+          sha256sum --check --strict "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
       - name: Setup ossutil
         uses: manyuanrong/setup-ossutil@v3.0
         with:
@@ -345,15 +513,12 @@ jobs:
           access-key-secret: ${{ secrets.OSS_ACCESS_SECRET }}
       - name: Upload versioned release files
         env:
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/oss-release"
-          for asset in kcctl-linux-amd64 kcctl-linux-arm64 kcctl-checksums.txt "release-manifest-${GITHUB_REF_NAME}.yaml" \
-            "release-manifest-${GITHUB_REF_NAME}.yaml.sha256" get-kubeclipper.sh; do
-            ossutil cp -f "$asset" "oss://${OSS_BUCKET}/kc/${GITHUB_REF_NAME}/$asset"
-          done
+        run: python3 scripts/release/publish-version-assets.py oss "$RUNNER_TEMP/oss-release"
       - name: Verify public OSS release files
+        env:
+          OSS_DOWNLOAD_URL: ${{ needs.manifest.outputs.oss_download_url }}
         run: |
           set -euo pipefail
           check_dir="$(mktemp -d "$RUNNER_TEMP/oss-check.XXXXXXXX")"
@@ -361,13 +526,13 @@ jobs:
           base_url="${OSS_DOWNLOAD_URL%/}/${GITHUB_REF_NAME}"
           for asset in kcctl-linux-amd64 kcctl-linux-arm64 kcctl-checksums.txt "release-manifest-${GITHUB_REF_NAME}.yaml" \
             "release-manifest-${GITHUB_REF_NAME}.yaml.sha256" get-kubeclipper.sh; do
-            curl --fail --location --show-error --connect-timeout 15 --max-time 300 --retry 3 \
+            curl --fail --location --show-error --header 'Cache-Control: no-cache' --connect-timeout 15 --max-time 300 --retry 3 \
               --output "$check_dir/$asset" "$base_url/$asset"
             cmp "$RUNNER_TEMP/oss-release/$asset" "$check_dir/$asset"
           done
           cd "$check_dir"
-          sha256sum --check kcctl-checksums.txt
-          sha256sum --check "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
+          sha256sum --check --strict kcctl-checksums.txt
+          sha256sum --check --strict "release-manifest-${GITHUB_REF_NAME}.yaml.sha256"
           for zone in global cn; do
             mkdir "bin-$zone"
             KC_VERSION= KC_DOWNLOAD_URL= KCZONE="$zone" KC_BIN_DIR="$check_dir/bin-$zone" bash get-kubeclipper.sh
@@ -389,8 +554,11 @@ jobs:
           done
       - name: Publish root installer
         env:
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
+          APPROVED_ROOT_STATE: ${{ needs.manifest.outputs.root_before }}
+          INSTALLER_SHA: ${{ needs.manifest.outputs.installer_sha256 }}
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/oss-release"
-          ossutil cp -f get-kubeclipper.sh "oss://${OSS_BUCKET}/get-kubeclipper.sh"
+          (cd "$RUNNER_TEMP/oss-release" && printf '%s  get-kubeclipper.sh\n' "$INSTALLER_SHA" | sha256sum --check --strict)
+          python3 scripts/release/publish-version-assets.py root "$RUNNER_TEMP/oss-release"
