@@ -50,14 +50,18 @@ assert gate_download["name"] == "oci-release-manifest-${{ steps.qualification.ou
 assert gate_download["run-id"] == "${{ steps.qualification.outputs.run_id }}"
 gate_commands = {step["name"]: step["run"] for step in gate["steps"] if "run" in step}
 resolve = gate_commands["Verify the qualification run specified by acceptance"]
-assert ".run_attempt" in resolve and "qualification_run_attempt" in resolve
+assert ".run_attempt" in resolve and "acceptance-record.py" in resolve
 assert ".head_repository.full_name" in resolve and '.event == "push"' in resolve
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     sha = "c" * 40
     repo = {"full_name": "kubeclipper/kubeclipper"}
-    (work / f"acceptance-{sha}.yaml").write_text("qualification_run_id: 42\nqualification_run_attempt: 3\n")
+    record = work / f"acceptance-{sha}.yaml"
+    good = (f"candidate_sha: {sha}\nresult: passed\nqualification_run_id: 42\n"
+            f"qualification_run_attempt: 3\nrelease_manifest_sha256: {'a' * 64}\n"
+            f"release_proof_sha256: {'b' * 64}\nnotes: >-\n  Multiple\n  lines\n")
+    record.write_text(good)
     gh = work / "gh"
     gh.write_text('#!/bin/bash\nset -eu\n[[ "$*" == "api repos/kubeclipper/kubeclipper/actions/runs/42" ]]\nprintf "%s" "$RUN_DATA"\n')
     gh.chmod(0o755)
@@ -66,16 +70,22 @@ with tempfile.TemporaryDirectory() as tmp:
                head_sha=sha, status="completed", conclusion="success")
     output = work / "output"
     env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp,
-               GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo["full_name"], GITHUB_SHA=sha)
+               GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo["full_name"], GITHUB_SHA=sha, GITHUB_REF_NAME="v2.0.0")
     for changes in ({}, {"run_attempt": 4}, {"id": 43}, {"head_repository": {"full_name": "fixture/fork"}},
                     {"repository": {"full_name": "fixture/fork"}}, {"head_sha": "d" * 40},
                     {"head_branch": "master"}, {"event": "workflow_dispatch"}, {"status": "in_progress"},
                     {"path": ".github/workflows/other.yml"}, {"conclusion": "failure"}):
         output.write_text("")
-        result = subprocess.run(["bash", "-eu", "-c", resolve], cwd=tmp,
+        result = subprocess.run(["bash", "-eu", "-c", resolve], cwd=Path(sys.argv[1]).parents[2],
                                 env=dict(env, RUN_DATA=json.dumps({**run, **changes})), capture_output=True)
         assert (result.returncode == 0) == (not changes), result.stderr
         assert output.read_text() == ("" if changes else "run_id=42\nattempt=3\n")
+
+    record.write_text(good + '"result": failed\n')
+    output.write_text("")
+    result = subprocess.run(["bash", "-eu", "-c", resolve], cwd=Path(sys.argv[1]).parents[2],
+                            env=env, capture_output=True)
+    assert result.returncode and b"duplicate result" in result.stderr and not output.read_text()
 
 manifest = jobs["manifest"]
 assert manifest["needs"] == "release-gate"

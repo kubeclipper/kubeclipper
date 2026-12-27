@@ -187,20 +187,6 @@ fi
 check_manifest_contract "$QUALIFICATION_MANIFEST" "$RELEASE_TAG" "$CANDIDATE_SHA"
 info "qualification manifest checksum $MANIFEST_SHA256"
 
-record_value() {
-  awk -v key="$1" '
-    $0 ~ "^"key":" {
-      sub("^"key":[[:space:]]*", "")
-      sub(/[[:space:]]+$/, "")
-      value = $0
-      count++
-    }
-    END {
-      if (count > 1) exit 1
-      if (count == 1) print value
-    }' "$2" || die "acceptance record contains duplicate $1"
-}
-
 if [[ -z "$ACCEPTANCE_RECORD" ]]; then
   if [[ -z "$ACCEPTANCE_DIR" ]]; then
     ACCEPTANCE_DIR="$REPO_ROOT/docs/testing/acceptance"
@@ -212,41 +198,15 @@ if [[ ! -f "$ACCEPTANCE_RECORD" ]]; then
   die "acceptance record $ACCEPTANCE_RECORD does not exist; the candidate must pass a recorded testing round before release (see docs/testing/acceptance/README.md)"
 fi
 
-RECORD_CANDIDATE="$(record_value candidate_sha "$ACCEPTANCE_RECORD")"
-[[ "$RECORD_CANDIDATE" =~ ^[0-9a-f]{40}$ ]] || die "acceptance record $ACCEPTANCE_RECORD has no valid candidate_sha"
-[[ "$RECORD_CANDIDATE" == "$CANDIDATE_SHA" ]] || die "acceptance record $ACCEPTANCE_RECORD covers candidate $RECORD_CANDIDATE, not this release candidate $CANDIDATE_SHA"
-
-RECORD_RESULT="$(record_value result "$ACCEPTANCE_RECORD")"
-case "$RECORD_RESULT" in
-passed) ;;
-failed)
-  die "acceptance record $ACCEPTANCE_RECORD records result: failed; fix the reported issues and re-run acceptance"
-  ;;
-"")
-  die "acceptance record $ACCEPTANCE_RECORD has no result field (want: passed)"
-  ;;
-*)
-  die "acceptance record $ACCEPTANCE_RECORD records result: $RECORD_RESULT, want passed"
-  ;;
-esac
-
-RECORD_TAG="$(record_value release_tag "$ACCEPTANCE_RECORD")"
-if [[ -n "$RECORD_TAG" && "$RECORD_TAG" != "$RELEASE_TAG" ]]; then
-  die "acceptance record $ACCEPTANCE_RECORD was taken for release $RECORD_TAG, not $RELEASE_TAG"
-fi
-
-RECORD_MANIFEST_SHA256="$(record_value release_manifest_sha256 "$ACCEPTANCE_RECORD")"
-[[ "$RECORD_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] || die "acceptance record $ACCEPTANCE_RECORD has no valid release_manifest_sha256 (64-hex)"
-[[ "$RECORD_MANIFEST_SHA256" == "$MANIFEST_SHA256" ]] || die "acceptance record pins qualification manifest $RECORD_MANIFEST_SHA256 but this release would publish $MANIFEST_SHA256; re-run qualification and acceptance on this exact build"
-
+record="$(python3 "$SCRIPT_DIR/acceptance-record.py" "$ACCEPTANCE_RECORD" "$CANDIDATE_SHA" "$RELEASE_TAG")"
+read -r RECORD_RUN RECORD_ATTEMPT RECORD_MANIFEST_SHA256 RECORD_PROOF_SHA256 <<< "$record"
+[[ "$RECORD_MANIFEST_SHA256" == "$MANIFEST_SHA256" ]] ||
+  die "acceptance record pins a different qualification manifest checksum"
 [[ -f "$QUALIFICATION_PROOF" ]] || die "qualification release proof is required"
-[[ "$QUALIFICATION_RUN_ID" =~ ^[1-9][0-9]*$ && "$QUALIFICATION_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] ||
-  die "valid qualification run ID and attempt are required"
-[[ "$(record_value qualification_run_id "$ACCEPTANCE_RECORD")" == "$QUALIFICATION_RUN_ID" &&
-   "$(record_value qualification_run_attempt "$ACCEPTANCE_RECORD")" == "$QUALIFICATION_RUN_ATTEMPT" ]] ||
+[[ "$RECORD_RUN" == "$QUALIFICATION_RUN_ID" && "$RECORD_ATTEMPT" == "$QUALIFICATION_RUN_ATTEMPT" ]] ||
   die "qualification run ID or attempt does not match the acceptance record"
 PROOF_SHA256="$(compute_sha256 "$QUALIFICATION_PROOF")"
-[[ "$(record_value release_proof_sha256 "$ACCEPTANCE_RECORD")" == "$PROOF_SHA256" ]] ||
+[[ "$RECORD_PROOF_SHA256" == "$PROOF_SHA256" ]] ||
   die "qualification release proof checksum does not match the acceptance record"
 python3 - "$QUALIFICATION_PROOF" "$CANDIDATE_SHA" "$RELEASE_TAG" "$QUALIFICATION_RUN_ID" \
   "$QUALIFICATION_RUN_ATTEMPT" "$MANIFEST_SHA256" <<'PY'

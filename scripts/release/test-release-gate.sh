@@ -100,7 +100,7 @@ expect_pass() {
 }
 
 gate() {
-  "$GATE" --qualification-proof "$GOOD_PROOF" --qualification-run-id 42 --qualification-run-attempt 3 "$@"
+  GITHUB_REPOSITORY="${GATE_FIXTURE_REPOSITORY-fixture/release}" "$GATE" --qualification-proof "$GOOD_PROOF" --qualification-run-id 42 --qualification-run-attempt 3 "$@"
 }
 
 GOOD_MANIFEST="$WORKDIR/good-manifest.yaml"
@@ -108,7 +108,7 @@ write_manifest "$GOOD_MANIFEST" "$RELEASE_TAG" "$CANDIDATE" "$CANDIDATE"
 GOOD_SHA="$(manifest_sha "$GOOD_MANIFEST")"
 GOOD_PROOF="$WORKDIR/release-proof.json"
 cat > "$GOOD_PROOF" <<EOF
-{"schema_version":1,"revision":"$CANDIDATE","version":"$RELEASE_TAG","run_id":"42","run_attempt":"3","release_manifest_sha256":"$GOOD_SHA","core_candidate_tag":"candidate-$CANDIDATE-42-3","kcctl_sha256":{"amd64":"$(printf '%064d' 1)","arm64":"$(printf '%064d' 2)"}}
+{"schema_version":1,"repository":"fixture/release","revision":"$CANDIDATE","version":"$RELEASE_TAG","run_id":"42","run_attempt":"3","release_manifest_sha256":"$GOOD_SHA","core_candidate_tag":"candidate-$CANDIDATE-42-3","kcctl_sha256":{"amd64":"$(printf '%064d' 1)","arm64":"$(printf '%064d' 2)"}}
 EOF
 GOOD_RECORD="$WORKDIR/docs/testing/acceptance/$CANDIDATE.yaml"
 write_record "$GOOD_RECORD" "$CANDIDATE" passed "$GOOD_SHA"
@@ -214,6 +214,27 @@ expect_block "qualification proof bytes changed" gate "${args[@]}" --qualificati
 cp "$GOOD_RECORD" "$WORKDIR/duplicate.yaml"
 echo 'qualification_run_id: 43' >> "$WORKDIR/duplicate.yaml"
 expect_block "duplicate qualification run ID" gate "${args[@]}" --acceptance-record "$WORKDIR/duplicate.yaml"
+
+GATE_FIXTURE_REPOSITORY= expect_pass "pure local environment" gate "${args[@]}" --qualification-proof "$GOOD_PROOF"
+GATE_FIXTURE_REPOSITORY=wrong/fork expect_block "wrong proof repository" gate "${args[@]}"
+sed 's/"repository":"fixture\/release",//' "$GOOD_PROOF" > "$WORKDIR/no-repo.json"
+sed "s/$(manifest_sha "$GOOD_PROOF")/$(manifest_sha "$WORKDIR/no-repo.json")/" "$GOOD_RECORD" > "$WORKDIR/no-repo.yaml"
+expect_block "missing proof repository" gate "${args[@]}" --qualification-proof "$WORKDIR/no-repo.json" --acceptance-record "$WORKDIR/no-repo.yaml"
+
+for fragment in '"result": failed' '"release_tag": v9.8.7' 'extra: invalid' '<<: {result: failed}' 'notes: {hidden: failed}'; do
+  cp "$GOOD_RECORD" "$WORKDIR/invalid.yaml"
+  printf '%s\n' "$fragment" >> "$WORKDIR/invalid.yaml"
+  expect_block "ambiguous field $fragment" gate "${args[@]}" --acceptance-record "$WORKDIR/invalid.yaml"
+done
+for substitution in 's/result: passed/result: passed\n  pending/' 's/attempt: 3/attempt: true/' 's/attempt: 3/attempt: 0x3/' 's/attempt: 3/attempt: "3"/'; do
+  sed "$substitution" "$GOOD_RECORD" > "$WORKDIR/invalid.yaml"
+  expect_block "invalid typed field" gate "${args[@]}" --acceptance-record "$WORKDIR/invalid.yaml"
+done
+printf '\n---\nresult: failed\n' >> "$WORKDIR/invalid.yaml"
+expect_block "multiple YAML documents" gate "${args[@]}" --acceptance-record "$WORKDIR/invalid.yaml"
+cp "$GOOD_RECORD" "$WORKDIR/notes.yaml"
+printf '\nnotes: >-\n  First line.\n  result: pending is an example.\n' >> "$WORKDIR/notes.yaml"
+expect_pass "folded notes" gate "${args[@]}" --acceptance-record "$WORKDIR/notes.yaml"
 
 echo
 echo "release-gate self-test: $PASS_COUNT passed, $FAIL_COUNT failed"

@@ -146,10 +146,8 @@ jobs:
         id: qualification
         run: |
           set -euo pipefail
-          record="$RUNNER_TEMP/acceptance-$GITHUB_SHA.yaml"
-          run_id="$(awk '$1 == "qualification_run_id:" {print $2}' "$record")"
-          attempt="$(awk '$1 == "qualification_run_attempt:" {print $2}' "$record")"
-          [[ "$run_id" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]]
+          record="$(python3 scripts/release/acceptance-record.py "$RUNNER_TEMP/acceptance-$GITHUB_SHA.yaml" "$GITHUB_SHA" "$GITHUB_REF_NAME")"
+          read -r run_id attempt _ <<< "$record"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e \
             --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
             --arg id "$run_id" --arg attempt "$attempt" '
