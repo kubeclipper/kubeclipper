@@ -20,9 +20,13 @@ on:
         required: false
     secrets:
       ACR_USERNAME:
-        required: true
+        required: false
       ACR_PASSWORD:
-        required: true
+        required: false
+      ACR_TEST_USERNAME:
+        required: false
+      ACR_TEST_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -30,20 +34,20 @@ permissions:
   actions: read
 
 concurrency:
-  group: acr-${{ vars.ACR_REGISTRY }}-${{ vars.ACR_NAMESPACE }}
+  group: acr-${{ inputs.stable && vars.ACR_REGISTRY || vars.ACR_TEST_REGISTRY }}-${{ inputs.stable && vars.ACR_NAMESPACE || vars.ACR_TEST_NAMESPACE }}
   cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-24.04
     env:
-      ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
-      ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+      ACR_REGISTRY: ${{ vars[inputs.stable && 'ACR_REGISTRY' || 'ACR_TEST_REGISTRY'] }}
+      ACR_NAMESPACE: ${{ vars[inputs.stable && 'ACR_NAMESPACE' || 'ACR_TEST_NAMESPACE'] }}
     steps:
       - name: Validate ACR destination
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_USERNAME: ${{ secrets[inputs.stable && 'ACR_USERNAME' || 'ACR_TEST_USERNAME'] }}
+          ACR_PASSWORD: ${{ secrets[inputs.stable && 'ACR_PASSWORD' || 'ACR_TEST_PASSWORD'] }}
           STABLE: ${{ inputs.stable || false }}
         run: |
           set -euo pipefail
@@ -66,6 +70,15 @@ jobs:
           if [[ "$STABLE" == true && "$ACR_REGISTRY/$ACR_NAMESPACE" != registry.cn-hangzhou.aliyuncs.com/kubeclipper-release ]]; then
             echo "Production ACR must match the kcctl cn source" >&2
             exit 1
+          fi
+          if [[ "$STABLE" != true ]]; then
+            owner="${GITHUB_REPOSITORY%%/*}"
+            [[ "$ACR_NAMESPACE" == "qualification-${owner,,}" &&
+               ( "$GITHUB_EVENT_NAME" == workflow_dispatch ||
+                 ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/oci-qualification-* ) ) ]] || {
+              echo "Use the isolated qualification namespace for this fork" >&2
+              exit 1
+            }
           fi
           echo "CN_PACKAGE_REGISTRY=$ACR_REGISTRY/$ACR_NAMESPACE" >> "$GITHUB_ENV"
 
@@ -153,8 +166,8 @@ jobs:
       - name: Authenticate the protected production sync
         if: inputs.stable
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_USERNAME: ${{ secrets[inputs.stable && 'ACR_USERNAME' || 'ACR_TEST_USERNAME'] }}
+          ACR_PASSWORD: ${{ secrets[inputs.stable && 'ACR_PASSWORD' || 'ACR_TEST_PASSWORD'] }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -167,8 +180,8 @@ jobs:
 
       - name: Probe ACR with the core package before syncing release tags
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_USERNAME: ${{ secrets[inputs.stable && 'ACR_USERNAME' || 'ACR_TEST_USERNAME'] }}
+          ACR_PASSWORD: ${{ secrets[inputs.stable && 'ACR_PASSWORD' || 'ACR_TEST_PASSWORD'] }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -212,8 +225,8 @@ jobs:
       - name: Sync release inventory to ACR
         if: ${{ !inputs.stable }}
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_USERNAME: ${{ secrets[inputs.stable && 'ACR_USERNAME' || 'ACR_TEST_USERNAME'] }}
+          ACR_PASSWORD: ${{ secrets[inputs.stable && 'ACR_PASSWORD' || 'ACR_TEST_PASSWORD'] }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

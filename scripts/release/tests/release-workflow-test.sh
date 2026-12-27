@@ -406,22 +406,31 @@ sync_job = acr["jobs"]["sync"]
 for caller in (cn, fork):
     assert caller["uses"] == "./.github/workflows/sync-acr.yml"
     assert caller["permissions"] == acr["permissions"]
-    assert caller["secrets"] == {key: "${{ secrets." + key + " }}" for key in ("ACR_USERNAME", "ACR_PASSWORD")}
+    identity = ("ACR_USERNAME", "ACR_PASSWORD") if caller is cn else ("ACR_TEST_USERNAME", "ACR_TEST_PASSWORD")
+    assert caller["secrets"] == {name: "$" + "{{ secrets." + name + " }}" for name in identity}
+credential_steps = [step["env"] for step in sync_job["steps"] if "ACR_PASSWORD" in step.get("env", {})]
+assert credential_steps and all("ACR_TEST_PASSWORD" in env["ACR_PASSWORD"] for env in credential_steps)
 for name in ("ACR_REGISTRY", "ACR_NAMESPACE"):
-    assert sync_job["env"][name] == "${{ vars." + name + " }}"
-    assert "vars." + name in fork["if"]
+    test_var = name.replace("ACR_", "ACR_TEST_")
+    assert test_var in sync_job["env"][name] and name in sync_job["env"][name]
+    assert "vars." + test_var in fork["if"]
 steps = {step["name"]: step["run"] for step in sync_job["steps"] if "run" in step}
-cn_registry = "registry.example.org/fixture-release"
+cn_registry = "registry.example.org/qualification-fixture"
 ghcr = "ghcr.io/fixture"
 with tempfile.TemporaryDirectory() as tmp:
     output = Path(tmp, "env")
     env = dict(os.environ, GITHUB_ENV=str(output), GITHUB_REPOSITORY="fixture/kubeclipper",
                GITHUB_EVENT_NAME="workflow_dispatch", STABLE="false", ACR_USERNAME="fixture",
-               ACR_PASSWORD="fixture", ACR_REGISTRY="registry.example.org", ACR_NAMESPACE="fixture-release")
+               ACR_PASSWORD="fixture", ACR_REGISTRY="registry.example.org", ACR_NAMESPACE="qualification-fixture")
     for changes, valid in [
         ({}, True), ({"ACR_USERNAME": ""}, False), ({"ACR_PASSWORD": ""}, False),
         ({"ACR_REGISTRY": ""}, False), ({"ACR_NAMESPACE": ""}, False),
         ({"ACR_REGISTRY": "https://registry.example.org"}, False), ({"ACR_NAMESPACE": "a/b"}, False),
+        ({"ACR_REGISTRY": "registry.cn-hangzhou.aliyuncs.com", "ACR_NAMESPACE": "kubeclipper-release"}, False),
+        ({"ACR_REGISTRY": "registry.cn-hangzhou.aliyuncs.com", "ACR_NAMESPACE": "kubeclipper-release",
+          "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/oci-qualification-fixture"}, False),
+        ({"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/oci-qualification-fixture"}, True),
+        ({"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/4/merge"}, False),
         ({"GITHUB_REPOSITORY": "kubeclipper/kubeclipper"}, False),
         ({"GITHUB_REPOSITORY": "kubeclipper/kubeclipper", "GITHUB_EVENT_NAME": "push",
           "STABLE": "true", "GITHUB_REF": "refs/tags/v9.8.7"}, False),
@@ -610,7 +619,7 @@ preflight = next(step for step in jobs["prepare"]["steps"]
 assert "if" not in preflight
 required = ("OSS_ENDPOINT", "OSS_BUCKET", "OSS_ACCESS_KEY", "OSS_ACCESS_SECRET", "ACR_USERNAME", "ACR_PASSWORD")
 assert all("secrets." + name in preflight["env"][name] for name in required)
-assert all(preflight["env"][name] == sync_job["env"][name] for name in ("ACR_REGISTRY", "ACR_NAMESPACE"))
+assert all(name in preflight["env"] for name in ("ACR_REGISTRY", "ACR_NAMESPACE"))
 env = dict(os.environ, GITHUB_REPOSITORY="fixture/repo",
            OSS_ENDPOINT="oss-ap-southeast-1.aliyuncs.com", OSS_BUCKET="fixture-bucket",
            OSS_ACCESS_KEY="fixture-key", OSS_ACCESS_SECRET="fixture-secret",
