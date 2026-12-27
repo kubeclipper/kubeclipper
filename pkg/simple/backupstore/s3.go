@@ -36,7 +36,8 @@ func init() {
 var _ BackupStore = (*ObjectStore)(nil)
 
 const (
-	defaultBucket = "kc-backups"
+	defaultBucket      = "kc-backups"
+	bucketSetupTimeout = 10 * time.Second
 )
 
 type ObjectStore struct {
@@ -54,6 +55,10 @@ func (receiver *ObjectStore) Type() string {
 }
 
 func (receiver *ObjectStore) Create() (BackupStore, error) {
+	return receiver.CreateWithContext(context.Background())
+}
+
+func (receiver *ObjectStore) CreateWithContext(ctx context.Context) (BackupStore, error) {
 	var (
 		os  ObjectStore
 		err error
@@ -73,7 +78,7 @@ func (receiver *ObjectStore) Create() (BackupStore, error) {
 
 	// TODO: 10s is too long
 	// Check the bucket exists.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, bucketSetupTimeout)
 	defer cancel()
 	existed, err := os.Client.BucketExists(ctx, os.Bucket)
 	if err != nil {
@@ -109,12 +114,13 @@ func (receiver *ObjectStore) Delete(ctx context.Context, fileName string) (err e
 }
 
 func (receiver *ObjectStore) Download(ctx context.Context, fileName string, w io.Writer) (err error) {
-	defer logProbe(ctx, fmt.Sprintf("download backup from %s/%s", receiver.Bucket, fileName), err)
+	defer func() { logProbe(ctx, fmt.Sprintf("download backup from %s/%s", receiver.Bucket, fileName), err) }()
 	obj, err := receiver.Client.GetObject(ctx, receiver.Bucket, fileName, minio.GetObjectOptions{})
 	if err != nil {
 		return err
 	}
 
+	defer obj.Close()
 	_, err = bufio.NewReader(obj).WriteTo(w)
 	return err
 }

@@ -19,7 +19,6 @@
 package backupstore
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -81,18 +80,31 @@ func (fs *FilesystemStore) Delete(ctx context.Context, fileName string) (err err
 }
 
 func (fs *FilesystemStore) Download(ctx context.Context, fileName string, w io.Writer) (err error) {
-	defer logProbe(ctx, fmt.Sprintf("download backup from %s", filepath.Join(fs.RootDir, fileName)), err)
-	f, err := os.OpenFile(filepath.Join(fs.RootDir, fileName), os.O_CREATE|os.O_RDWR, os.ModePerm)
+	defer func() {
+		logProbe(ctx, fmt.Sprintf("download backup from %s", filepath.Join(fs.RootDir, fileName)), err)
+	}()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	f, err := os.Open(filepath.Join(fs.RootDir, fileName))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	write := bufio.NewWriter(w)
+	_, err = io.Copy(w, downloadReader{ctx: ctx, Reader: f})
+	return err
+}
 
-	_, err = bufio.NewReader(f).WriteTo(write)
-	if err != nil {
-		return err
+// Check cancellation between reads instead of finishing an abandoned local copy.
+type downloadReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r downloadReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
 	}
-	return write.Flush()
+	return r.Reader.Read(p)
 }

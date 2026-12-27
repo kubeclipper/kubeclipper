@@ -1087,7 +1087,7 @@ func Clear(c *v1.Cluster, metadata *component.ExtraMetadata) ([]v1.Step, error) 
 	// remove etcd data dir
 	steps = append(steps,
 		doCommandRemoveStep("clearDatabase", masters,
-			c.Etcd.DataDir))
+			strutil.StringDefaultIfEmpty(EtcdDefaultDataDir, c.Etcd.DataDir)))
 	kubeletDataDir := KubeletDefaultDataDir
 	if c.Kubelet.RootDir != "" {
 		kubeletDataDir = c.Kubelet.RootDir
@@ -1106,6 +1106,13 @@ func Clear(c *v1.Cluster, metadata *component.ExtraMetadata) ([]v1.Step, error) 
 	// clean Kubernetes config
 	steps = append(steps,
 		doCommandRemoveStep("removeKubernetesConfig", masters, K8SDefaultConfigDir))
+
+	// A node is not reusable until the cluster data and configuration are gone.
+	for i := range steps {
+		if steps[i].Name != "removeDockershimDataDir" {
+			steps[i].ErrIgnore = false
+		}
+	}
 
 	// clear worker /etc/hosts vip domain
 	// sed -i '/apiserver.cluster.local/d' /etc/hosts
