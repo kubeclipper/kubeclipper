@@ -743,12 +743,22 @@ func (stepper *Recovery) Install(ctx context.Context, opts component.Options) ([
 	if downloadErr := stepper.download(ctx, layout); downloadErr != nil {
 		return nil, downloadErr
 	}
-	attempt, err := stepper.beforeRecovery(ctx, opts, layout)
+	attempt, err := stepper.prepareLocalRecovery(ctx, opts.DryRun, layout)
 	if err != nil {
 		return nil, err
 	}
 	defer attempt.removeEmptyWorkDirs()
-	if err := stepper.recovering(ctx, opts, layout.snapshot.path, attempt); err != nil {
+	hostname, ip, err := localRecoveryMember()
+	if err != nil {
+		return nil, err
+	}
+	if err := stepper.restoreOffline(ctx, opts.DryRun, attempt, hostname, ip, "etcd-cluster"); err != nil {
+		return nil, err
+	}
+	if err := attempt.moveOriginals(ctx, opts.DryRun); err != nil {
+		return nil, err
+	}
+	if err := stepper.publishAndVerify(ctx, opts.DryRun, attempt); err != nil {
 		return nil, attempt.rollback(ctx, opts.DryRun, err)
 	}
 	return nil, nil
@@ -777,7 +787,7 @@ func (stepper *Recovery) download(ctx context.Context, layout *recoveryLayout) e
 	if stepper.BackupFileSize <= 0 || !validRecoveryChecksum(stepper.BackupFileMD5) {
 		return fmt.Errorf("recovery requires positive snapshot size and a valid MD5 checksum")
 	}
-	store, err := stepper.backupStoreCreate(ctx)
+	store, err := stepper.backupStoreCreate()
 	if err != nil {
 		return fmt.Errorf("create backup store: %w", err)
 	}
@@ -786,13 +796,26 @@ func (stepper *Recovery) download(ctx context.Context, layout *recoveryLayout) e
 			return sourceErr
 		}
 	}
+	cache, err := openRecoveryCache(layout.restore, true)
+	if err != nil {
+		return err
+	}
+	defer cache.Close()
+	cacheInfo, err := cache.Stat()
+	if err != nil {
+		return err
+	}
 	const snapshotMode = 0600
-	err = downloader.AtomicWriteContext(ctx, layout.snapshot.path, snapshotMode, func(writer io.Writer) error {
+	cachePath := filepath.Join(recoveryFDPath(cache.Fd()), filepath.Base(layout.snapshot.path))
+	err = downloader.AtomicWriteContext(ctx, cachePath, snapshotMode, func(writer io.Writer) error {
 		checksum := newSnapshotChecksum()
 		if downloadErr := store.Download(ctx, stepper.BackupFileName, io.MultiWriter(writer, checksum)); downloadErr != nil {
 			return downloadErr
 		}
-		return stepper.checkSnapshot(checksum)
+		if verifyErr := stepper.checkSnapshot(checksum); verifyErr != nil {
+			return verifyErr
+		}
+		return checkDirectoryIdentity(layout.restore.path, cacheInfo)
 	})
 	if err != nil {
 		return fmt.Errorf("download backup file: %w", err)
@@ -800,46 +823,65 @@ func (stepper *Recovery) download(ctx context.Context, layout *recoveryLayout) e
 	return nil
 }
 
-func (stepper *Recovery) beforeRecovery(ctx context.Context, opts component.Options, layout *recoveryLayout) (*recoveryAttempt, error) {
-	if err := stepper.verifySnapshot(layout.snapshot.path); err != nil {
-		return nil, err
-	}
-	if _, err := recoveryEtcdRunning(ctx, opts.DryRun); err != nil {
-		return nil, fmt.Errorf("check local etcd runtime before moving manifests: %w", err)
-	}
-
-	attempt, err := newRecoveryAttempt(layout, opts.DryRun)
+func (stepper *Recovery) prepareLocalRecovery(ctx context.Context, dryRun bool, layout *recoveryLayout) (*recoveryAttempt, error) {
+	attempt, err := newRecoveryAttempt(layout, dryRun)
 	if err != nil {
 		return nil, err
 	}
-	if err := attempt.moveOriginals(ctx, opts.DryRun); err != nil {
+	if !dryRun {
+		if err := stepper.stageRecoverySnapshot(layout, attempt); err != nil {
+			attempt.removeEmptyWorkDirs()
+			return nil, err
+		}
+	}
+	if _, err := recoveryEtcdRunning(ctx, dryRun); err != nil {
 		attempt.removeEmptyWorkDirs()
-		return nil, err
+		return nil, fmt.Errorf("check local etcd runtime before moving manifests: %w", err)
 	}
 	return attempt, nil
 }
 
-func (stepper *Recovery) verifySnapshot(path string) error {
-	if _, err := inspectRecoveryPath(path, false, true); err != nil {
-		return err
-	}
-	reader, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open backup file %s: %w", path, err)
-	}
-	defer reader.Close()
-	info, err := reader.Stat()
+func (stepper *Recovery) stageRecoverySnapshot(layout *recoveryLayout, attempt *recoveryAttempt) error {
+	cache, err := openRecoveryCache(layout.restore, false)
 	if err != nil {
 		return err
 	}
-	if info.Size() != stepper.BackupFileSize {
-		return fmt.Errorf("download backup file size is different from backup file size")
+	defer cache.Close()
+	snapshot, err := openRecoveryFile(cache, filepath.Base(layout.snapshot.path))
+	if err != nil {
+		return fmt.Errorf("open cached snapshot: %w", err)
 	}
-	checksum := newSnapshotChecksum()
-	if _, err := io.Copy(checksum, reader); err != nil {
-		return fmt.Errorf("read download backup file: %w", err)
+	defer snapshot.Close()
+	return stepper.writePrivateSnapshot(attempt, snapshot)
+}
+
+func (stepper *Recovery) writePrivateSnapshot(attempt *recoveryAttempt, snapshot io.Reader) error {
+	work, err := attempt.openSnapshotDirectory()
+	if err != nil {
+		return err
 	}
-	return stepper.checkSnapshot(checksum)
+	defer work.Close()
+	const mode = 0400
+	return downloader.AtomicWrite(filepath.Join(recoveryFDPath(work.Fd()), recoverySnapshotName), mode, func(w io.Writer) error {
+		checksum := newSnapshotChecksum()
+		if _, copyErr := io.Copy(io.MultiWriter(w, checksum), io.LimitReader(snapshot, stepper.BackupFileSize+1)); copyErr != nil {
+			return copyErr
+		}
+		return stepper.checkSnapshot(checksum)
+	})
+}
+
+const recoverySnapshotName = "snapshot.db"
+
+func (a *recoveryAttempt) openSnapshotDirectory() (*os.File, error) {
+	work, err := inspectRecoveryPath(a.etcd.work, true, true)
+	if err != nil {
+		return nil, err
+	}
+	if a.etcd.workInfo == nil || !os.SameFile(work.info, a.etcd.workInfo) {
+		return nil, fmt.Errorf("recovery workspace identity changed")
+	}
+	return openRecoveryCache(work, false)
 }
 
 type snapshotChecksum struct {
@@ -869,49 +911,68 @@ func (stepper *Recovery) checkSnapshot(checksum *snapshotChecksum) error {
 
 // Older resource packages only ship etcdctl. Since etcd 3.6 the offline
 // restore command is available exclusively in etcdutl.
-func snapshotRestoreCommand(hasEtcdutl bool, name, cluster, ip, snapshot, dataDir string) (tool string, args []string) {
+func snapshotRestoreCommand(
+	hasEtcdutl bool, name, cluster, ip, snapshot, dataDir, token string,
+) (tool string, args []string) {
 	tool = "etcdctl"
 	if hasEtcdutl {
 		tool = "etcdutl"
 	}
 	return tool, []string{"snapshot", "restore", snapshot, "--name", name, "--initial-cluster", cluster,
-		"--initial-cluster-token", "etcd-cluster", "--initial-advertise-peer-urls", "https://" + ip + ":2380", "--data-dir", dataDir}
+		"--initial-cluster-token", token, "--initial-advertise-peer-urls", "https://" + ip + ":2380", "--data-dir", dataDir}
 }
 
-func (stepper *Recovery) recovering(ctx context.Context, opts component.Options, snapshot string, attempt *recoveryAttempt) error {
+func localRecoveryMember() (hostname, ip string, err error) {
 	hostInfo, err := sysutil.HostInfo()
 	if err != nil {
-		return fmt.Errorf("get host info: %w", err)
+		return "", "", fmt.Errorf("get host info: %w", err)
 	}
 	agentConfig, err := config.TryLoadFromDisk()
 	if err != nil {
-		return errors.WithMessage(err, "load agent config")
+		return "", "", errors.WithMessage(err, "load agent config")
 	}
-	ip, err := netutil.GetDefaultIP(true, agentConfig.IPDetect)
+	address, err := netutil.GetDefaultIP(true, agentConfig.IPDetect)
 	if err != nil {
-		return fmt.Errorf("get node ip: %w", err)
+		return "", "", fmt.Errorf("get node ip: %w", err)
 	}
-	return stepper.restoreSnapshot(ctx, opts.DryRun, snapshot, attempt, hostInfo.Hostname, ip.String())
+	return hostInfo.Hostname, address.String(), nil
 }
 
-func (stepper *Recovery) restoreSnapshot(
-	ctx context.Context, dryRun bool, snapshot string, attempt *recoveryAttempt, hostname, ip string,
-) error {
+func (stepper *Recovery) restoreOffline(ctx context.Context, dryRun bool, attempt *recoveryAttempt, hostname, ip, token string) error {
 	peers := make([]string, 0, len(stepper.NodeNameList))
-	endpoints := make([]string, 0, len(stepper.NodeNameList))
 	for i, name := range stepper.NodeNameList {
 		peers = append(peers, fmt.Sprintf("%s=https://%s:2380", name, stepper.NodeIPList[i]))
-		endpoints = append(endpoints, "https://"+stepper.NodeIPList[i]+":2379")
 	}
-
-	// Restore to a private directory on the live volume before publishing anything.
+	var files []*os.File
+	snapshot := "/proc/self/fd/3"
+	if !dryRun {
+		work, err := attempt.openSnapshotDirectory()
+		if err != nil {
+			return err
+		}
+		defer work.Close()
+		file, err := openRecoveryFile(work, recoverySnapshotName)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		files = []*os.File{file}
+	}
 	_, lookupErr := exec.LookPath("etcdutl")
-	tool, args := snapshotRestoreCommand(lookupErr == nil, hostname, strings.Join(peers, ","), ip, snapshot, attempt.etcd.staged())
-	if _, err := cmdutil.RunCmdWithContext(ctx, dryRun, tool, args...); err != nil {
+	tool, args := snapshotRestoreCommand(lookupErr == nil, hostname, strings.Join(peers, ","), ip, snapshot, attempt.etcd.staged(), token)
+	if _, err := cmdutil.RunCmdWithFiles(ctx, dryRun, files, tool, args...); err != nil {
 		return fmt.Errorf("restore etcd snapshot: %w", err)
 	}
+	return nil
+}
+
+func (stepper *Recovery) publishAndVerify(ctx context.Context, dryRun bool, attempt *recoveryAttempt) error {
 	if err := attempt.publish(ctx, dryRun); err != nil {
 		return err
+	}
+	endpoints := make([]string, 0, len(stepper.NodeIPList))
+	for _, ip := range stepper.NodeIPList {
+		endpoints = append(endpoints, "https://"+ip+":2379")
 	}
 	if err := retryFunc(ctx, recoveryPollInterval, "check etcd cluster status", func(ctx context.Context) error {
 		return checkRecoveryEtcd(ctx, dryRun, strings.Join(endpoints, ","))
@@ -967,10 +1028,10 @@ func recoveryEtcdRunning(ctx context.Context, dryRun bool) (bool, error) {
 }
 
 func (stepper *Recovery) BackupStoreCreate() (bs.BackupStore, error) {
-	return stepper.backupStoreCreate(context.Background())
+	return stepper.backupStoreCreate()
 }
 
-func (stepper *Recovery) backupStoreCreate(ctx context.Context) (bs.BackupStore, error) {
+func (stepper *Recovery) backupStoreCreate() (bs.BackupStore, error) {
 	if stepper.StoreType == bs.S3Storage {
 		store := &bs.ObjectStore{
 			Bucket:          stepper.Bucket,
@@ -978,7 +1039,7 @@ func (stepper *Recovery) backupStoreCreate(ctx context.Context) (bs.BackupStore,
 			AccessKeyID:     stepper.AccessKeyID,
 			AccessKeySecret: stepper.AccessKeySecret,
 		}
-		return store.CreateWithContext(ctx)
+		return store.OpenForDownload()
 	}
 	store := &bs.FilesystemStore{
 		RootDir: stepper.BackupPointRootDir,

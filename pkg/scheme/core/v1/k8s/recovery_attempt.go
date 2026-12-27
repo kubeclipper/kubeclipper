@@ -20,9 +20,10 @@ type recoveryDirectory struct {
 }
 
 type recoveryAttempt struct {
-	manifests, etcd recoveryDirectory
-	rename          func(string, string) error
-	dryRun          bool
+	manifests, etcd         recoveryDirectory
+	rename                  func(string, string) error
+	dryRun                  bool
+	manifestsMayBePublished bool
 }
 
 func newRecoveryAttempt(l *recoveryLayout, dryRun bool) (*recoveryAttempt, error) {
@@ -43,7 +44,7 @@ func newRecoveryAttempt(l *recoveryLayout, dryRun bool) (*recoveryAttempt, error
 			a.removeEmptyWorkDirs()
 			return nil, err
 		}
-		work, err := os.MkdirTemp(parent, prefix)
+		work, err := makeRecoveryWorkDir(parent, prefix)
 		if err != nil {
 			a.removeEmptyWorkDirs()
 			return nil, fmt.Errorf("reserve recovery directory beside %s: %w", dir.live, err)
@@ -157,6 +158,12 @@ func (a *recoveryAttempt) publish(ctx context.Context, dryRun bool) error {
 		dir.replacement = staged.info
 	}
 	for _, dir := range []*recoveryDirectory{&a.etcd, &a.manifests} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if dir == &a.manifests {
+			a.manifestsMayBePublished = true
+		}
 		if err := a.move(ctx, dir.staged(), dir.live, dir.replacement); err != nil {
 			return fmt.Errorf("publish prepared directory %s: %w", dir.live, err)
 		}
@@ -201,8 +208,11 @@ func (a *recoveryAttempt) restoreOriginals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if movedManifests {
+	if movedManifests || a.manifestsMayBePublished {
 		if err := waitRecoveryEtcdStopped(ctx); err != nil {
+			return err
+		}
+		if err := checkDirectoryIdentity(a.manifests.live, nil); err != nil {
 			return err
 		}
 	}

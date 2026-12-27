@@ -340,7 +340,15 @@ func prepareRecovery(t *testing.T, r *Recovery, ctx context.Context) (*recoveryA
 	if err != nil {
 		return nil, err
 	}
-	return r.beforeRecovery(ctx, component.Options{}, layout)
+	a, err := r.prepareLocalRecovery(ctx, false, layout)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.moveOriginals(ctx, false); err != nil {
+		a.removeEmptyWorkDirs()
+		return nil, err
+	}
+	return a, nil
 }
 
 func recoveryAttemptFixture(t *testing.T, r *Recovery) *recoveryAttempt {
@@ -444,4 +452,11 @@ func TestRecoveryEtcdStopCheck(t *testing.T) {
 	if err := checkRecoveryEtcdStopped(ctx, false); err != nil {
 		t.Errorf("empty successful runtime query: %v", err)
 	}
+}
+
+func (r *Recovery) restoreSnapshot(ctx context.Context, dryRun bool, _ string, a *recoveryAttempt, host, ip string) error {
+	if err := r.restoreOffline(ctx, dryRun, a, host, ip, "etcd-cluster"); err != nil {
+		return err
+	}
+	return r.publishAndVerify(ctx, dryRun, a)
 }

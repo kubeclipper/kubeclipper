@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 )
@@ -418,5 +419,53 @@ func replaceWithSymlink(t *testing.T, path, target string) {
 	}
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRecoveryMissingPublishedManifestsRequiresStop(t *testing.T) {
+	for _, check := range []struct {
+		name, response string
+		stopped        bool
+	}{
+		{"running", "echo active-etcd", false},
+		{"unavailable", "exit 2", false},
+		{"stopped", "exit 0", true},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			r := recoveryFixture(t)
+			a := recoveryAttemptFixture(t, r)
+			for _, dir := range []*recoveryDirectory{&a.manifests, &a.etcd} {
+				if err := a.save(t.Context(), dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recoveryMarker(t, a.etcd.staged(), "published")
+			if err := a.publish(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(r.ManifestsYaml, r.ManifestsYaml+".withdrawn"); err != nil {
+				t.Fatal(err)
+			}
+			probe := filepath.Join(t.TempDir(), "query")
+			t.Setenv("PROBE", probe)
+			fakeRecoveryRuntime(t, `touch "$PROBE"`+"\n"+check.response)
+			ctx, cancel := context.WithTimeout(t.Context(), recoveryPollInterval+time.Second)
+			defer cancel()
+			err := a.restoreOriginals(ctx)
+			if (err == nil) != check.stopped {
+				t.Fatalf("unexpected stop result: %v", err)
+			}
+			if _, err := os.Stat(probe); err != nil {
+				t.Fatal(err)
+			}
+			if check.stopped {
+				checkRecoveryFile(t, filepath.Join(r.EtcdDataDir, "marker"), "live")
+				checkRecoveryFile(t, filepath.Join(r.ManifestsYaml, "marker"), "live")
+			} else {
+				checkRecoveryFile(t, filepath.Join(r.EtcdDataDir, "marker"), "published")
+				checkRecoveryFile(t, filepath.Join(a.etcd.backup(), "marker"), "live")
+				checkRecoveryFile(t, filepath.Join(a.manifests.backup(), "marker"), "live")
+			}
+		})
 	}
 }
