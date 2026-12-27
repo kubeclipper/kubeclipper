@@ -124,6 +124,9 @@ func (o *ClusterConvertOpts) Validate() error {
 	}
 	resolved := make([]string, 0, len(o.Nodes))
 	for _, entry := range o.Nodes {
+		if entry == "" {
+			return errors.New("empty node ID or IPv4 address")
+		}
 		if _, ok := inCluster[entry]; ok {
 			resolved = append(resolved, entry)
 			continue
@@ -135,6 +138,9 @@ func (o *ClusterConvertOpts) Validate() error {
 			}
 		}
 		return fmt.Errorf("node %q is not a %s of cluster %s", entry, source, o.ClusterName)
+	}
+	if err := clusteroperation.ValidateNodeIDs(toWorkerNodeList(resolved)); err != nil {
+		return err
 	}
 	o.Nodes = resolved
 	return nil

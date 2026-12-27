@@ -56,6 +56,22 @@ type PatchNodes struct {
 	ResolvedArtifactPlan *deliveryapis.ResolvedArtifactPlan `json:"resolvedArtifactPlan,omitempty"`
 }
 
+// ValidateNodeIDs rejects malformed IDs before membership filtering can hide them.
+// Callers retain their own handling for requests with no nodes.
+func ValidateNodeIDs(nodes corev1.WorkerNodeList) error {
+	seen := make(map[string]struct{}, len(nodes))
+	for i, node := range nodes {
+		if node.ID == "" {
+			return fmt.Errorf("empty node ID at nodes[%d]", i)
+		}
+		if _, exists := seen[node.ID]; exists {
+			return fmt.Errorf("duplicate node ID %q", node.ID)
+		}
+		seen[node.ID] = struct{}{}
+	}
+	return nil
+}
+
 var _ Interface = (*NodeOperation)(nil)
 
 type NodeOperation struct {

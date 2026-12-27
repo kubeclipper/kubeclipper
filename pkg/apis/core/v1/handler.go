@@ -258,11 +258,19 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
+	if err := clusteroperation.ValidateNodeIDs(pn.Nodes); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
 	// cluster name in path
 	clu := request.PathParameter("name")
 	timeoutSecs := v1.DefaultOperationTimeoutSecs
 	if v := request.QueryParameter("timeout"); v != "" {
 		timeoutSecs = v
+	}
+	if err := validateOperationTimeout(timeoutSecs); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
 	}
 
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
@@ -432,11 +440,19 @@ func (h *handler) ConvertNodes(request *restful.Request, response *restful.Respo
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
+	if err := clusteroperation.ValidateNodeIDs(pcn.Nodes); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
+	}
 	// cluster name in path
 	clu := request.PathParameter("name")
 	timeoutSecs := v1.DefaultOperationTimeoutSecs
 	if v := request.QueryParameter("timeout"); v != "" {
 		timeoutSecs = v
+	}
+	if err := validateOperationTimeout(timeoutSecs); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
 	}
 
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
@@ -703,6 +719,10 @@ func (h *handler) CreateClusters(request *restful.Request, response *restful.Res
 	timeoutSecs := v1.DefaultOperationTimeoutSecs
 	if v := request.QueryParameter("timeout"); v != "" {
 		timeoutSecs = v
+	}
+	if err := validateOperationTimeout(timeoutSecs); err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
 	}
 	c.Status = v1.ClusterStatus{}
 	if c.CNI.Calico != nil && c.CNI.Calico.IPv4AutoDetection == "" {

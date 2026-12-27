@@ -25,9 +25,11 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/emicklei/go-restful"
 	"github.com/golang/mock/gomock"
@@ -39,11 +41,14 @@ import (
 	"github.com/kubeclipper/kubeclipper/pkg/component"
 	delivery "github.com/kubeclipper/kubeclipper/pkg/delivery/apis"
 	deliveryregistry "github.com/kubeclipper/kubeclipper/pkg/delivery/registry"
+	mock "github.com/kubeclipper/kubeclipper/pkg/models/cluster/mock"
 	"github.com/kubeclipper/kubeclipper/pkg/models/core"
+
 	operationstore "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/common"
 	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
+	operationvalidation "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/validation"
 	agentclient "github.com/kubeclipper/kubeclipper/pkg/simple/client/agent"
 	"github.com/kubeclipper/kubeclipper/pkg/simple/generic"
 )
@@ -61,7 +66,15 @@ func TestClusterCreateRechecksOCIPlanBeforeWriting(t *testing.T) {
 	worker.Status.NodeInfo.Hostname = worker.Name
 	worker.Status.Ipv4DefaultIP = "192.168.4.12"
 	worker.Status.NodeIpv4DefaultIP = worker.Status.Ipv4DefaultIP
-	h, operator := newCheckHandler(t, []v1.Node{node, worker})
+	operator := mock.NewMockOperator(gomock.NewController(t))
+	var stored *v1.Cluster
+	operator.EXPECT().GetClusterEx(gomock.Any(), gomock.Any(), "0").DoAndReturn(
+		func(context.Context, string, string) (*v1.Cluster, error) {
+			return stored.DeepCopy(), nil
+		},
+	).AnyTimes()
+	operator.EXPECT().ListNodes(gomock.Any(), gomock.Any()).Return(&v1.NodeList{Items: []v1.Node{node, worker}}, nil).AnyTimes()
+	h := newHandler(nil, operator, nil, nil, nil, nil, nil)
 	operator.EXPECT().GetNodeEx(gomock.Any(), worker.Name, gomock.Any()).Return(&worker, nil).AnyTimes()
 	h.genericConfig = &generic.ServerRunOptions{}
 	operator.EXPECT().GetRegistry(gomock.Any(), "kc-package-registry").Return(&v1.Registry{
@@ -224,6 +237,63 @@ func TestClusterCreateRechecksOCIPlanBeforeWriting(t *testing.T) {
 		}
 	}
 	require.Equal(t, 2, writes.created)
+	require.Equal(t, 5400*time.Second, writes.last.Spec.Timeout.Duration)
+
+	operator.EXPECT().GetNodeEx(gomock.Any(), node.Name, "").Return(&node, nil).AnyTimes()
+	clusterCreates, clusterUpdates := 0, 0
+	operator.EXPECT().CreateCluster(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c *v1.Cluster) (*v1.Cluster, error) {
+		clusterCreates++
+		c.UID = "cluster-uid"
+		stored = c.DeepCopy()
+		return c, nil
+	}).AnyTimes()
+	operator.EXPECT().UpdateCluster(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c *v1.Cluster) (*v1.Cluster, error) {
+		clusterUpdates++
+		stored = c.DeepCopy()
+		return c, nil
+	}).AnyTimes()
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{{"0", false}, {"59", false}, {"86401", false}, {"oops", false}, {"9223372036854775808", false}, {"60", true}, {"86400", true}} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("timeout-%s/dryRun=%t", tc.raw, dryRun), func(t *testing.T) {
+				stored = nil
+				creates, updates, operationAttempts := clusterCreates, clusterUpdates, writes.attempts
+				indexer.calls = 0
+				request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("/clusters?timeout=%s&dryRun=%t", tc.raw, dryRun), bytes.NewReader(body))
+				request.Header.Set("Content-Type", restful.MIME_JSON)
+				response := httptest.NewRecorder()
+				api.ServeHTTP(response, request)
+				if !tc.valid || dryRun {
+					assert.Zero(t, clusterCreates-creates)
+					assert.Zero(t, clusterUpdates-updates)
+					assert.Nil(t, stored)
+					assert.Zero(t, writes.attempts-operationAttempts)
+				}
+				if !tc.valid {
+					assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+					assert.Contains(t, response.Body.String(), "invalid operation timeout")
+					assert.Zero(t, indexer.calls, "must reject before building the preview or plan")
+					if writes.attempts != operationAttempts && writes.lastError != nil {
+						t.Logf("Operation policy rejected after cluster create: %v", writes.lastError)
+					}
+					return
+				}
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				if dryRun {
+					assert.Contains(t, response.Body.String(), "confirmation")
+					return
+				}
+				require.Equal(t, 1, clusterCreates-creates)
+				require.Equal(t, 1, writes.attempts-operationAttempts)
+				require.NotNil(t, writes.last)
+				seconds, err := strconv.Atoi(tc.raw)
+				require.NoError(t, err)
+				assert.Equal(t, time.Duration(seconds)*time.Second, writes.last.Spec.Timeout.Duration)
+			})
+		}
+	}
 }
 
 func configurePreflightTestDelivery(t *testing.T, h *handler, registryHost, kubeVersion, criVersion string) delivery.PackageEntry {
@@ -299,11 +369,19 @@ func (f preflightRoundTripper) RoundTrip(request *http.Request) (*http.Response,
 
 type preflightOperationStore struct {
 	operationstore.Store
-	created int
+	created, attempts int
+	last              *operations.Operation
+	lastError         error
 }
 
 func (s *preflightOperationStore) CreateOperation(_ context.Context, op *operations.Operation) (*operations.Operation, error) {
+	s.attempts++
+	s.lastError = operationvalidation.ValidateOperation(op).ToAggregate()
+	if s.lastError != nil {
+		return nil, s.lastError
+	}
 	s.created++
+	s.last = op.DeepCopy()
 	return op, nil
 }
 
