@@ -354,14 +354,6 @@ func TestSubmitClusterDeletionRejectsConcurrentTransition(t *testing.T) {
 	}
 }
 
-func TestClusterDeleteTimeoutBoundaries(t *testing.T) {
-	for _, raw := range []string{"60", "86400", corev1.DefaultOperationTimeoutSecs} {
-		if err := validateOperationTimeout(raw); err != nil {
-			t.Fatalf("valid timeout %s rejected: %v", raw, err)
-		}
-	}
-}
-
 func TestDeleteClusterValidatesConvertedPlanBeforeMutation(t *testing.T) {
 	operator := &deleteClusterOperator{current: deleteClusterFixture(corev1.ClusterRunning), invalidNodeUID: true}
 	store := &deleteOperationStore{}

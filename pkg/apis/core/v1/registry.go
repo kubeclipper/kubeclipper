@@ -130,12 +130,14 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("Create clusters.").
 		Reads(corev1.Cluster{}).
+		Param(webservice.QueryParameter("timeout", "operation timeout in seconds (60–86400, default 5400)").
+			Required(false).DataType("integer")).
 		Param(webservice.QueryParameter(query.ParamDryRun, "preview OCI artifacts and node preflight without creating the cluster").
 			Required(false).DataType("boolean")).
 		Param(webservice.QueryParameter(corev1.AcceptPreflightWarningsParam, "accept cluster preflight warnings").
 			Required(false).DataType("boolean")).
 		Param(webservice.HeaderParameter(corev1.PreflightConfirmationHeader, "v1:<planDigest>:<warningDigest> from dryRun; required to accept warnings").Required(false).DataType("string")).
-		Returns(http.StatusBadRequest, "Invalid confirmation header", nil).
+		Returns(http.StatusBadRequest, "Invalid cluster request, timeout or confirmation header", nil).
 		Returns(http.StatusConflict, "PreflightChanged", clusterPreflightRejection{}).
 		Returns(http.StatusUnprocessableEntity, "Preflight failed, unverified or not acknowledged", clusterPreflightRejection{}).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.ClusterCreatePreview{}))
@@ -207,9 +209,12 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("Add or remove cluster node.").
 		Reads(clusteroperation.PatchNodes{}).
+		Param(webservice.QueryParameter("timeout", "operation timeout in seconds (60–86400, default 5400)").
+			Required(false).DataType("integer")).
 		Param(webservice.PathParameter(query.ParameterName, "cluster name").
 			Required(true).
 			DataType("string")).
+		Returns(http.StatusBadRequest, "Invalid node change request or operation timeout", nil).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}).
 		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
 
@@ -218,9 +223,12 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("Convert cluster nodes between master and worker roles.").
 		Reads(clusteroperation.PatchConvertNodes{}).
+		Param(webservice.QueryParameter("timeout", "operation timeout in seconds (60–86400, default 5400)").
+			Required(false).DataType("integer")).
 		Param(webservice.PathParameter(query.ParameterName, "cluster name").
 			Required(true).
 			DataType("string")).
+		Returns(http.StatusBadRequest, "Invalid node change request or operation timeout", nil).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), corev1.Cluster{}).
 		Returns(http.StatusNotFound, http.StatusText(http.StatusNotFound), nil))
 

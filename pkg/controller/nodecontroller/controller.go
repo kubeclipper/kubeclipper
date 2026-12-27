@@ -114,6 +114,7 @@ func (r *NodeReconciler) syncNodeRole(ctx context.Context, node *v1.Node) error 
 }
 
 func (r *NodeReconciler) clearClusterOwnership(ctx context.Context, node *v1.Node) error {
+	node = node.DeepCopy()
 	delete(node.Labels, common.LabelClusterName)
 	delete(node.Labels, common.LabelNodeRole)
 	_, err := r.NodeWriter.UpdateNode(ctx, node)
@@ -135,6 +136,7 @@ func (r *NodeReconciler) updateNodeRoleIfNotEqual(ctx context.Context, clu *v1.C
 	}
 	if nodes.Has(node.Name) {
 		if node.Labels[common.LabelNodeRole] != string(nodeRole) {
+			node = node.DeepCopy()
 			node.Labels[common.LabelNodeRole] = string(nodeRole)
 			_, err = r.NodeWriter.UpdateNode(ctx, node)
 		}
