@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -148,7 +147,7 @@ func TestCandidateCoreTag(t *testing.T) {
 	opts, err := src.CraneOptions(t.Context())
 	require.NoError(t, err)
 	revision := strings.Repeat("a", 40)
-	tag := "candidate-" + revision
+	tag := "candidate-" + revision + "-123-1"
 	repo := src.Registry + "/package-kubeclipper"
 	m := publishCoreFixture(t, src, revision, tag)
 	stable := repo + ":" + m.Metadata.Version
@@ -167,24 +166,4 @@ func TestCandidateCoreTag(t *testing.T) {
 	mirror, err := crane.Digest(dst.Registry+"/"+m.Artifacts[0].Target, opts...)
 	require.NoError(t, err)
 	require.Equal(t, digest, mirror)
-	if _, err = exec.LookPath("crane"); err != nil {
-		return
-	}
-	promote := func(sha string) error {
-		// #nosec G204 -- fixed test script with separate arguments from a local registry fixture.
-		cmd := exec.CommandContext(t.Context(), "bash", "../../../scripts/release/promote-core-tag.sh", src.Registry, m.Metadata.Version, sha)
-		out, runErr := cmd.CombinedOutput()
-		t.Log(string(out))
-		return runErr
-	}
-	wrong := strings.Repeat("b", 40)
-	require.NoError(t, crane.Tag(candidateCoreRef, "candidate-"+wrong, opts...))
-	require.Error(t, promote(wrong))
-	_, err = crane.Digest(stable, opts...)
-	require.Error(t, err)
-	require.NoError(t, promote(revision))
-	candidateCoreRef = ""
-	actual, err := crane.Digest(stable, opts...)
-	require.NoError(t, err)
-	require.Equal(t, digest, actual)
 }

@@ -1,0 +1,134 @@
+"""Exercise production attachment ordering with local recording clients."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location("publish_assets", Path(__file__).parents[1] / "publish-version-assets.py")
+assets = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(assets)
+
+TAG = "v2.0.0"
+REPO = "fixture/kc"
+NAMES = ("first", "middle", "last")
+
+
+class VersionAssetsTest(unittest.TestCase):
+    def test_github(self):
+        for kind in ("create", "partial", "same", "conflict", "read error"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                stored = {}
+                release = {"id": 10, "tag_name": TAG, "draft": False, "prerelease": False}
+                releases = [] if kind == "create" else [release]
+                planned = [d / name for name in NAMES]
+                for file in planned:
+                    file.write_text(file.name)
+                if kind in ("partial", "same", "conflict", "read error"):
+                    stored.update({name: name for name in (NAMES if kind == "same" else NAMES[1:])})
+                if kind == "conflict":
+                    stored["last"] = "original"
+                writes = []
+
+                def gh(*args, **kwargs):
+                    cmd = args[1:3]
+                    output = b""
+                    if args[1] == "api":
+                        if "releases?" in args[-1]:
+                            output = json.dumps([releases]).encode()
+                        elif "/assets?" in args[-1]:
+                            output = json.dumps([[{"name": name} for name in stored]]).encode()
+                        else:
+                            output = json.dumps(release).encode()
+                    elif cmd == ("release", "create"):
+                        assert "--verify-tag" in args
+                        releases.append(release)
+                        writes.append("create")
+                    elif cmd == ("release", "download"):
+                        name = args[args.index("--pattern") + 1]
+                        if kind == "read error" and name == "last":
+                            raise subprocess.CalledProcessError(1, args)
+                        (Path(args[args.index("--dir") + 1]) / name).write_text(stored[name])
+                    elif cmd == ("release", "upload"):
+                        assert "--clobber" not in args
+                        file = Path(args[4])
+                        assert file.name not in stored
+                        stored[file.name] = file.read_text()
+                        writes.append(file.name)
+                    else:
+                        raise AssertionError(args)
+                    return subprocess.CompletedProcess(args, 0, output)
+
+                with patch.object(assets, "run", gh):
+                    scratch = d / "downloads"
+                    scratch.mkdir()
+                    if kind in ("conflict", "read error"):
+                        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                            assets.github(REPO, TAG, planned, scratch)
+                    else:
+                        assets.github(REPO, TAG, planned, scratch)
+                self.assertEqual(writes, {"create": ["create", *NAMES], "partial": ["first"]}.get(kind, []))
+                if kind == "conflict":
+                    self.assertEqual(stored["last"], "original")
+
+    def test_oss(self):
+        for kind in ("create", "partial", "same", "conflict", "unknown 404", "forbidden", "interrupted"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                planned = [d / name for name in NAMES]
+                for file in planned:
+                    file.write_text(file.name)
+                stored = {}
+                if kind in ("partial", "conflict", "same"):
+                    stored.update({name: name for name in (NAMES if kind == "same" else NAMES[1:])})
+                if kind == "conflict":
+                    stored["last"] = "original"
+                writes = []
+
+                def oss(*args, **kwargs):
+                    if args[0] == "curl":
+                        key = args[-1].split("/", 3)[3]
+                        name = key.split("/")[-1]
+                        if name == "last" and kind == "forbidden":
+                            body, status = "", 403
+                        elif name == "last" and kind == "unknown 404":
+                            body, status = "<Error><Code>NoSuchBucket</Code></Error>", 404
+                        elif name in stored:
+                            body, status = stored[name], 200
+                        else:
+                            body, status = f"<Error><Code>NoSuchKey</Code><Key>{key}</Key></Error>", 404
+                        Path(args[args.index("--output") + 1]).write_text(body)
+                        return subprocess.CompletedProcess(args, 0, str(status).encode())
+                    assert args[:2] == ("ossutil", "cp") and "-f" not in args
+                    assert kwargs["stdin"] == subprocess.DEVNULL
+                    file = Path(args[2])
+                    writes.append(file.name)
+                    if kind == "interrupted" and file.name == "middle":
+                        raise subprocess.CalledProcessError(1, args)
+                    assert file.name not in stored
+                    stored[file.name] = file.read_text()
+                    return subprocess.CompletedProcess(args, 0)
+
+                with patch.object(assets, "run", oss), patch.dict(os.environ, {
+                    "OSS_BUCKET": "fixture", "OSS_ENDPOINT": "oss-ap-southeast-1.aliyuncs.com",
+                }, clear=True):
+                    scratch = d / "downloads"
+                    scratch.mkdir()
+                    if kind in ("conflict", "unknown 404", "forbidden", "interrupted"):
+                        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                            assets.oss(TAG, planned, scratch)
+                    else:
+                        assets.oss(TAG, planned, scratch)
+                self.assertEqual(writes, {"create": list(NAMES), "partial": ["first"],
+                                         "interrupted": ["first", "middle"]}.get(kind, []))
+                if kind == "conflict":
+                    self.assertEqual(stored["last"], "original")
+
+
+if __name__ == "__main__":
+    unittest.main()

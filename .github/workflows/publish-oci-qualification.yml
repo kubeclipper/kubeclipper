@@ -35,6 +35,7 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/_publish-oci-component.yml
     with:
+      qualification: true
       version: ${{ needs.prepare.outputs.version }}
       registry_prefix: ghcr.io/${{ github.repository_owner }}
 
@@ -62,25 +63,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-yaml
 
-      - name: Select existing dependencies and qualify the core candidate
+      - name: Freeze the exact qualification inventory and core CLI
+        env:
+          CORE_INDEX: ${{ needs.publish.outputs.index_digest }}
+          OSS_DOWNLOAD_URL: ${{ vars.OSS_DOWNLOAD_URL || 'https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc' }}
         run: |
           set -euo pipefail
           RESOURCE_DIR="$RUNNER_TEMP/kc-release"
           mkdir -p "$RESOURCE_DIR"
           echo "RESOURCE_DIR=$RESOURCE_DIR" >> "$GITHUB_ENV"
-          python3 scripts/release/qualification-inventory.py "$REGISTRY_PREFIX" "$RESOURCE_DIR/release-manifest.yaml"
-          go run ./tools/release-policy-verify --manifest packaging/resources.yaml --release-manifest "$RESOURCE_DIR/release-manifest.yaml"
-          KC_CANDIDATE_SHA="$GITHUB_SHA" scripts/release/verify-release-manifest.sh \
-            --manifest "$RESOURCE_DIR/release-manifest.yaml" \
-            --registry "$REGISTRY_PREFIX"
-          sha256sum "$RESOURCE_DIR/release-manifest.yaml" | tee "$RESOURCE_DIR/release-manifest.yaml.sha256"
-          cat "$RESOURCE_DIR/release-manifest.yaml"
+          manifest="$RESOURCE_DIR/release-manifest.yaml"
+          proof="$RESOURCE_DIR/release-proof.json"
+          python3 scripts/release/qualification-inventory.py "${REGISTRY_PREFIX,,}" "$manifest"
+          go run ./tools/release-policy-verify --manifest packaging/resources.yaml --release-manifest "$manifest"
+          go run ./tools/release-proof --manifest "$manifest" --proof "$proof" --digest "$CORE_INDEX" record
+          sha256sum "$manifest" "$proof" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release manifest
         uses: actions/upload-artifact@v7
         with:
-          name: oci-release-manifest-${{ github.run_id }}
-          path: ${{ env.RESOURCE_DIR }}/release-manifest.yaml
+          name: oci-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.RESOURCE_DIR }}/release-manifest.yaml
+            ${{ env.RESOURCE_DIR }}/release-proof.json
+          if-no-files-found: error
 
   # Check direct export and export from the mirror using the same manifest.
   sync-roundtrip:
@@ -103,12 +109,26 @@ jobs:
       - name: Download release manifest
         uses: actions/download-artifact@v8
         with:
-          name: oci-release-manifest-${{ github.run_id }}
+          name: oci-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kc-manifest
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Build kcctl
         run: |
-          go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-kubeclipper:candidate-$GITHUB_SHA -X github.com/kubeclipper/kubeclipper/pkg/delivery/source.GlobalPackageRegistry=$REGISTRY_PREFIX" \
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/kc-manifest/release-manifest.yaml"
+          proof="$RUNNER_TEMP/kc-manifest/release-proof.json"
+          core_tag="$(jq -er .core_candidate_tag "$proof")"
+          REGISTRY_PREFIX="${REGISTRY_PREFIX,,}"
+          echo "KC_QUALIFICATION_MANIFEST=$manifest" >> "$GITHUB_ENV"
+          echo "KC_QUALIFICATION_PROOF=$proof" >> "$GITHUB_ENV"
+          go build -o "$RUNNER_TEMP/release-proof" ./tools/release-proof
+          go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$REGISTRY_PREFIX/package-kubeclipper:$core_tag -X github.com/kubeclipper/kubeclipper/pkg/delivery/source.GlobalPackageRegistry=$REGISTRY_PREFIX" \
             -o "$RUNNER_TEMP/kcctl" ./cmd/kcctl
 
       - name: Verify embedded export inventory
@@ -124,6 +144,8 @@ jobs:
 
       - name: Export directly from GHCR before starting a local Registry
         run: |
+          "$RUNNER_TEMP/release-proof" --manifest "$KC_QUALIFICATION_MANIFEST" \
+            --proof "$KC_QUALIFICATION_PROOF" --candidate check
           "$RUNNER_TEMP/kcctl" registry export \
             --manifest "$RUNNER_TEMP/kc-manifest/release-manifest.yaml" \
             --source-username "$GITHUB_ACTOR" --source-password "$GITHUB_TOKEN" \
@@ -165,9 +187,15 @@ jobs:
 
       - name: Verify mirror and restore both exports without upstream access
         run: |
+          set -euo pipefail
+          verify=("$RUNNER_TEMP/release-proof" --manifest "$KC_QUALIFICATION_MANIFEST" --proof "$KC_QUALIFICATION_PROOF")
+          "${verify[@]}" --registry 127.0.0.1:5000 --anonymous check
+          "${verify[@]}" --bundle "$RUNNER_TEMP/direct/kubeclipper-offline-$(jq -er .version "$KC_QUALIFICATION_PROOF").tar.gz" check-bundle
           bash test/e2e/oci/registry-roundtrip.sh "$RUNNER_TEMP/kcctl" \
             "$RUNNER_TEMP/kc-manifest/release-manifest.yaml" \
             kc-sync-target 127.0.0.1:5000 "$RUNNER_TEMP/direct"
+          "${verify[@]}" --bundle "$RUNNER_TEMP/local/kubeclipper-offline-$(jq -er .version "$KC_QUALIFICATION_PROOF").tar.gz" check-bundle
+          "${verify[@]}" --candidate check
 
   sync-acr:
     needs: sync-roundtrip

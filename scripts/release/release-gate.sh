@@ -16,7 +16,8 @@
 #
 # Usage:
 #   release-gate.sh --release-tag vX.Y.Z --candidate-sha <40-hex> \
-#     --qualification-manifest <file> [--acceptance-record <file>] \
+#     --qualification-manifest <file> --qualification-proof <file> \
+#     --qualification-run-id <id> --qualification-run-attempt <attempt> [--acceptance-record <file>] \
 #     [--acceptance-dir <dir>] [--qualification-manifest-sha256 <hex>]
 #
 # Self-test: scripts/release/test-release-gate.sh
@@ -26,7 +27,8 @@ set -euo pipefail
 usage() {
   cat >&2 <<'USAGE'
 usage: release-gate.sh --release-tag vX.Y.Z --candidate-sha <sha> \
-         --qualification-manifest <file> [--acceptance-record <file>] \
+         --qualification-manifest <file> --qualification-proof <file> \
+         --qualification-run-id <id> --qualification-run-attempt <attempt> [--acceptance-record <file>] \
          [--acceptance-dir <dir>] [--qualification-manifest-sha256 <hex>]
 USAGE
   exit 2
@@ -52,6 +54,9 @@ compute_sha256() {
 RELEASE_TAG=""
 CANDIDATE_SHA=""
 QUALIFICATION_MANIFEST=""
+QUALIFICATION_PROOF=""
+QUALIFICATION_RUN_ID=""
+QUALIFICATION_RUN_ATTEMPT=""
 ACCEPTANCE_RECORD=""
 ACCEPTANCE_DIR=""
 EXPECT_MANIFEST_SHA256=""
@@ -68,6 +73,18 @@ while [[ $# -gt 0 ]]; do
     ;;
   --qualification-manifest)
     QUALIFICATION_MANIFEST="${2:-}"
+    shift 2
+    ;;
+  --qualification-proof)
+    QUALIFICATION_PROOF="${2:-}"
+    shift 2
+    ;;
+  --qualification-run-id)
+    QUALIFICATION_RUN_ID="${2:-}"
+    shift 2
+    ;;
+  --qualification-run-attempt)
+    QUALIFICATION_RUN_ATTEMPT="${2:-}"
     shift 2
     ;;
   --acceptance-record)
@@ -175,9 +192,13 @@ record_value() {
     $0 ~ "^"key":" {
       sub("^"key":[[:space:]]*", "")
       sub(/[[:space:]]+$/, "")
-      print
-      exit
-    }' "$2"
+      value = $0
+      count++
+    }
+    END {
+      if (count > 1) exit 1
+      if (count == 1) print value
+    }' "$2" || die "acceptance record contains duplicate $1"
 }
 
 if [[ -z "$ACCEPTANCE_RECORD" ]]; then
@@ -218,5 +239,49 @@ RECORD_MANIFEST_SHA256="$(record_value release_manifest_sha256 "$ACCEPTANCE_RECO
 [[ "$RECORD_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] || die "acceptance record $ACCEPTANCE_RECORD has no valid release_manifest_sha256 (64-hex)"
 [[ "$RECORD_MANIFEST_SHA256" == "$MANIFEST_SHA256" ]] || die "acceptance record pins qualification manifest $RECORD_MANIFEST_SHA256 but this release would publish $MANIFEST_SHA256; re-run qualification and acceptance on this exact build"
 
+[[ -f "$QUALIFICATION_PROOF" ]] || die "qualification release proof is required"
+[[ "$QUALIFICATION_RUN_ID" =~ ^[1-9][0-9]*$ && "$QUALIFICATION_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] ||
+  die "valid qualification run ID and attempt are required"
+[[ "$(record_value qualification_run_id "$ACCEPTANCE_RECORD")" == "$QUALIFICATION_RUN_ID" &&
+   "$(record_value qualification_run_attempt "$ACCEPTANCE_RECORD")" == "$QUALIFICATION_RUN_ATTEMPT" ]] ||
+  die "qualification run ID or attempt does not match the acceptance record"
+PROOF_SHA256="$(compute_sha256 "$QUALIFICATION_PROOF")"
+[[ "$(record_value release_proof_sha256 "$ACCEPTANCE_RECORD")" == "$PROOF_SHA256" ]] ||
+  die "qualification release proof checksum does not match the acceptance record"
+python3 - "$QUALIFICATION_PROOF" "$CANDIDATE_SHA" "$RELEASE_TAG" "$QUALIFICATION_RUN_ID" \
+  "$QUALIFICATION_RUN_ATTEMPT" "$MANIFEST_SHA256" <<'PY'
+import json
+import os
+import re
+import sys
+
+path, revision, version, run_id, attempt, manifest_sha = sys.argv[1:]
+with open(path, encoding="utf-8") as stream:
+    proof = json.load(stream)
+expected = {
+    "schema_version": 1,
+    "revision": revision,
+    "version": version,
+    "run_id": run_id,
+    "run_attempt": attempt,
+    "release_manifest_sha256": manifest_sha,
+    "core_candidate_tag": f"candidate-{revision}-{run_id}-{attempt}",
+}
+if os.environ.get("GITHUB_REPOSITORY"):
+    expected["repository"] = os.environ["GITHUB_REPOSITORY"]
+cli = proof.get("kcctl_sha256", {})
+if (any(proof.get(key) != value for key, value in expected.items())
+        or set(cli) != {"amd64", "arm64"}
+        or not all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in cli.values())):
+    raise SystemExit("RELEASE GATE BLOCKED: qualification proof identity or CLI digests do not match")
+PY
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  {
+    echo "manifest_sha256=$MANIFEST_SHA256"
+    echo "proof_sha256=$PROOF_SHA256"
+    echo "amd64_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kcctl_sha256"]["amd64"])' "$QUALIFICATION_PROOF")"
+    echo "arm64_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kcctl_sha256"]["arm64"])' "$QUALIFICATION_PROOF")"
+  } >> "$GITHUB_OUTPUT"
+fi
 info "acceptance record ok: result=passed candidate=$CANDIDATE_SHA manifest_sha256=${MANIFEST_SHA256:0:12}"
 echo "RELEASE GATE PASSED: $RELEASE_TAG ($CANDIDATE_SHA) may publish"

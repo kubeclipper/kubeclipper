@@ -46,6 +46,9 @@ write_record() {
     echo "candidate_sha: $candidate"
     echo "result: $result"
     echo "release_manifest_sha256: $manifest_sha"
+    echo "qualification_run_id: 42"
+    echo "qualification_run_attempt: 3"
+    echo "release_proof_sha256: $(manifest_sha "$GOOD_PROOF")"
     if [[ -n "$release_tag" ]]; then
       echo "release_tag: $release_tag"
     fi
@@ -97,12 +100,16 @@ expect_pass() {
 }
 
 gate() {
-  "$GATE" "$@"
+  "$GATE" --qualification-proof "$GOOD_PROOF" --qualification-run-id 42 --qualification-run-attempt 3 "$@"
 }
 
 GOOD_MANIFEST="$WORKDIR/good-manifest.yaml"
 write_manifest "$GOOD_MANIFEST" "$RELEASE_TAG" "$CANDIDATE" "$CANDIDATE"
 GOOD_SHA="$(manifest_sha "$GOOD_MANIFEST")"
+GOOD_PROOF="$WORKDIR/release-proof.json"
+cat > "$GOOD_PROOF" <<EOF
+{"schema_version":1,"revision":"$CANDIDATE","version":"$RELEASE_TAG","run_id":"42","run_attempt":"3","release_manifest_sha256":"$GOOD_SHA","core_candidate_tag":"candidate-$CANDIDATE-42-3","kcctl_sha256":{"amd64":"$(printf '%064d' 1)","arm64":"$(printf '%064d' 2)"}}
+EOF
 GOOD_RECORD="$WORKDIR/docs/testing/acceptance/$CANDIDATE.yaml"
 write_record "$GOOD_RECORD" "$CANDIDATE" passed "$GOOD_SHA"
 
@@ -194,6 +201,19 @@ expect_block "missing qualification manifest" \
   gate --release-tag "$RELEASE_TAG" --candidate-sha "$CANDIDATE" \
   --qualification-manifest "$WORKDIR/does-not-exist.yaml" \
   --acceptance-record "$GOOD_RECORD"
+
+# 12–16. A different successful run or attempt is never a substitute.
+args=(--release-tag "$RELEASE_TAG" --candidate-sha "$CANDIDATE"
+      --qualification-manifest "$GOOD_MANIFEST" --acceptance-record "$GOOD_RECORD")
+expect_block "missing qualification proof" gate "${args[@]}" --qualification-proof "$WORKDIR/missing.json"
+expect_block "qualification run mismatch" gate "${args[@]}" --qualification-run-id 43
+expect_block "qualification attempt changed" gate "${args[@]}" --qualification-run-attempt 4
+cp "$GOOD_PROOF" "$WORKDIR/changed.json"
+echo ' ' >> "$WORKDIR/changed.json"
+expect_block "qualification proof bytes changed" gate "${args[@]}" --qualification-proof "$WORKDIR/changed.json"
+cp "$GOOD_RECORD" "$WORKDIR/duplicate.yaml"
+echo 'qualification_run_id: 43' >> "$WORKDIR/duplicate.yaml"
+expect_block "duplicate qualification run ID" gate "${args[@]}" --acceptance-record "$WORKDIR/duplicate.yaml"
 
 echo
 echo "release-gate self-test: $PASS_COUNT passed, $FAIL_COUNT failed"

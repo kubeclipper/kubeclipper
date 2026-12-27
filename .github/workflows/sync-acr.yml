@@ -12,6 +12,12 @@ on:
       stable:
         type: boolean
         default: false
+      proof_sha256:
+        type: string
+        required: false
+      manifest_sha256:
+        type: string
+        required: false
     secrets:
       ACR_USERNAME:
         required: true
@@ -57,6 +63,10 @@ jobs:
             echo "ACR_NAMESPACE must be a single repository namespace" >&2
             exit 1
           }
+          if [[ "$STABLE" == true && "$ACR_REGISTRY/$ACR_NAMESPACE" != registry.cn-hangzhou.aliyuncs.com/kubeclipper-release ]]; then
+            echo "Production ACR must match the kcctl cn source" >&2
+            exit 1
+          fi
           echo "CN_PACKAGE_REGISTRY=$ACR_REGISTRY/$ACR_NAMESPACE" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
@@ -79,13 +89,13 @@ jobs:
         if: inputs.stable
         uses: actions/download-artifact@v8
         with:
-          name: release-manifest-${{ github.run_id }}
+          name: gated-release-${{ github.run_id }}
           path: ${{ runner.temp }}/cn-manifest
       - name: Download current qualification inventory
         if: ${{ !inputs.stable && github.event_name == 'push' }}
         uses: actions/download-artifact@v8
         with:
-          name: oci-release-manifest-${{ github.run_id }}
+          name: oci-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cn-manifest
       - name: Download successful qualification inventory
         if: github.event_name == 'workflow_dispatch'
@@ -95,30 +105,65 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid qualification run ID" >&2; exit 1; }
-          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")"
+          selected="$(jq -er --arg repo "$GITHUB_REPOSITORY" '
             select(.path == ".github/workflows/publish-oci-qualification.yml" and
-                   .event == "push" and .conclusion == "success" and
-                   (.head_branch | startswith("oci-qualification-"))) | .head_sha')"
-          [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a successful qualification tag run" >&2; exit 1; }
+                   .repository.full_name == $repo and .head_repository.full_name == $repo and
+                   .event == "push" and .status == "completed" and .conclusion == "success" and
+                   (.head_branch | startswith("oci-qualification-"))) |
+            [.head_sha, .run_attempt] | @tsv' <<< "$run")"
+          read -r sha attempt <<< "$selected"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ && "$attempt" =~ ^[1-9][0-9]*$ ]] || {
+            echo "Expected a successful qualification tag run" >&2
+            exit 1
+          }
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --name "oci-release-manifest-$RUN_ID" --dir "$RUNNER_TEMP/cn-manifest"
-          echo "QUALIFICATION_SHA=$sha" >> "$GITHUB_ENV"
-
+            --name "oci-release-manifest-$RUN_ID-$attempt" --dir "$RUNNER_TEMP/cn-manifest"
+          jq -e --arg sha "$sha" --arg id "$RUN_ID" --arg attempt "$attempt" \
+            '.revision == $sha and .run_id == $id and .run_attempt == $attempt' \
+            "$RUNNER_TEMP/cn-manifest/release-proof.json"
       - name: Prepare registry sync
         env:
           STABLE: ${{ inputs.stable || false }}
+          PROOF_SHA: ${{ inputs.proof_sha256 }}
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
         run: |
           set -euo pipefail
-          test -s "$RUNNER_TEMP/cn-manifest/release-manifest.yaml"
+          manifest="$RUNNER_TEMP/cn-manifest/release-manifest.yaml"
+          proof="$RUNNER_TEMP/cn-manifest/release-proof.json"
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          go build -o "$RUNNER_TEMP/release-proof" ./tools/release-proof
           if [[ "$STABLE" == true ]]; then
-            (cd "$RUNNER_TEMP/cn-cli" && sha256sum --check kcctl-checksums.txt)
+            (cd "$RUNNER_TEMP/cn-manifest" &&
+              printf '%s  release-manifest.yaml\n%s  release-proof.json\n' "$MANIFEST_SHA" "$PROOF_SHA" | sha256sum --check)
+            "$RUNNER_TEMP/release-proof" --manifest "$manifest" --proof "$proof" \
+              --output "$RUNNER_TEMP/cn-cli" verify-cli
             chmod +x "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64"
             echo "CORE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
           else
-            echo "CORE_TAG=candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" >> "$GITHUB_ENV"
-            go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/package-kubeclipper:candidate-${QUALIFICATION_SHA:-$GITHUB_SHA}" -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
+            core_tag="$(jq -er .core_candidate_tag "$proof")"
+            [[ "$core_tag" =~ ^candidate-[a-f0-9]{40}-[1-9][0-9]*-[1-9][0-9]*$ ]]
+            echo "CORE_TAG=$core_tag" >> "$GITHUB_ENV"
+            go build -ldflags "-X github.com/kubeclipper/kubeclipper/pkg/delivery/releasemanifest.candidateCoreRef=$prefix/package-kubeclipper:$core_tag" -o "$RUNNER_TEMP/cn-cli/kcctl-linux-amd64" ./cmd/kcctl
           fi
-          echo "GHCR_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          echo "GHCR_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "SYNC_MANIFEST=$manifest" >> "$GITHUB_ENV"
+          echo "SYNC_PROOF=$proof" >> "$GITHUB_ENV"
+
+      - name: Authenticate the protected production sync
+        if: inputs.stable
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/production-acr.XXXXXXXX")"
+          printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$ACR_PASSWORD" | crane auth login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+          echo "PRODUCTION_DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/release-proof" --manifest "$SYNC_MANIFEST" --proof "$SYNC_PROOF" \
+            --registry "$CN_PACKAGE_REGISTRY" preflight-mirror
 
       - name: Probe ACR with the core package before syncing release tags
         env:
@@ -138,7 +183,8 @@ jobs:
             trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
             printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             printf '%s' "$ACR_PASSWORD" | crane auth login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
-            root="$(crane digest "$source:$CORE_TAG")"
+            root="$(jq -er '.artifacts | to_entries[] | select(.key | startswith("package-kubeclipper:")) | .value.root' "$SYNC_PROOF")"
+            [[ "$root" =~ ^sha256:[a-f0-9]{64}$ && "$(crane digest "$source:$CORE_TAG")" == "$root" ]]
             crane copy "$source@$root" "$ref"
             echo "$root" > "$RUNNER_TEMP/probe-digest"
           )
@@ -154,7 +200,17 @@ jobs:
             printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/agent-$arch" | sha256sum --check
           done
 
+      - name: Publish protected production tags to ACR
+        if: inputs.stable
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$PRODUCTION_DOCKER_CONFIG"
+          trap 'rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG"' EXIT
+          "$RUNNER_TEMP/release-proof" --manifest "$SYNC_MANIFEST" --proof "$SYNC_PROOF" \
+            --registry "$CN_PACKAGE_REGISTRY" mirror
+
       - name: Sync release inventory to ACR
+        if: ${{ !inputs.stable }}
         env:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
@@ -177,6 +233,10 @@ jobs:
           set -euo pipefail
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/anonymous.XXXXXXXX")"
           export DOCKER_CONFIG
+          if [[ "$GITHUB_REPOSITORY" == kubeclipper/kubeclipper ]]; then
+            "$RUNNER_TEMP/release-proof" --manifest "$SYNC_MANIFEST" --proof "$SYNC_PROOF" \
+              --registry "$CN_PACKAGE_REGISTRY" --anonymous check
+          fi
           scripts/release/verify-release-manifest.sh \
             --manifest "$RUNNER_TEMP/cn-manifest/release-manifest.yaml" \
             --registry "$CN_PACKAGE_REGISTRY"

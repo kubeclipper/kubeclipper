@@ -5,9 +5,15 @@ on:
       version:
         type: string
         required: false
+      qualification:
+        type: boolean
+        default: false
       registry_prefix:
         type: string
         required: false
+    outputs:
+      index_digest:
+        value: ${{ jobs.publish.outputs.index_digest }}
 permissions:
   contents: read
   packages: write
@@ -17,6 +23,8 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-24.04
+    outputs:
+      index_digest: ${{ steps.build.outputs.index_digest }}
     env:
       OSS_DOWNLOAD_URL: ${{ vars.OSS_DOWNLOAD_URL || 'https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/kc' }}
       KC_SOURCE_REVISION: ${{ github.sha }}
@@ -35,7 +43,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Build and publish component
+        id: build
         env:
+          QUALIFICATION: ${{ inputs.qualification }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PREFIX: ${{ inputs.registry_prefix }}
           GH_TOKEN: ${{ github.token }}
@@ -51,6 +61,15 @@ jobs:
             esac
           fi
           [[ "$version" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]
+          if [[ "$QUALIFICATION" == true ]]; then
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/oci-qualification-* ]]
+            [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          elif [[ "$GITHUB_REF" == refs/tags/oci-qualification-* ||
+                  "${version,,}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+                  "${version,,}" == candidate-* || "${version,,}" == build-* ]]; then
+            echo "Reserved release or staging tag: $version" >&2
+            exit 1
+          fi
           export KC_PACKAGE_REGISTRY_CONFIG="$RUNNER_TEMP/registry.json"
           (umask 077; jq -n --arg registry "$prefix" \
             '{registry:$registry,scheme:"https",username:env.GITHUB_ACTOR,password:env.GH_TOKEN}' > "$KC_PACKAGE_REGISTRY_CONFIG")
@@ -58,9 +77,9 @@ jobs:
           export KC_OCI_PUBLISH_BIN="$RUNNER_TEMP/oci-publish"
           go build -o "$KC_OCI_PUBLISH_BIN" ./tools/oci-publish
           repo="$prefix/package-kubeclipper"
-          export KC_PACKAGE_STAGING_TAG="candidate-$GITHUB_SHA"
-          if [[ "$GITHUB_REF" != refs/tags/oci-qualification-* ]]; then
-            export KC_PACKAGE_STAGING_TAG="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export KC_PACKAGE_STAGING_TAG="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ "$QUALIFICATION" == true ]]; then
+            export KC_PACKAGE_STAGING_TAG="candidate-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           fi
           for arch in amd64 arm64; do
             scripts/release/publish-core.sh \
@@ -73,8 +92,9 @@ jobs:
                 '.architecture == $arch and .config.Labels["org.opencontainers.image.revision"] == $rev and
                  .config.Labels["org.opencontainers.image.version"] == $version'
           done
-          if [[ "$GITHUB_REF" != refs/tags/oci-qualification-* ]]; then
+          if [[ "$QUALIFICATION" == false ]]; then
             crane tag "$repo@$digest" "$version"
             [[ "$(crane digest "$repo:$version")" == "$digest" ]]
           fi
           echo "$repo@$digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "index_digest=$digest" >> "$GITHUB_OUTPUT"
