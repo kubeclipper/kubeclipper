@@ -309,12 +309,10 @@ func (s *haRecoveryStep) preparedAttempt(ctx context.Context, state *recoverySta
 		if err := bindRecoveryDirectory(target.dir, target.path, &target.record, switched); err != nil {
 			return nil, err
 		}
-		if switched {
-			continue
-		}
-		digest, err := digestRecoveryTree(ctx, target.dir.staged())
-		if err != nil || digest != target.record.StageDigest {
-			return nil, fmt.Errorf("prepared recovery data changed at %s", target.dir.staged())
+		if !switched {
+			if err := verifyPreparedRecoveryTree(ctx, target.dir, target.record.StageDigest); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if switched {
@@ -358,6 +356,23 @@ func bindRecoveryDirectory(d *recoveryDirectory, path string, record *recoveryDi
 	return nil
 }
 
+func verifyPreparedRecoveryTree(ctx context.Context, dir *recoveryDirectory, expected string) error {
+	if err := checkDirectoryIdentity(dir.work, dir.workInfo); err != nil {
+		return err
+	}
+	if err := checkDirectoryIdentity(dir.staged(), dir.replacement); err != nil {
+		return err
+	}
+	digest, err := digestRecoveryTree(ctx, dir.staged())
+	if err != nil {
+		return fmt.Errorf("cannot verify prepared recovery data at %s: %w", dir.staged(), err)
+	}
+	if digest != expected {
+		return fmt.Errorf("prepared recovery data changed at %s", dir.staged())
+	}
+	return nil
+}
+
 func switchRecoveryDirectories(ctx context.Context, journal *os.File, state *recoveryState, a *recoveryAttempt) error {
 	if err := writeHARecoveryState(journal, state, "saving-manifests"); err != nil {
 		return err
@@ -366,6 +381,9 @@ func switchRecoveryDirectories(ctx context.Context, journal *os.File, state *rec
 		return err
 	}
 	if err := waitRecoveryEtcdStopped(ctx); err != nil {
+		return err
+	}
+	if err := recheckStoppedRecovery(ctx, state, a); err != nil {
 		return err
 	}
 	if err := writeHARecoveryState(journal, state, "saving-etcd"); err != nil {
@@ -392,6 +410,20 @@ func switchRecoveryDirectories(ctx context.Context, journal *os.File, state *rec
 		}
 	}
 	return writeHARecoveryState(journal, state, phaseSwitched)
+}
+
+// The stop wait can outlast the checks made when entering cutover.
+func recheckStoppedRecovery(ctx context.Context, state *recoveryState, a *recoveryAttempt) error {
+	if err := checkDirectoryIdentity(a.manifests.live, nil); err != nil {
+		return err
+	}
+	if err := checkDirectoryIdentity(a.manifests.backup(), a.manifests.original); err != nil {
+		return err
+	}
+	if err := verifyPreparedRecoveryTree(ctx, &a.manifests, state.Manifests.StageDigest); err != nil {
+		return err
+	}
+	return verifyPreparedRecoveryTree(ctx, &a.etcd, state.Etcd.StageDigest)
 }
 
 func (a *recoveryAttempt) saveHAOriginal(ctx context.Context, dir *recoveryDirectory) error {

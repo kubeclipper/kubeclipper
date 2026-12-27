@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 
+	ctrl "github.com/kubeclipper/kubeclipper/pkg/controller-runtime"
 	builder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
 	core "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	"github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1/k8s"
@@ -154,40 +155,103 @@ func recoveryDispatchError(message string) error {
 	return &invalidExecutionFactsError{cause: fmt.Errorf("%s", message)}
 }
 
-func (r *BusinessReconciler) projectHARecovery(ctx context.Context, op *operations.Operation) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		c, err := r.Clusters.GetClusterEx(ctx, op.Spec.TargetRef.Name, "")
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if c.UID != op.Spec.TargetRef.UID || c.Annotations[builder.RecoveryPublishedAnnotation] != string(op.UID) {
-			return nil
-		}
-		next := c.DeepCopy()
-		if op.Status.Phase == operations.OperationSucceeded {
-			next.Status.Phase = core.ClusterRunning
-			delete(next.Annotations, builder.RecoveryHoldAnnotation)
-			delete(next.Annotations, builder.RecoveryPlanAnnotation)
-			delete(next.Annotations, builder.RecoveryPublishedAnnotation)
-		} else {
-			next.Status.Phase = core.ClusterRestoreFailed
-			// Losing a running executor or acknowledgement can leave a local
-			// action in flight. Keep the durable reservation in those cases.
-			if next.Annotations[builder.RecoveryHoldAnnotation] == "" && r.recoveryPreparationQuiescent(ctx, op) {
-				delete(next.Annotations, builder.RecoveryPlanAnnotation)
-				delete(next.Annotations, builder.RecoveryPublishedAnnotation)
-			}
-			if next.Status.Phase == c.Status.Phase &&
-				next.Annotations[builder.RecoveryPlanAnnotation] == c.Annotations[builder.RecoveryPlanAnnotation] {
-				return nil
-			}
-		}
-		_, err = r.Clusters.UpdateCluster(ctx, next)
+func (r *BusinessReconciler) projectHARecovery(ctx context.Context, event *operations.Operation) (ctrl.Result, error) {
+	var result ctrl.Result
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var err error
+		result, err = r.projectCurrentHARecovery(ctx, event)
 		return err
 	})
+	return result, err
+}
+
+func (r *BusinessReconciler) projectCurrentHARecovery(ctx context.Context, event *operations.Operation) (ctrl.Result, error) {
+	c, err := r.Clusters.GetClusterEx(ctx, event.Spec.TargetRef.Name, "")
+	if apierrors.IsNotFound(err) {
+		return ctrl.Result{}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	frozen := recoveryProjectionOwner(c, event)
+	if frozen == nil {
+		return ctrl.Result{}, nil
+	}
+	op, err := r.currentRecoveryTerminal(ctx, frozen, event)
+	if err != nil || op == nil {
+		return ctrl.Result{}, err
+	}
+	if c.Annotations[builder.RecoveryPublishedAnnotation] == "" {
+		if c.Status.Phase == core.ClusterRestoring {
+			// The publisher owns this write. Schedule a projection check even
+			// if the Operation never changes again.
+			return ctrl.Result{RequeueAfter: defaultWaitRequeue}, nil
+		}
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{}, r.updateHARecoveryPhase(ctx, c, op)
+}
+
+func recoveryProjectionOwner(c *core.Cluster, event *operations.Operation) *operations.Operation {
+	if c.UID != event.Spec.TargetRef.UID || !c.DeletionTimestamp.IsZero() ||
+		(c.Status.Phase != core.ClusterRestoring && c.Status.Phase != core.ClusterRestoreFailed) {
+		return nil
+	}
+	published := c.Annotations[builder.RecoveryPublishedAnnotation]
+	hold := c.Annotations[builder.RecoveryHoldAnnotation]
+	if (published != "" && published != string(event.UID)) || (hold != "" && hold != published) {
+		return nil
+	}
+	frozen, _, err := builder.FrozenRecovery(c)
+	if err != nil || !builder.MatchesFrozenRecovery(frozen, event) || event.Status.ObservedRetryGeneration != 0 {
+		return nil
+	}
+	return frozen
+}
+
+// An informer event can outlive its Operation, including before UID backfill.
+func (r *BusinessReconciler) currentRecoveryTerminal(
+	ctx context.Context, frozen, event *operations.Operation,
+) (*operations.Operation, error) {
+	op, err := r.Store.GetOperation(ctx, event.Name, "")
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !builder.MatchesFrozenRecovery(frozen, op) || op.UID != event.UID ||
+		op.Status.ObservedRetryGeneration != 0 || !op.Status.Phase.IsTerminal() || op.Status.Phase != event.Status.Phase {
+		return nil, nil
+	}
+	return op, nil
+}
+
+func (r *BusinessReconciler) updateHARecoveryPhase(ctx context.Context, c *core.Cluster, op *operations.Operation) error {
+	next := c.DeepCopy()
+	if op.Status.Phase == operations.OperationSucceeded {
+		if c.Annotations[builder.RecoveryHoldAnnotation] != string(op.UID) {
+			return nil
+		}
+		next.Status.Phase = core.ClusterRunning
+		delete(next.Annotations, builder.RecoveryHoldAnnotation)
+		delete(next.Annotations, builder.RecoveryPlanAnnotation)
+		delete(next.Annotations, builder.RecoveryPublishedAnnotation)
+	} else {
+		next.Status.Phase = core.ClusterRestoreFailed
+		// Losing a running executor or acknowledgement can leave a local
+		// action in flight. Keep the durable reservation in those cases.
+		if next.Annotations[builder.RecoveryHoldAnnotation] == "" && r.recoveryPreparationQuiescent(ctx, op) {
+			delete(next.Annotations, builder.RecoveryPlanAnnotation)
+			delete(next.Annotations, builder.RecoveryPublishedAnnotation)
+		}
+		if next.Status.Phase == c.Status.Phase &&
+			next.Annotations[builder.RecoveryPlanAnnotation] == c.Annotations[builder.RecoveryPlanAnnotation] {
+			return nil
+		}
+	}
+	_, err := r.Clusters.UpdateCluster(ctx, next)
+	return err
 }
 
 func (r *BusinessReconciler) recoveryPreparationQuiescent(ctx context.Context, op *operations.Operation) bool {

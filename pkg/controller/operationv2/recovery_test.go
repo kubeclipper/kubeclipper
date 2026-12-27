@@ -203,7 +203,7 @@ func TestHARecoveryRetainsHoldOnPartialSwitchAcrossRestart(t *testing.T) {
 		t.Fatalf("partial cutover state: %s", failed.Status.Phase)
 	}
 	project := &BusinessReconciler{Clusters: f.cluster, Store: f.store}
-	if err := project.projectHARecovery(t.Context(), failed); err != nil {
+	if _, err := project.projectHARecovery(t.Context(), failed); err != nil {
 		t.Fatal(err)
 	}
 	if f.cluster.current.Status.Phase != core.ClusterRestoreFailed ||
@@ -242,7 +242,7 @@ func TestHARecoveryAllMembersSwitchAndVerifyBeforeRelease(t *testing.T) {
 		t.Fatalf("unexpected recovery phase: %s", succeeded.Status.Phase)
 	}
 	project := &BusinessReconciler{Clusters: f.cluster, Store: f.store}
-	if err := project.projectHARecovery(t.Context(), succeeded); err != nil {
+	if _, err := project.projectHARecovery(t.Context(), succeeded); err != nil {
 		t.Fatal(err)
 	}
 	if f.cluster.current.Status.Phase != core.ClusterRunning || builder.RecoveryReserved(f.cluster.current) {

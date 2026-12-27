@@ -47,7 +47,7 @@ func (r *BusinessReconciler) Reconcile(ctx context.Context, request ctrl.Request
 		return ctrl.Result{}, planErr
 	}
 	if plan != nil {
-		return ctrl.Result{}, r.projectHARecovery(ctx, op)
+		return r.projectHARecovery(ctx, op)
 	}
 	// Upgrade projection and node recovery share a single writer in ClusterReconciler.
 	if op.Spec.Action == corev1.OperationUpgradeCluster {
