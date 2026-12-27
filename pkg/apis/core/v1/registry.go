@@ -435,6 +435,8 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{CoreClusterTag}).
 		Doc("reset cluster status.").
 		Param(webservice.QueryParameter("cancelUpgrade", "Cancel the named unpublished upgrade reservation.").Required(false).DataType("string")).
+		Param(webservice.QueryParameter("confirmHARecovery", "Confirm manual HA recovery reconciliation by Operation UID.").
+			Required(false).DataType("string")).
 		Param(webservice.QueryParameter(query.ParamDryRun, "dry run upgrade cluster.").
 			Required(false).DataType("boolean")).
 		Param(webservice.PathParameter(query.ParameterName, "cluster name").

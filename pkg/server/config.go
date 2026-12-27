@@ -1006,6 +1006,7 @@ var Roles = GlobalRoleList{
 				Verbs:     []string{"get", "list", "watch"},
 			},
 			{APIGroups: []string{operationsAPIGroup}, Resources: []string{"operationtasks/status"}, Verbs: []string{"update"}},
+			{APIGroups: []string{operationsAPIGroup}, Resources: []string{"operationtasks/recovery-snapshot"}, Verbs: []string{"get"}},
 			{
 				APIGroups: []string{"core.kubeclipper.io"},
 				Resources: []string{"nodes", "nodes/status"},

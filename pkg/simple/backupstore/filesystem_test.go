@@ -101,44 +101,18 @@ func TestFilesystemStore_Save(t *testing.T) {
 }
 
 func TestFilesystemStore_Download(t *testing.T) {
-	type fields struct {
-		RootDir string
+	fs := &FilesystemStore{RootDir: t.TempDir()}
+	ctx := context.Background()
+	const content = "fs file test"
+	if err := fs.Save(ctx, bytes.NewBufferString(content), fsFilename); err != nil {
+		t.Fatal(err)
 	}
-	type args struct {
-		ctx      context.Context
-		fileName string
+	var buf bytes.Buffer
+	if err := fs.Download(ctx, fsFilename, &buf); err != nil {
+		t.Fatal(err)
 	}
-	tests := []struct {
-		name    string
-		fields  fields
-		args    args
-		wantW   string
-		wantErr bool
-	}{
-		{
-			name: "base",
-			fields: fields{
-				RootDir: rootDir,
-			},
-			args: args{
-				ctx:      context.TODO(),
-				fileName: fsFilename,
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fs := &FilesystemStore{
-				RootDir: tt.fields.RootDir,
-			}
-			w := &bytes.Buffer{}
-			err := fs.Download(tt.args.ctx, tt.args.fileName, w)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Download() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			t.Logf("fs file content: %s", w.String())
-		})
+	if buf.String() != content {
+		t.Fatalf("downloaded %q, want %q", buf.String(), content)
 	}
 }
 

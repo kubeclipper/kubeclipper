@@ -37,6 +37,7 @@ func clusterReadResponse(cluster *corev1.Cluster) *corev1.Cluster {
 	result.KubeConfig = nil
 	result.PendingOperations = nil
 	delete(result.Annotations, operationv2builder.ComponentPlanAnnotation)
+	delete(result.Annotations, operationv2builder.RecoveryPlanAnnotation)
 	for i := range result.Status.Registries {
 		result.Status.Registries[i] = strutil.HiddenPassword(corev1.Registry{RegistrySpec: result.Status.Registries[i]}).RegistrySpec
 	}

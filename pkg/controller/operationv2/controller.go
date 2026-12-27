@@ -47,9 +47,10 @@ var errComponentRetryReservation = errors.New("component retry reservation rejec
 // next action from durable Operation, Task, and Lock objects and performs at
 // most one class of mutation before returning.
 type OperationReconciler struct {
-	Store    Store
-	Now      func() time.Time
-	Clusters interface {
+	Store         Store
+	RecoveryNodes operationbuilder.NodeReader
+	Now           func() time.Time
+	Clusters      interface {
 		GetClusterEx(context.Context, string, string) (*corev1.Cluster, error)
 		UpdateCluster(context.Context, *corev1.Cluster) (*corev1.Cluster, error)
 	}
@@ -107,6 +108,12 @@ func (r *OperationReconciler) reconcileOperation(
 	tasks []operations.OperationTask,
 ) (reconcile.Result, error) {
 	retryRequested := op.Spec.RetryGeneration > op.Status.ObservedRetryGeneration
+	if retryRequested && op.Spec.Action == corev1.OperationRecoverCluster {
+		plan, planErr := operationbuilder.RecoveryPlan(op)
+		if plan != nil || planErr != nil || operationbuilder.UnsafeLegacyRecovery(op) {
+			return r.skipRetry(ctx, op)
+		}
+	}
 	if op.Status.Phase.IsTerminal() && !retryRequested {
 		return r.releaseTerminalLock(ctx, op, tasks)
 	}
@@ -644,6 +651,12 @@ func (r *OperationReconciler) createAttempts(
 		if prepareErr != nil {
 			return false, false, &invalidExecutionFactsError{cause: prepareErr}
 		}
+	}
+	if changed, guardErr := r.guardRecoveryDispatch(ctx, op, facts.Step, allTasks); changed || guardErr != nil {
+		if errors.Is(guardErr, errRecoveryPublicationPending) {
+			return false, true, nil
+		}
+		return changed, true, guardErr
 	}
 	payload, err := materializePayload(facts.Step, op.Spec.Steps, allTasks)
 	if err != nil {

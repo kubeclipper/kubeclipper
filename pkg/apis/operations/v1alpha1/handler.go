@@ -37,6 +37,7 @@ import (
 
 	"github.com/kubeclipper/kubeclipper/pkg/models/cluster"
 	operationv2 "github.com/kubeclipper/kubeclipper/pkg/models/operationv2"
+	operationbuilder "github.com/kubeclipper/kubeclipper/pkg/operationv2"
 	corev1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
 	operations "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/v1alpha1"
 	validation "github.com/kubeclipper/kubeclipper/pkg/scheme/operations/validation"
@@ -95,11 +96,19 @@ func (h *handler) validateTargetRefs(req *restful.Request, op *operations.Operat
 	if err != nil {
 		return err
 	}
+	if operationbuilder.RecoveryReserved(clusterObj) || operationbuilder.UnsafeLegacyRecovery(op) {
+		return conflictOperation(op.Name, "recovery requires admission through the cluster recovery endpoint")
+	}
 	if op.Spec.Action == corev1.OperationUpgradeCluster || clusterObj.Status.Upgrade != nil {
 		return conflictOperation(op.Name, "cluster upgrade requires an exclusive reservation")
 	}
 	if clusterObj.UID != op.Spec.TargetRef.UID {
 		return apierrors.NewConflict(corev1.Resource("clusters"), clusterObj.Name, fmt.Errorf("cluster UID does not match"))
+	}
+	for i := range op.Spec.Steps {
+		if identity, _, err := operationbuilder.ParseRecoveryCommand(&op.Spec.Steps[i]); identity != "" || err != nil {
+			return conflictOperation(op.Name, "versioned recovery steps require cluster recovery admission")
+		}
 	}
 	return validateAndEnrichTargetIPs(req.Request.Context(), op, h.clusterReader)
 }
@@ -264,6 +273,10 @@ func (h *handler) loadRetryableOperation(
 	}
 	if op.Spec.Action == corev1.OperationUpgradeCluster && op.ResourceVersion != preconditions.ResourceVersion {
 		return op, nil
+	}
+	plan, planErr := operationbuilder.RecoveryPlan(op)
+	if plan != nil || planErr != nil || operationbuilder.UnsafeLegacyRecovery(op) {
+		return nil, conflictOperation(op.Name, "HA recovery cannot reuse historical tasks")
 	}
 	if !retryablePhase(op.Status.Phase) {
 		return nil, apierrors.NewBadRequest("only Failed, TimedOut or Canceled operations may be retried")

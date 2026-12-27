@@ -42,6 +42,13 @@ func (r *BusinessReconciler) Reconcile(ctx context.Context, request ctrl.Request
 	if !op.Status.Phase.IsTerminal() {
 		return ctrl.Result{}, nil
 	}
+	plan, planErr := operationbuilder.RecoveryPlan(op)
+	if planErr != nil {
+		return ctrl.Result{}, planErr
+	}
+	if plan != nil {
+		return r.projectHARecovery(ctx, op)
+	}
 	// Upgrade projection and node recovery share a single writer in ClusterReconciler.
 	if op.Spec.Action == corev1.OperationUpgradeCluster {
 		if op.Status.Phase == operations.OperationSucceeded && op.Labels[common.LabelUpgradeVersion] == "" {
@@ -87,6 +94,9 @@ func (r *BusinessReconciler) Reconcile(ctx context.Context, request ctrl.Request
 			return ctrl.Result{}, dnscontroller.ForgetDestroyedTarget(ctx, r.Clusters, string(op.Spec.TargetRef.UID))
 		}
 		return ctrl.Result{}, fmt.Errorf("operation %q target Cluster UID changed", op.Name)
+	}
+	if operationbuilder.RecoveryReserved(clusterObject) {
+		return ctrl.Result{}, nil
 	}
 	owner := clusterObject.Annotations[operationbuilder.ComponentOwnerAnnotation]
 	if clusterObject.Status.Phase == corev1.ClusterUpdating && owner != "" &&
@@ -159,6 +169,9 @@ func (r *BusinessReconciler) updateCluster(ctx context.Context, op *operations.O
 				current.Spec.RetryGeneration != current.Status.ObservedRetryGeneration || current.Status.Phase != op.Status.Phase {
 				return nil
 			}
+		}
+		if operationbuilder.RecoveryReserved(clusterObject) {
+			return nil
 		}
 		// A durable Backup can reserve the phase before its Operation exists.
 		// Historical terminal events must respect that reservation even when

@@ -276,6 +276,9 @@ func (h *handler) AddOrRemoveNodes(request *restful.Request, response *restful.R
 		restplus.HandleInternalError(response, request, err)
 		return
 	}
+	if rejectHARecoveryMutation(request, response, c) {
+		return
+	}
 	if c.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", c.Status.Upgrade.OperationName))
 		return
@@ -451,6 +454,9 @@ func (h *handler) ConvertNodes(request *restful.Request, response *restful.Respo
 		return
 	}
 
+	if rejectHARecoveryMutation(request, response, c) {
+		return
+	}
 	if c.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", c.Status.Upgrade.OperationName))
 		return
@@ -576,6 +582,9 @@ func (h *handler) DeleteCluster(request *restful.Request, response *restful.Resp
 		return
 	}
 
+	if rejectHARecoveryMutation(request, response, c) {
+		return
+	}
 	if c.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", c.Status.Upgrade.OperationName))
 		return
@@ -897,6 +906,9 @@ func (h *handler) UpdateClusters(request *restful.Request, response *restful.Res
 		restplus.HandleConflict(response, request, fmt.Errorf("cluster resourceVersion changed"))
 		return
 	}
+	if rejectHARecoveryMutation(request, response, clu) {
+		return
+	}
 	if clu.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved upgrade %s; recover the original operation", clu.Status.Upgrade.OperationName))
 		return
@@ -933,7 +945,8 @@ func componentReservedAnnotations(existing, requested map[string]string) map[str
 	result := make(map[string]string, len(requested)+2)
 	maps.Copy(result, requested)
 	for _, key := range []string{operationv2builder.ComponentOwnerAnnotation, operationv2builder.ComponentPlanAnnotation,
-		operationv2builder.ComponentErrorAnnotation} {
+		operationv2builder.ComponentErrorAnnotation, operationv2builder.RecoveryPlanAnnotation,
+		operationv2builder.RecoveryPublishedAnnotation, operationv2builder.RecoveryHoldAnnotation} {
 		delete(result, key)
 		if value, ok := existing[key]; ok {
 			result[key] = value
@@ -956,6 +969,9 @@ func (h *handler) UpdateClusterCertification(request *restful.Request, response 
 		return
 	}
 
+	if rejectHARecoveryMutation(request, response, c) {
+		return
+	}
 	if c.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("recover cluster upgrade %s first", c.Status.Upgrade.OperationName))
 		return
@@ -2117,6 +2133,10 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 		return
 	}
 
+	if operationv2builder.RecoveryReserved(c) {
+		restplus.HandleConflict(response, request, fmt.Errorf("cluster has an unresolved HA recovery"))
+		return
+	}
 	if c.Status.Upgrade != nil {
 		restplus.HandleConflict(response, request, fmt.Errorf("recover cluster upgrade %s first", c.Status.Upgrade.OperationName))
 		return
@@ -2139,12 +2159,11 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 		return
 	}
 
-	// A backup that is being created, restored or deleted is not a usable
-	// restore source; a deleting/delete-failed record must be resolved first
-	// (retry the cleanup or keep the backup).
+	// Recovery needs a completed backup. A deleting/delete-failed record
+	// must be resolved first (retry the cleanup or keep the backup).
 	switch b.Status.ClusterBackupStatus {
 	case v1.ClusterBackupCreating, v1.ClusterBackupRestoring,
-		v1.ClusterBackupDeleting, v1.ClusterBackupDeleteFailed:
+		v1.ClusterBackupDeleting, v1.ClusterBackupDeleteFailed, v1.ClusterBackupError:
 		restplus.HandleBadRequest(response, request,
 			fmt.Errorf("backup %s is %s now, can't recovery", b.Name, b.Status.ClusterBackupStatus))
 		return
@@ -2171,15 +2190,12 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 		v1.ClusterTerminating, v1.ClusterUpdating, v1.ClusterInstalling:
 		restplus.HandleInternalError(response, request,
 			fmt.Errorf("cluster %s current is %s, can't recovery",
-				c.Name, c.Status.ComponentConditions[0].Status))
+				c.Name, c.Status.Phase))
 		return
 	}
 
 	rName := uuid.New().String()
 	oName := uuid.New().String()
-
-	// update cluster status to recovering
-	c.Status.Phase = v1.ClusterRestoring
 
 	// create operation
 	o := &v1.Operation{}
@@ -2190,21 +2206,42 @@ func (h *handler) CreateRecovery(request *restful.Request, response *restful.Res
 	o.Labels[common.LabelOperationSponsor] = buildOperationSponsor(h.genericConfig)
 	o.Labels[common.LabelClusterName] = c.Name
 	o.Labels[common.LabelRecoveryName] = rName
+	if len(c.Masters) == 0 {
+		restplus.HandleBadRequest(response, request, fmt.Errorf("cluster has no assigned master"))
+		return
+	}
 	o.Labels[common.LabelTopologyRegion] = c.Masters[0].Labels[common.LabelTopologyRegion]
-	restoreDir := filepath.Join("/var/lib/kube-restore", c.Name)
-	steps, err := h.parseRecoverySteps(c, b, restoreDir, v1.ActionInstall)
+	r.Name = rName
+	r.Labels = map[string]string{
+		common.LabelClusterName: c.Name, common.LabelOperationName: oName,
+		common.LabelTimeoutSeconds: strconv.Itoa(v1.DefaultRecoveryTimeoutSec),
+	}
+	if len(c.Masters) > 1 {
+		if admissionErr := h.admitHARecovery(ctx, c, b, nodeList.Items, o, dryRun); admissionErr != nil {
+			if apimachineryErrors.IsConflict(admissionErr) {
+				restplus.HandleConflict(response, request, admissionErr)
+			} else if apimachineryErrors.IsBadRequest(admissionErr) {
+				restplus.HandleBadRequest(response, request, admissionErr)
+			} else {
+				restplus.HandleInternalError(response, request, admissionErr)
+			}
+			return
+		}
+		r.Labels[common.LabelTimeoutSeconds] = haRecoveryTimeoutSeconds
+		if writeErr := response.WriteHeaderAndEntity(http.StatusOK, r); writeErr != nil {
+			logger.Warn("write HA recovery admission response", zap.Error(writeErr))
+		}
+		return
+	}
+
+	c.Status.Phase = v1.ClusterRestoring
+	restoreDir := filepath.Join(clusterRecoveryRoot, c.Name)
+	steps, err := h.recoveryStepsFromNodes(c, b, restoreDir, v1.ActionInstall, nodeList.Items)
 	if err != nil {
 		restplus.HandleInternalError(response, request, fmt.Errorf("recovery failed: %v", err))
 		return
 	}
 	o.Steps = steps
-
-	// add recovery
-	r.Name = rName
-	r.Labels = make(map[string]string)
-	r.Labels[common.LabelClusterName] = c.Name
-	r.Labels[common.LabelOperationName] = oName
-	r.Labels[common.LabelTimeoutSeconds] = strconv.Itoa(v1.DefaultBackupTimeoutSec)
 
 	if !dryRun {
 		if c, err = h.clusterOperator.UpdateCluster(ctx, c); err != nil {
@@ -2255,6 +2292,9 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 			return
 		}
 		restplus.HandleInternalError(response, request, err)
+		return
+	}
+	if rejectHARecoveryMutation(request, response, clu) {
 		return
 	}
 	if !dryRun && clu.Status.Phase != v1.ClusterRunning {
@@ -2353,6 +2393,10 @@ func (h *handler) ResetClusterStatus(request *restful.Request, response *restful
 		return
 	}
 
+	if operationv2builder.RecoveryReserved(clu) {
+		h.confirmHARecovery(request, response, clu, dryRun)
+		return
+	}
 	if u := clu.Status.Upgrade; u != nil && u.Stage == "Reserved" && u.OperationUID == "" && request.QueryParameter("cancelUpgrade") == u.OperationName {
 		if _, readErr := h.operationV2Store.GetOperation(request.Request.Context(), u.OperationName, ""); !apimachineryErrors.IsNotFound(readErr) {
 			if readErr != nil {

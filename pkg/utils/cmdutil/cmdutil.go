@@ -40,7 +40,13 @@ func ExtractConfigArchive(ctx context.Context, dryRun bool, archive, destination
 }
 
 func RunCmdWithContext(ctx context.Context, dryRun bool, command string, args ...string) (*ExecCmd, error) {
+	return RunCmdWithFiles(ctx, dryRun, nil, command, args...)
+}
+
+// RunCmdWithFiles maps inherited files starting at descriptor 3 in the child.
+func RunCmdWithFiles(ctx context.Context, dryRun bool, files []*os.File, command string, args ...string) (*ExecCmd, error) {
 	ec := NewExecCmd(ctx, command, args...)
+	ec.ExtraFiles = files
 	logger.Debug("running command", zap.String("cmd", ec.String()))
 	if dryRun {
 		_, err := ec.stdOutBuf.Write([]byte("dry run command"))

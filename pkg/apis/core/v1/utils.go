@@ -149,8 +149,6 @@ func (h *handler) initComponentExtraCluster(ctx context.Context, p component.Int
 }
 
 func (h *handler) parseRecoverySteps(c *v1.Cluster, b *v1.Backup, restoreDir string, action v1.StepAction) ([]v1.Step, error) {
-	steps := make([]v1.Step, 0)
-
 	q := query.New()
 	q.LabelSelector = fmt.Sprintf("%s=%s", common.LabelClusterName, c.Name)
 	nodeList, err := h.clusterOperator.ListNodes(context.TODO(), q)
@@ -158,10 +156,17 @@ func (h *handler) parseRecoverySteps(c *v1.Cluster, b *v1.Backup, restoreDir str
 		return nil, err
 	}
 
+	return h.recoveryStepsFromNodes(c, b, restoreDir, action, nodeList.Items)
+}
+
+func (h *handler) recoveryStepsFromNodes(
+	c *v1.Cluster, b *v1.Backup, restoreDir string, action v1.StepAction, nodes []v1.Node,
+) ([]v1.Step, error) {
 	names := make([]string, 0)
 	ips := make([]string, 0)
 	var masters, workers []component.Node
-	for _, node := range nodeList.Items {
+	for i := range nodes {
+		node := &nodes[i]
 		if node.Labels[common.LabelNodeRole] != k8s.NodeRoleMaster {
 			workers = append(workers, component.Node{
 				ID:       node.Name,
@@ -186,14 +191,10 @@ func (h *handler) parseRecoverySteps(c *v1.Cluster, b *v1.Backup, restoreDir str
 		return nil, err
 	}
 
-	recoveryStep, err := getRecoveryStep(c, bp, b, restoreDir, masters, workers, names, ips, action)
-	if err != nil {
-		return nil, err
+	if len(c.Masters) == 1 && (len(masters) != 1 || masters[0].ID != c.Masters[0].ID) {
+		return nil, fmt.Errorf("assigned recovery master does not match the registered master")
 	}
-
-	steps = append(steps, recoveryStep...)
-
-	return steps, nil
+	return getRecoveryStep(c, bp, b, restoreDir, masters, workers, names, ips, action)
 }
 
 func getRecoveryStep(c *v1.Cluster, bp *v1.BackupPoint, b *v1.Backup, restoreDir string, masters, workers []component.Node, nodeNames, nodeIPs []string, action v1.StepAction) (steps []v1.Step, err error) {

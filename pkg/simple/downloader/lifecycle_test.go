@@ -19,6 +19,7 @@ package downloader
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -268,5 +269,30 @@ func TestPruneLegacyCompleteAndInterruptedPackages(t *testing.T) {
 	}
 	if _, err := os.Stat(ChartPath("cni", "calico", "native", "linux-amd64")); err != nil {
 		t.Fatal("native Helm cache removed", err)
+	}
+}
+
+func TestAtomicWriteContextCancellationBeforePublish(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "payload")
+	if err := AtomicWriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := AtomicWriteContext(ctx, path, 0600, func(w io.Writer) error {
+		_, err := io.WriteString(w, "replacement")
+		cancel()
+		return err
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("write returned %v, want context cancellation", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != "original" {
+		t.Fatalf("old content replaced: %q, %v", content, err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("temporary file left behind: %v, %v", entries, err)
 	}
 }

@@ -1,9 +1,15 @@
 package k8s
 
 import (
-	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	v1 "github.com/kubeclipper/kubeclipper/pkg/scheme/core/v1"
+	"github.com/kubeclipper/kubeclipper/pkg/utils/cmdutil"
 )
 
 func TestNodeRemovalCleansOnlyLeavingNodeCNIState(t *testing.T) {
@@ -60,5 +66,78 @@ func TestClusterAndNodeCleanupNeverRecursivelyRemoveMountedCalicoRuntime(t *test
 				}
 			}
 		}
+	}
+}
+
+func TestClusterCleanupReportsDirectoryFailures(t *testing.T) {
+	metadata := masterStepFixtureMetadata()
+	steps, err := Clear(masterStepFixtureCluster(), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"clearDatabase", "removeKubeletDataDir", "cleanCNIConfig", "removeCNIData", "removeKubernetesConfig"} {
+		step := findStep(t, steps, name)
+		if step.ErrIgnore || step.RetryTimes < 1 {
+			t.Errorf("%s must report failures and remain retryable", name)
+		}
+	}
+	if !findStep(t, steps, "removeDockershimDataDir").ErrIgnore {
+		t.Error("optional dockershim cleanup became mandatory")
+	}
+	config := findStep(t, steps, "removeKubernetesConfig")
+	if len(config.Nodes) != len(metadata.GetAllNodes()) {
+		t.Fatalf("Kubernetes config cleanup targets %v, want all cluster nodes", config.Nodes)
+	}
+	for i, node := range metadata.GetAllNodes() {
+		if config.Nodes[i].ID != node.ID {
+			t.Errorf("config cleanup target %d is %s, want %s", i, config.Nodes[i].ID, node.ID)
+		}
+	}
+	if !reflect.DeepEqual(config.Commands[0].ShellCommand, []string{"rm", "-rf", K8SDefaultConfigDir}) {
+		t.Fatalf("unexpected config cleanup: %v", config.Commands)
+	}
+}
+
+func TestClusterCleanupRetryRemovesData(t *testing.T) {
+	cluster := masterStepFixtureCluster()
+	cluster.Etcd.DataDir = filepath.Join(t.TempDir(), "etcd data")
+	if err := os.Mkdir(cluster.Etcd.DataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	steps, err := Clear(cluster, masterStepFixtureMetadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := findStep(t, steps, "clearDatabase")
+	if step.ErrIgnore || step.RetryTimes != 1 {
+		t.Fatalf("unexpected cleanup policy: ignore=%v, retries=%d", step.ErrIgnore, step.RetryTimes)
+	}
+	command := step.Commands[0].ShellCommand
+	if !reflect.DeepEqual(command, []string{"rm", "-rf", cluster.Etcd.DataDir}) {
+		t.Fatalf("unexpected removal command: %q", command)
+	}
+	bin := t.TempDir()
+	realRemove, err := exec.LookPath("rm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("REAL_RM", realRemove)
+	writeRecoveryCommand(t, bin, "rm", "exit 13")
+	ctx := context.Background()
+	if _, err := cmdutil.RunCmdWithContext(ctx, false, command[0], command[1:]...); err == nil {
+		t.Fatal("injected removal failure was lost")
+	}
+	if _, err := os.Stat(cluster.Etcd.DataDir); err != nil {
+		t.Fatalf("directory did not survive injected failure: %v", err)
+	}
+	writeRecoveryCommand(t, bin, "rm", `exec "$REAL_RM" "$@"`)
+	for range 2 {
+		if _, err := cmdutil.RunCmdWithContext(ctx, false, command[0], command[1:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(cluster.Etcd.DataDir); !os.IsNotExist(err) {
+		t.Fatalf("cleanup did not converge: %v", err)
 	}
 }

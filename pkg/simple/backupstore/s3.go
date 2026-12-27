@@ -21,8 +21,11 @@ package backupstore
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/http"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -36,7 +39,8 @@ func init() {
 var _ BackupStore = (*ObjectStore)(nil)
 
 const (
-	defaultBucket = "kc-backups"
+	defaultBucket      = "kc-backups"
+	bucketSetupTimeout = 10 * time.Second
 )
 
 type ObjectStore struct {
@@ -54,67 +58,93 @@ func (receiver *ObjectStore) Type() string {
 }
 
 func (receiver *ObjectStore) Create() (BackupStore, error) {
-	var (
-		os  ObjectStore
-		err error
-	)
+	return receiver.CreateWithContext(context.Background())
+}
 
-	os.Client, err = minio.New(receiver.Endpoint, &minio.Options{
+func (receiver *ObjectStore) CreateWithContext(ctx context.Context) (BackupStore, error) {
+	store, err := receiver.OpenForDownload()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, bucketSetupTimeout)
+	defer cancel()
+	exists, err := store.Client.BucketExists(ctx, store.Bucket)
+	if err != nil {
+		return nil, objectStoreError("check bucket", err)
+	}
+	if !exists {
+		err = store.Client.MakeBucket(ctx, store.Bucket, minio.MakeBucketOptions{Region: store.Region})
+		if err != nil {
+			return nil, objectStoreError("create bucket", err)
+		}
+	}
+	return store, nil
+}
+
+// OpenForDownload constructs a client without looking up or creating a bucket.
+func (receiver *ObjectStore) OpenForDownload() (*ObjectStore, error) {
+	client, err := minio.New(receiver.Endpoint, &minio.Options{
 		Creds: credentials.NewStaticV4(receiver.AccessKeyID, receiver.AccessKeySecret, ""),
 	})
 	if err != nil {
-		return nil, err
+		return nil, objectStoreError("open", err)
 	}
-
-	os.Bucket = receiver.Bucket
-	if os.Bucket == "" {
-		os.Bucket = defaultBucket
+	bucket := receiver.Bucket
+	if bucket == "" {
+		bucket = defaultBucket
 	}
-
-	// TODO: 10s is too long
-	// Check the bucket exists.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	existed, err := os.Client.BucketExists(ctx, os.Bucket)
-	if err != nil {
-		return nil, err
-	}
-	if !existed {
-		// Create a bucket.
-		if err := os.Client.MakeBucket(ctx, os.Bucket,
-			minio.MakeBucketOptions{
-				Region: os.Region,
-			}); err != nil {
-			return nil, err
-		}
-	}
-
-	return &os, nil
+	return &ObjectStore{Bucket: bucket, Client: client}, nil
 }
 
 func (receiver *ObjectStore) Save(ctx context.Context, r io.Reader, fileName string) (err error) {
-	defer logProbe(ctx, fmt.Sprintf("save backup to %s/%s", receiver.Bucket, fileName), err)
-	// -1: stream size is unknown to us
+	defer func() { logProbe(ctx, "save object-store backup", err) }()
 	_, err = receiver.Client.PutObject(ctx, receiver.Bucket, fileName, r, -1, minio.PutObjectOptions{})
-	return err
+	return objectStoreError("save", err)
 }
 
 func (receiver *ObjectStore) Delete(ctx context.Context, fileName string) (err error) {
-	defer logProbe(ctx, fmt.Sprintf("delete backup from %s/%s", receiver.Bucket, fileName), err)
-	// always delete file
-	err = receiver.Client.RemoveObject(ctx, receiver.Bucket, fileName, minio.RemoveObjectOptions{
-		ForceDelete: true,
-	})
-	return
+	defer func() { logProbe(ctx, "delete object-store backup", err) }()
+	err = receiver.Client.RemoveObject(ctx, receiver.Bucket, fileName, minio.RemoveObjectOptions{ForceDelete: true})
+	return objectStoreError("delete", err)
 }
 
 func (receiver *ObjectStore) Download(ctx context.Context, fileName string, w io.Writer) (err error) {
-	defer logProbe(ctx, fmt.Sprintf("download backup from %s/%s", receiver.Bucket, fileName), err)
+	defer func() { logProbe(ctx, "download object-store backup", err) }()
 	obj, err := receiver.Client.GetObject(ctx, receiver.Bucket, fileName, minio.GetObjectOptions{})
 	if err != nil {
-		return err
+		return objectStoreError("download", err)
 	}
-
+	defer obj.Close()
 	_, err = bufio.NewReader(obj).WriteTo(w)
-	return err
+	return objectStoreError("download", err)
+}
+
+// Object-store messages, URLs and even error codes may contain untrusted text.
+// Publish only fixed categories and safe sentinel errors.
+func objectStoreError(action string, err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("object store %s: %w", action, sentinel)
+		}
+	}
+	response := minio.ToErrorResponse(err)
+	switch response.Code {
+	case "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken":
+		return fmt.Errorf("object store %s: access denied", action)
+	case "NoSuchKey", "NoSuchBucket", "NotFound":
+		return fmt.Errorf("object store %s: %w", action, fs.ErrNotExist)
+	case "SlowDown", "ServiceUnavailable", "InternalError", "RequestTimeout":
+		return fmt.Errorf("object store %s: service temporarily unavailable", action)
+	}
+	switch response.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("object store %s: access denied", action)
+	case http.StatusNotFound:
+		return fmt.Errorf("object store %s: %w", action, fs.ErrNotExist)
+	default:
+		return fmt.Errorf("object store %s: transfer failed", action)
+	}
 }
