@@ -1,4 +1,5 @@
 """Exercise production attachment ordering with local recording clients."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -200,7 +201,8 @@ class VersionAssetsTest(unittest.TestCase):
                         missing = "<Error><Code>NoSuchKey</Code><Key>get-kubeclipper.sh</Key></Error>"
                         Path(args[args.index("--output") + 1]).write_text(missing if state is None else state)
                         return subprocess.CompletedProcess(args, 0, b"404" if state is None else b"200")
-                    assert args == ("ossutil", "cp", "-f", str(file), "oss://fixture/get-kubeclipper.sh")
+                    flags = ("-f",) if state is not None else ()
+                    assert args == ("ossutil", "cp", *flags, str(file), "oss://fixture/get-kubeclipper.sh")
                     writes.append(args)
                     state = "different bytes\n" if kind == "wrong readback" else file.read_text()
                     if kind == "lost reply":
@@ -211,14 +213,118 @@ class VersionAssetsTest(unittest.TestCase):
                     "OSS_BUCKET": "fixture", "OSS_ENDPOINT": "oss-ap-southeast-1.aliyuncs.com",
                 }, clear=True):
                     if success:
-                        assets.root_installer(TAG, file, scratch)
-                        assets.root_installer(TAG, file, scratch)
+                        before = assets.preflight_root(TAG, file, scratch)
+                        self.assertEqual(len(writes), 0)
+                        assets.root_installer(TAG, file, scratch, before)
+                        assets.root_installer(TAG, file, scratch, before)
+                    elif kind == "wrong readback":
+                        before = assets.preflight_root(TAG, file, scratch)
+                        with self.assertRaisesRegex(ValueError, "conflicts"):
+                            assets.root_installer(TAG, file, scratch, before)
                     else:
-                        with self.assertRaises(ValueError):
-                            assets.root_installer(TAG, file, scratch)
+                        with self.assertRaisesRegex(ValueError, "unknown version"):
+                            assets.preflight_root(TAG, file, scratch)
                 self.assertEqual(len(writes), expected_writes)
                 if expected_writes == 0:
                     self.assertEqual(state, prior)
+
+    def test_root_preflight_drift(self):
+        for prior, later in (
+            (None, "DEFAULT_VERSION=v1.8.0\n"),
+            ("DEFAULT_VERSION=v1.9.0\n", None),
+            ("DEFAULT_VERSION=v1.9.0\n", "DEFAULT_VERSION=v1.8.0\n"),
+            ("DEFAULT_VERSION=v1.9.0\n", "DEFAULT_VERSION=v2.1.0-unknown\n"),
+        ):
+            with self.subTest(prior=prior, later=later), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                installer = d / "approved"
+                installer.write_text("DEFAULT_VERSION=v2.0.0\n")
+                scratch = d / "downloads"
+                scratch.mkdir()
+                state = prior
+
+                def fetch(_base, _key, path):
+                    if state is None:
+                        return False
+                    path.write_text(state)
+                    os.utime(path, (1700000000, 1700000000))
+                    return True
+
+                with patch.object(assets, "fetch_oss", fetch), patch.object(assets, "upload_oss") as upload, patch.dict(os.environ, {
+                    "OSS_BUCKET": "fixture", "OSS_ENDPOINT": "oss-ap-southeast-1.aliyuncs.com",
+                }, clear=True):
+                    before = assets.preflight_root(TAG, installer, scratch)
+                    state = later
+                    with self.assertRaisesRegex(ValueError, "changed after preflight"):
+                        assets.root_installer(TAG, installer, scratch, before)
+                    with self.assertRaisesRegex(ValueError, "invalid root installer preflight"):
+                        assets.root_installer(TAG, installer, scratch, "")
+                    state = installer.read_text()
+                    assets.root_installer(TAG, installer, scratch, before)
+                    upload.assert_not_called()
+
+    def check_legacy_root(self, sample):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            installer = d / "approved"
+            installer.write_bytes(b"DEFAULT_VERSION=v2.0.0\n")
+            scratch = d / "downloads"
+            scratch.mkdir()
+            state = sample
+            env = {
+                "GITHUB_REPOSITORY": "kubeclipper/kubeclipper",
+                "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v2.0.0",
+                "OSS_BUCKET": "kubeclipper", "OSS_ENDPOINT": "oss-ap-southeast-1.aliyuncs.com",
+            }
+
+            def fetch(_base, key, path):
+                self.assertEqual(key, "get-kubeclipper.sh")
+                path.write_bytes(state)
+                return True
+
+            def write(*args, **kwargs):
+                nonlocal state
+                state = installer.read_bytes()
+
+            with patch.object(assets, "fetch_oss", fetch), patch.object(assets, "upload_oss", side_effect=write) as upload:
+                for changes, tag in (
+                    ({"GITHUB_REPOSITORY": "fixture/kubeclipper"}, TAG),
+                    ({"GITHUB_EVENT_NAME": "pull_request"}, TAG),
+                    ({"GITHUB_REF": "refs/heads/master"}, TAG),
+                    ({"OSS_BUCKET": "other-bucket"}, TAG),
+                    ({"OSS_ENDPOINT": "oss-cn-hangzhou.aliyuncs.com"}, TAG),
+                    ({"GITHUB_REF": "refs/tags/v2.0.1"}, "v2.0.1"),
+                ):
+                    with self.subTest(changes=changes), patch.dict(os.environ, dict(env, **changes), clear=True):
+                        with self.assertRaisesRegex(ValueError, "unknown version"):
+                            assets.preflight_root(tag, installer, scratch)
+                with patch.dict(os.environ, env, clear=True):
+                    before = assets.preflight_root(TAG, installer, scratch)
+                    self.assertEqual(before, hashlib.sha256(sample).hexdigest())
+                    state = sample + b" "
+                    with self.assertRaisesRegex(ValueError, "unknown version"):
+                        assets.preflight_root(TAG, installer, scratch)
+                    with self.assertRaisesRegex(ValueError, "changed after preflight"):
+                        assets.root_installer(TAG, installer, scratch, before)
+                    upload.assert_not_called()
+                    state = sample
+                    assets.root_installer(TAG, installer, scratch, before)
+                    assets.root_installer(TAG, installer, scratch, before)
+                    upload.assert_called_once_with(installer, "kubeclipper",
+                                                   "https://kubeclipper.oss-ap-southeast-1.aliyuncs.com",
+                                                   "get-kubeclipper.sh", scratch, overwrite=True)
+
+    def test_legacy_root_scope(self):
+        sample = b'if [ -z "$KC_VERSION" ]; then\n  KC_VERSION="v1.7.0"\nfi\n'
+        fixture_rule = (*assets.LEGACY_ROOT_MIGRATION[:3], hashlib.sha256(sample).hexdigest())
+        with patch.object(assets, "LEGACY_ROOT_MIGRATION", fixture_rule):
+            self.check_legacy_root(sample)
+
+    @unittest.skipUnless(os.environ.get("KC_TEST_LEGACY_ROOT_SAMPLE"), "owner backup is external to the repository")
+    def test_owner_migration_sample(self):
+        sample = Path(os.environ["KC_TEST_LEGACY_ROOT_SAMPLE"]).read_bytes()
+        self.assertEqual(hashlib.sha256(sample).hexdigest(), assets.LEGACY_ROOT_MIGRATION[3])
+        self.check_legacy_root(sample)
 
 
 if __name__ == "__main__":

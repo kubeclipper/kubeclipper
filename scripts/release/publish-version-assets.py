@@ -10,6 +10,16 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 
+ROOT_KEY = "get-kubeclipper.sh"
+# One-time v2.0.0 migration from the owner's backed-up v1.7.0 root.
+LEGACY_ROOT_MIGRATION = (
+    "kubeclipper/kubeclipper",
+    "https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/get-kubeclipper.sh",
+    "v2.0.0",
+    "35417af12cb79b5b1b9caa82d75df25f0c5427d84c1fa6bee7d9b20234d89726",
+)
+
+
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
@@ -127,19 +137,49 @@ def version_tuple(tag):
     return tuple(map(int, tag[1:].split(".")))
 
 
-def root_installer(tag, file, scratch):
+def observe_root(base, current):
+    if fetch_oss(base, ROOT_KEY, current):
+        return sha256(current)
+    return "missing"
+
+
+def require_root_upgrade(base, tag, observed, current):
+    if observed == "missing":
+        return
+    migration = (os.environ.get("GITHUB_REPOSITORY"), f"{base}/{ROOT_KEY}", tag, observed)
+    if (migration == LEGACY_ROOT_MIGRATION and os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and os.environ.get("GITHUB_REF") == f"refs/tags/{tag}"):
+        return
+    content = current.read_text(encoding="utf-8")
+    versions = re.findall(r"^DEFAULT_VERSION=(v[0-9]+\.[0-9]+\.[0-9]+)$", content, re.MULTILINE)
+    assignments = re.findall(r"^\s*DEFAULT_VERSION=", content, re.MULTILINE)
+    if len(versions) != 1 or len(assignments) != 1 or version_tuple(versions[0]) >= version_tuple(tag):
+        raise ValueError("root installer is current, newer or has an unknown version")
+
+
+def preflight_root(tag, file, scratch):
+    _, base = oss_destination()
+    approved = sha256(file)
+    current = scratch / ROOT_KEY
+    observed = observe_root(base, current)
+    if observed != approved:
+        require_root_upgrade(base, tag, observed, current)
+    return observed
+
+
+def root_installer(tag, file, scratch, expected):
+    if not re.fullmatch(r"missing|[a-f0-9]{64}", expected):
+        raise ValueError("missing or invalid root installer preflight")
     bucket, base = oss_destination()
-    key = "get-kubeclipper.sh"
-    current = scratch / key
-    if fetch_oss(base, key, current):
-        if sha256(file) == sha256(current):
-            return
-        content = current.read_text(encoding="utf-8")
-        versions = re.findall(r"^DEFAULT_VERSION=(v[0-9]+\.[0-9]+\.[0-9]+)$", content, re.MULTILINE)
-        assignments = re.findall(r"^\s*DEFAULT_VERSION=", content, re.MULTILINE)
-        if len(versions) != 1 or len(assignments) != 1 or version_tuple(versions[0]) >= version_tuple(tag):
-            raise ValueError("root installer is current, newer or has an unknown version")
-    upload_oss(file, bucket, base, key, scratch, overwrite=True)
+    approved = sha256(file)
+    current = scratch / ROOT_KEY
+    observed = observe_root(base, current)
+    if observed == approved:
+        return
+    if observed != expected:
+        raise ValueError("root installer changed after preflight; re-run all release jobs")
+    require_root_upgrade(base, tag, observed, current)
+    upload_oss(file, bucket, base, ROOT_KEY, scratch, overwrite=observed != "missing")
 
 
 def main():
@@ -147,6 +187,11 @@ def main():
     tag = os.environ["GITHUB_REF_NAME"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("expected a stable release tag")
+    installer = Path(directory, ROOT_KEY)
+    if provider == "root-preflight":
+        with tempfile.TemporaryDirectory(prefix="release-root-check-") as scratch:
+            print(preflight_root(tag, installer, Path(scratch)))
+        return
     files = [Path(directory, name) for name in (
         "kcctl-linux-amd64", "kcctl-linux-arm64", "kcctl-checksums.txt",
         f"release-manifest-{tag}.yaml", f"release-manifest-{tag}.yaml.sha256",
@@ -160,9 +205,9 @@ def main():
         elif provider == "oss":
             oss(tag, files, Path(scratch))
         elif provider == "root":
-            root_installer(tag, Path(directory, "get-kubeclipper.sh"), Path(scratch))
+            root_installer(tag, installer, Path(scratch), os.environ.get("APPROVED_ROOT_STATE", ""))
         else:
-            raise ValueError("expected github, oss or root")
+            raise ValueError("expected github, oss, root-preflight or root")
 
 
 if __name__ == "__main__":

@@ -49,6 +49,50 @@ gate_download = next(
 assert gate_download["name"] == "oci-release-manifest-${{ steps.qualification.outputs.run_id }}-${{ steps.qualification.outputs.attempt }}"
 assert gate_download["run-id"] == "${{ steps.qualification.outputs.run_id }}"
 gate_commands = {step["name"]: step["run"] for step in gate["steps"] if "run" in step}
+root_preflight = gate_commands["Preflight the OSS root installer"]
+assert gate["outputs"]["root_before"] == "${{ steps.root.outputs.before }}"
+assert [step.get("name") for step in gate["steps"] if "run" in step][-2:] == [
+    "Stamp installer release sources", "Preflight the OSS root installer",
+]
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    stage = work / "kc-qualification"
+    stage.mkdir()
+    (stage / "get-kubeclipper.sh").write_bytes(b"DEFAULT_VERSION=v2.0.0\n")
+    curl = work / "curl"
+    curl.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[-1] == "https://fixture.oss-ap-southeast-1.aliyuncs.com/get-kubeclipper.sh"
+assert "Cache-Control: no-cache" in args
+body, code = os.environ["BODY"], os.environ["STATUS"]
+Path(args[args.index("--output") + 1]).write_text(body)
+print(code, end="")
+""")
+    curl.chmod(0o755)
+    output = work / "output"
+    base = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                GITHUB_REF_NAME="v2.0.0", OSS_BUCKET="fixture", OSS_ENDPOINT="oss-ap-southeast-1.aliyuncs.com",
+                OSS_DESTINATION_SHA=hashlib.sha256(b"oss-ap-southeast-1.aliyuncs.com/fixture").hexdigest())
+    standard = "DEFAULT_VERSION=v1.9.0\n"
+    matching = "DEFAULT_VERSION=v2.0.0\n"
+    missing = "<Error><Code>NoSuchKey</Code><Key>get-kubeclipper.sh</Key></Error>"
+    for body, status, changes, expected in (
+        (standard, "200", {}, hashlib.sha256(standard.encode()).hexdigest()),
+        (matching, "200", {}, hashlib.sha256(matching.encode()).hexdigest()),
+        (missing, "404", {}, "missing"),
+        (missing, "404", {"OSS_DESTINATION_SHA": "different"}, None),
+        ("DEFAULT_VERSION=v2.0.0\nmodified\n", "200", {}, None),
+        ("DEFAULT_VERSION=v2.1.0\n", "200", {}, None),
+        ("Forbidden", "403", {}, None),
+    ):
+        output.write_text("")
+        result = subprocess.run(["bash", "-eu", "-c", root_preflight], cwd=Path(sys.argv[1]).parents[2],
+                                env={**base, "BODY": body, "STATUS": status, **changes}, capture_output=True)
+        assert (result.returncode == 0) == (expected is not None), result.stderr
+        assert output.read_text() == (f"before={expected}\n" if expected is not None else "")
+
 resolve = gate_commands["Verify the qualification run specified by acceptance"]
 assert ".run_attempt" in resolve and "acceptance-record.py" in resolve
 assert ".head_repository.full_name" in resolve and '.event == "push"' in resolve
@@ -152,7 +196,8 @@ set -eu
         assert output.read_text() == ("attempt=2\n" if valid else "")
 assert manifest["permissions"]["packages"] == "write"
 verify = next(step["run"] for step in manifest["steps"] if step.get("name") == "Extract and promote the approved qualification content")
-assert verify.index("sha256sum --check") < verify.index(" extract") < verify.index("promote-core-tag.sh")
+assert verify.index("APPROVED_ROOT_STATE") < verify.index("sha256sum --check") < verify.index(" extract") < verify.index("promote-core-tag.sh")
+assert manifest["outputs"]["root_before"] == "${{ needs.release-gate.outputs.root_before }}"
 manifest_download = next(
     step["with"] for step in manifest["steps"] if step.get("uses", "").startswith("actions/download-artifact@")
 )
@@ -724,7 +769,9 @@ for invalid in ("http://downloads.example.com/kc", "https://user:secret@example.
     assert result.returncode != 0, "invalid public download URL must fail before publishing"
 upload = next(step["run"] for step in oss["steps"] if step.get("name") == "Upload versioned release files")
 public_check = next(step["run"] for step in oss["steps"] if step.get("name") == "Verify public OSS release files")
-promote = next(step["run"] for step in oss["steps"] if step.get("name") == "Publish root installer")
+root_write = next(step for step in oss["steps"] if step.get("name") == "Publish root installer")
+promote = root_write["run"]
+assert root_write["env"]["APPROVED_ROOT_STATE"] == "${{ needs.manifest.outputs.root_before }}"
 step_names = [step.get("name") for step in oss["steps"]]
 assert step_names.index("Upload versioned release files") < step_names.index("Verify public OSS release files")
 assert step_names.index("Verify public OSS release files") < step_names.index("Publish root installer")

@@ -74,9 +74,12 @@ installer directly from the candidate commit using the two approved download
 bases. GitHub and OSS verify all six assets against the gate, including the
 installer and both checksum files. OSS verifies the native destination selected
 during preparation before configuring uploads. It updates the root after
-the six version assets pass public reads. A newer root, an unknown root
-version or a different installer for the same version blocks the update. Root
-readback must match the gate's bytes.
+the six version assets pass public reads. The gate first reads the native OSS
+root and passes its digest or confirmed absence to this release attempt. Before
+writing the root, the publisher reads it again. A change stops the write unless
+the root already matches the approved installer, in which case it verifies
+and returns. A newer root, an unknown root version or different bytes for the
+same version block the update. Readback must match the gate's installer.
 
 Production ACR checks every source and target before the first official GHCR
 write. The early plan uses the approved candidate root for the core package
@@ -105,3 +108,42 @@ direct publisher access in that check. Check visibility, quota, concurrent
 writers and readback in an authorized qualification environment. A successful
 local fixture check does not establish qualification, public channel acceptance
 or native arm64 execution.
+
+
+## v1.7.0 root migration for v2.0.0
+
+The historical script predates the current `DEFAULT_VERSION` stamp. The
+one-time rule in `scripts/release/publish-version-assets.py` permits the
+following transition after the owner reviews and integrates it.
+
+- Official stable tag push `refs/tags/v2.0.0` in `kubeclipper/kubeclipper`.
+- Native OSS root `https://kubeclipper.oss-ap-southeast-1.aliyuncs.com/get-kubeclipper.sh`.
+- Current root SHA-256 `35417af12cb79b5b1b9caa82d75df25f0c5427d84c1fa6bee7d9b20234d89726`.
+
+Before deciding to publish, the owner verifies the current root and its backup
+against the recorded digest, retains the fixed v1.7 access path, and confirms
+writer exclusivity. Preserve the historical script as a recovery copy outside
+source and release artifacts. A different historical digest requires a new owner
+review. The migration only changes the moving root after the versioned v2.0.0
+assets have been verified. It does not write under any v1.7 version path.
+If a gate or final comparison fails, keep the current root and review the
+evidence before rerunning all jobs.
+
+To inspect the stamped v2.0.0 installer locally, set `candidate_sha` to the full
+qualified commit, `proof_file` to the absolute path of its gated JSON proof,
+and `approved_cn_base` to the proof's approved domestic URL. Run from the
+repository root. This reads the candidate template and writes to a temporary
+local directory.
+
+```bash
+set -euo pipefail
+scratch="$(mktemp -d)"
+git show "$candidate_sha:scripts/get-kubeclipper.sh" |
+  GITHUB_REPOSITORY=kubeclipper/kubeclipper GITHUB_REF_NAME=v2.0.0 \
+  GITHUB_SHA="$candidate_sha" OSS_DOWNLOAD_URL="$approved_cn_base" \
+  python3 scripts/release/stamp-release-installer.py "$proof_file" > "$scratch/get-kubeclipper.sh"
+sha256sum "$scratch/get-kubeclipper.sh"
+```
+
+Compare this digest to the gated installer digest. The local stamping command
+does not execute the installer or access either public channel.

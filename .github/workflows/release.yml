@@ -92,6 +92,7 @@ jobs:
       manifest_sha256: ${{ steps.gate.outputs.manifest_sha256 }}
       proof_sha256: ${{ steps.gate.outputs.proof_sha256 }}
       installer_sha256: ${{ steps.installer.outputs.sha256 }}
+      root_before: ${{ steps.root.outputs.before }}
       oss_download_url: ${{ steps.installer.outputs.cn_url }}
       oss_destination_sha256: ${{ needs.prepare.outputs.oss_destination_sha256 }}
       amd64_sha256: ${{ steps.gate.outputs.amd64_sha256 }}
@@ -212,6 +213,18 @@ jobs:
           installer_sha="$(sha256sum "$approved/get-kubeclipper.sh")"
           echo "sha256=${installer_sha%% *}" >> "$GITHUB_OUTPUT"
           echo "cn_url=$(jq -er .cn_release_base_url "$approved/release-proof.json")" >> "$GITHUB_OUTPUT"
+      - name: Preflight the OSS root installer
+        id: root
+        env:
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
+          OSS_DESTINATION_SHA: ${{ needs.prepare.outputs.oss_destination_sha256 }}
+        run: |
+          set -euo pipefail
+          destination_sha="$(printf '%s/%s' "$OSS_ENDPOINT" "$OSS_BUCKET" | sha256sum)"
+          [[ "${destination_sha%% *}" == "$OSS_DESTINATION_SHA" ]]
+          before="$(python3 scripts/release/publish-version-assets.py root-preflight "$RUNNER_TEMP/kc-qualification")"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: gated-release-${{ github.run_id }}-${{ github.run_attempt }}
@@ -303,6 +316,7 @@ jobs:
       manifest_sha256: ${{ needs.release-gate.outputs.manifest_sha256 }}
       proof_sha256: ${{ needs.release-gate.outputs.proof_sha256 }}
       installer_sha256: ${{ needs.release-gate.outputs.installer_sha256 }}
+      root_before: ${{ needs.release-gate.outputs.root_before }}
       oss_download_url: ${{ needs.release-gate.outputs.oss_download_url }}
       oss_destination_sha256: ${{ needs.release-gate.outputs.oss_destination_sha256 }}
     runs-on: ubuntu-24.04
@@ -334,11 +348,16 @@ jobs:
           path: ${{ runner.temp }}/kc-release
       - name: Extract and promote the approved qualification content
         env:
+          APPROVED_ROOT_STATE: ${{ needs.release-gate.outputs.root_before }}
           OSS_DOWNLOAD_URL: ${{ needs.release-gate.outputs.oss_download_url }}
           PROOF_SHA: ${{ needs.release-gate.outputs.proof_sha256 }}
           MANIFEST_SHA: ${{ needs.release-gate.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
+          [[ "$APPROVED_ROOT_STATE" =~ ^(missing|[a-f0-9]{64})$ ]] || {
+            echo "Missing same-attempt OSS root preflight" >&2
+            exit 1
+          }
           cd "$RUNNER_TEMP/kc-release"
           printf '%s  release-manifest.yaml\n%s  release-proof.json\n' "$MANIFEST_SHA" "$PROOF_SHA" | sha256sum --check --strict
           printf '%s  release-manifest.yaml\n' "$MANIFEST_SHA" > release-manifest.yaml.sha256
@@ -507,7 +526,7 @@ jobs:
           base_url="${OSS_DOWNLOAD_URL%/}/${GITHUB_REF_NAME}"
           for asset in kcctl-linux-amd64 kcctl-linux-arm64 kcctl-checksums.txt "release-manifest-${GITHUB_REF_NAME}.yaml" \
             "release-manifest-${GITHUB_REF_NAME}.yaml.sha256" get-kubeclipper.sh; do
-            curl --fail --location --show-error --connect-timeout 15 --max-time 300 --retry 3 \
+            curl --fail --location --show-error --header 'Cache-Control: no-cache' --connect-timeout 15 --max-time 300 --retry 3 \
               --output "$check_dir/$asset" "$base_url/$asset"
             cmp "$RUNNER_TEMP/oss-release/$asset" "$check_dir/$asset"
           done
@@ -537,6 +556,7 @@ jobs:
         env:
           OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT || 'oss-ap-southeast-1.aliyuncs.com' }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET || 'kubeclipper' }}
+          APPROVED_ROOT_STATE: ${{ needs.manifest.outputs.root_before }}
           INSTALLER_SHA: ${{ needs.manifest.outputs.installer_sha256 }}
         run: |
           set -euo pipefail
