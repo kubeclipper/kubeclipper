@@ -126,7 +126,7 @@ func run() error {
 		}
 		return p.promote(m, opts)
 	case "mirror", "preflight-mirror":
-		return p.mirror(m, *prefix, action == "preflight-mirror", opts)
+		return p.mirror(m, *prefix, action == "preflight-mirror", *candidate, opts)
 	default:
 		return fmt.Errorf("unknown action %q", action)
 	}

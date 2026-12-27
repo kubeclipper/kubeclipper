@@ -6,6 +6,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -145,21 +146,33 @@ func TestProtectedReleaseTag(t *testing.T) { //nolint:gocyclo // Exercise each R
 
 func TestMirrorPreflightsEveryArtifactAndPinsSources(t *testing.T) {
 	handler := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
-	var puts atomic.Int32
+	var puts, firstWrites atomic.Int32
+	var denyLast atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/v2/dest/") {
 			puts.Add(1)
+		}
+		if req.Method == http.MethodPut && req.URL.Path == "/v2/other/package-kubeclipper/manifests/v2.0.0" {
+			firstWrites.Add(1)
+		}
+		if req.Method == http.MethodPut && req.URL.Path == "/v2/other/last/manifests/v2" && denyLast.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
 		handler.ServeHTTP(w, req)
 	}))
 	defer server.Close()
 	host := strings.TrimPrefix(server.URL, "http://")
 	opts := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(authn.Anonymous)}
-	m := &releasemanifest.Manifest{Artifacts: []releasemanifest.Artifact{{Target: "first:v2"}, {Target: "last:v2"}}}
-	p := proof{provenance: provenance{Registry: host + "/source"}, Artifacts: make(map[string]artifact)}
-	for _, a := range m.Artifacts {
+	m := &releasemanifest.Manifest{Artifacts: []releasemanifest.Artifact{
+		{Target: "package-kubeclipper:v2.0.0", Component: releasemanifest.Component{Kind: "bootstrap", Name: "kubeclipper"}},
+		{Target: "last:v2"},
+	}}
+	p := proof{provenance: provenance{Registry: host + "/source", CoreTag: "candidate-fixture"}, Artifacts: make(map[string]artifact)}
+	for i := range m.Artifacts {
+		a := &m.Artifacts[i]
 		img := fixtureIndex(t, a.Target)
-		require.NoError(t, remote.WriteIndex(fixtureTag(t, a.Destination(p.Registry, "")), img, opts...))
+		require.NoError(t, remote.WriteIndex(fixtureTag(t, p.reference(a, p.Registry, true)), img, opts...))
 		digest, err := img.Digest()
 		require.NoError(t, err)
 		p.Artifacts[a.Target] = artifact{Root: digest.String()}
@@ -167,20 +180,32 @@ func TestMirrorPreflightsEveryArtifactAndPinsSources(t *testing.T) {
 	conflict := fixtureIndex(t, "conflict")
 	require.NoError(t, remote.WriteIndex(fixtureTag(t, host+"/dest/last:v2"), conflict, opts...))
 	puts.Store(0)
-	require.Contains(t, fmt.Sprint(p.mirror(m, host+"/dest", false, opts)), "immutable release conflict")
+	require.Contains(t, fmt.Sprint(p.mirror(m, host+"/dest", true, true, opts)), "immutable release conflict")
 	require.Zero(t, puts.Load(), "a conflict in the last item must stop all writes")
+	core := &m.Artifacts[0]
+	_, err := readTag(p.reference(core, p.Registry, false), opts)
+	require.True(t, absent(err), "preflight did not create the official source")
+	require.Error(t, p.mirror(m, host+"/other", false, true, opts))
 	require.NoError(t, remote.WriteIndex(fixtureTag(t, host+"/source/last:v2"), conflict, opts...))
-	require.Contains(t, fmt.Sprint(p.mirror(m, host+"/other", false, opts)), "differs from qualification")
+	require.Contains(t, fmt.Sprint(p.mirror(m, host+"/other", true, true, opts)), "differs from qualification")
 	require.Zero(t, puts.Load())
 	last, err := remote.Index(fixtureTag(t, host+"/source/last:v2").Context().Digest(p.Artifacts["last:v2"].Root), opts...)
 	require.NoError(t, err)
 	require.NoError(t, remote.WriteIndex(fixtureTag(t, host+"/source/last:v2"), last, opts...))
-	require.NoError(t, p.mirror(m, host+"/other", true, opts))
-	_, err = remote.Get(fixtureTag(t, host+"/other/first:v2"), opts...)
+	require.NoError(t, p.mirror(m, host+"/other", true, true, opts))
+	_, err = readTag(core.Destination(host+"/other", ""), opts)
 	require.True(t, absent(err))
-	require.NoError(t, p.mirror(m, host+"/other", false, opts))
+	src, err := readTag(p.reference(core, p.Registry, true), opts)
+	require.NoError(t, err)
+	require.NoError(t, remote.Put(fixtureTag(t, p.reference(core, p.Registry, false)), src, opts...))
+	denyLast.Store(true)
+	require.Error(t, p.mirror(m, host+"/other", false, false, opts))
+	require.EqualValues(t, 1, firstWrites.Load())
+	denyLast.Store(false)
+	require.NoError(t, p.mirror(m, host+"/other", false, false, opts))
+	require.EqualValues(t, 1, firstWrites.Load(), "retry fills only the missing official tag")
 	require.NoError(t, p.checkTags(m, host+"/other", false, opts))
-	require.NoError(t, p.mirror(m, host+"/other", false, opts))
+	require.NoError(t, p.mirror(m, host+"/other", false, false, opts))
 }
 
 func TestProofBindsEveryManifestTarget(t *testing.T) {
@@ -220,13 +245,35 @@ func TestProofBindsEveryManifestTarget(t *testing.T) {
 	writeProof()
 	reader := proof{provenance: provenance{ManifestHash: p.ManifestHash, Registry: p.Registry, Version: p.Version}}
 	require.NoError(t, reader.read(path, m))
-	require.NoError(t, p.checkBundleIndex(index))
+	direct, mirrored := filepath.Join(t.TempDir(), "direct.tar.gz"), filepath.Join(t.TempDir(), "mirrored.tar.gz")
+	writeBundleIndex(t, direct, &index)
+	writeBundleIndex(t, mirrored, &index)
+	require.NoError(t, p.checkBundle(direct))
+	require.NoError(t, p.checkBundle(mirrored))
 	index.Manifests[0].Digest = index.Manifests[1].Digest
-	require.Error(t, p.checkBundleIndex(index))
+	writeBundleIndex(t, mirrored, &index)
+	require.Error(t, p.checkBundle(mirrored), "the second archive must match even if live tags have recovered")
+	require.NoError(t, p.checkBundle(direct))
 	delete(p.Artifacts, m.Artifacts[0].Target)
 	p.Artifacts["inserted:v1"] = artifact{Root: index.Manifests[1].Digest.String()}
 	writeProof()
 	require.Error(t, reader.read(path, m), "a same-count replacement is not the approved inventory")
+}
+
+func writeBundleIndex(t *testing.T, output string, index *v1.IndexManifest) {
+	t.Helper()
+	data, err := json.Marshal(index)
+	require.NoError(t, err)
+	file, err := os.Create(output)
+	require.NoError(t, err)
+	z := gzip.NewWriter(file)
+	w := tar.NewWriter(z)
+	require.NoError(t, w.WriteHeader(&tar.Header{Name: "index.json", Size: int64(len(data)), Mode: 0600}))
+	_, err = w.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, z.Close())
+	require.NoError(t, file.Close())
 }
 
 func fixtureTag(t *testing.T, ref string) name.Tag {

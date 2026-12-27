@@ -327,13 +327,17 @@ func (p *proof) promote(m *releasemanifest.Manifest, opts []remote.Option) error
 	return t.commit(opts, false)
 }
 
-func (p *proof) mirror(m *releasemanifest.Manifest, destination string, planOnly bool, opts []remote.Option) error {
+func (p *proof) mirror(m *releasemanifest.Manifest, destination string, planOnly, candidate bool, opts []remote.Option) error {
 	if destination == "" || destination == p.Registry || strings.HasSuffix(destination, "/") {
 		return fmt.Errorf("invalid production mirror registry prefix")
 	}
+	if candidate && !planOnly {
+		return fmt.Errorf("qualification candidates are only allowed in a read-only mirror preflight")
+	}
 	planned := make([]transfer, 0, len(m.Artifacts))
-	for _, a := range m.Artifacts {
-		t, err := planTransfer(a.Destination(p.Registry, ""), a.Destination(destination, ""), p.Artifacts[a.Target], opts)
+	for i := range m.Artifacts {
+		a := &m.Artifacts[i]
+		t, err := planTransfer(p.reference(a, p.Registry, candidate), a.Destination(destination, ""), p.Artifacts[a.Target], opts)
 		if err != nil {
 			return err
 		}
