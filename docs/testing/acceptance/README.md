@@ -25,6 +25,10 @@ notes: >-
 ```
 
 Both SHA-256 values are lowercase hashes of the original downloaded files.
+Quote a SHA if it consists entirely of digits. Use positive decimal integers
+for the run ID and attempt. Run selection and final gating read one YAML
+mapping with the same parser. Duplicate or unknown fields, aliases, merges
+and extra documents are invalid. Folded or literal notes are allowed.
 The release workflow resolves the record from the candidate or a fetched
 descendant branch and blocks conflicting copies. Records without the run,
 attempt and proof hash remain historical evidence.
@@ -60,26 +64,44 @@ a partial rerun without a full new qualification blocks release.
 
 The gate checks the recorded Actions run's repository, workflow, qualification
 tag push, head SHA, current attempt and successful completion. It checks both
-artifact hashes and the stable tag's candidate SHA. The manifest job uses those
+artifact hashes and resolves the remote stable tag to the candidate SHA. The manifest job uses those
 verified artifacts to extract both CLIs by core root digest, verifies their
 ELF and Go build provenance, then checks the formal destination before
 promotion. The CLI packaging job passes through the extracted bytes and checks
 them again against the gate. GitHub and OSS versioned files reuse byte-identical
-assets and block conflicting or unreadable assets. The OSS root installer
-remains the moving entry point and is published after the versioned files pass
-public reads.
+assets and block conflicting or unreadable assets. The gate stamps the
+installer directly from the candidate commit using the two approved download
+bases. GitHub and OSS verify all six assets against the gate, including the
+installer and both checksum files. OSS verifies the native destination selected
+during preparation before configuring uploads. It updates the root after
+the six version assets pass public reads. A newer root, an unknown root
+version or a different installer for the same version blocks the update. Root
+readback must match the gate's bytes.
 
-Production ACR checks every source and every target before its first write
-and copies approved roots by digest. A version conflict blocks the release.
+Production ACR checks every source and target before the first official GHCR
+write. The early plan uses the approved candidate root for the core package
+and can run before the stable core tag exists. After GHCR promotion the ACR writer
+rechecks the stable sources and destinations and copies by digest. The ACR
+verification checks the proof roots in both the direct and local OCI archives
+and exercises existing deep, disconnected restores. A version conflict blocks
+the release.
 Check historically published ACR dependencies before scheduling release,
 including `kubectl:v1.37.4` for v2.0.0. Resolve any incompatible existing
 version through the owner's migration procedure and qualify the actual new
 inventory. Private mirroring still follows the ordinary registry sync/import
 contract.
 
-Registry preflight and readback do not serialize external writers. Keep
-production credentials restricted to a single publisher per destination and
-verify the actual registry's protection, visibility, quota and readback in an
-authorized qualification environment. A successful local fixture check does
-not establish qualification, public channel acceptance or native arm64
-execution.
+On a failed stable run, use **Re-run all jobs**. Preparation, the release gate,
+ACR preflight, ACR verification and GitHub publication must belong to the
+current stable attempt. Stable handoff artifacts use the release run and attempt
+in their names. Old artifacts are ineligible for the new attempt. After partial
+publication, byte-identical tags and assets are reused. A conflict after a new
+qualification attempt requires owner review before continuing.
+
+Before enabling production, verify that the repository and destination registries
+enforce immutable version tags or that each destination has one restricted
+writer using the protected publishing path. Include historical workflows and
+direct publisher access in that check. Check visibility, quota, concurrent
+writers and readback in an authorized qualification environment. A successful
+local fixture check does not establish qualification, public channel acceptance
+or native arm64 execution.
