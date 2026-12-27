@@ -25,7 +25,8 @@ type CommandStepPayload struct {
 // CommandStepExecutor runs the existing versioned KubeClipper Step model. It
 // is registered only by kc-agent; clients cannot use it as an online shell API.
 type CommandStepExecutor struct {
-	OpLog component.OperationLogFile
+	OpLog            component.OperationLogFile
+	RecoverySnapshot func(context.Context, string) (io.ReadCloser, error)
 }
 
 func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.OperationTask, log io.Writer) (operations.TaskResult, error) {
@@ -38,6 +39,20 @@ func (e CommandStepExecutor) Reconcile(ctx context.Context, task *operations.Ope
 	ctx = component.WithOperationID(ctx, string(task.UID))
 	ctx = component.WithStepID(ctx, "task")
 	ctx = component.WithOplog(ctx, e.OpLog)
+	recoveryTask := component.RecoveryTask{
+		OperationUID: string(task.Spec.OperationRef.UID),
+		NodeName:     task.Spec.NodeRef.Name,
+		NodeUID:      string(task.Spec.NodeRef.UID),
+		NodeIP:       task.Spec.NodeRef.IP,
+		Generation:   task.Spec.RetryGeneration,
+		Attempt:      task.Spec.Attempt,
+	}
+	if e.RecoverySnapshot != nil {
+		recoveryTask.OpenSnapshot = func(ctx context.Context) (io.ReadCloser, error) {
+			return e.RecoverySnapshot(ctx, task.Name)
+		}
+	}
+	ctx = component.WithRecoveryTask(ctx, &recoveryTask)
 	if payload.LastTaskReply != "" {
 		ctx = component.WithExtraData(ctx, []byte(payload.LastTaskReply))
 	}

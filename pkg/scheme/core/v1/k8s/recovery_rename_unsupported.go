@@ -4,6 +4,7 @@ package k8s
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 )
 
@@ -27,4 +28,16 @@ func checkRecoveryMounts(_ string) error {
 
 func renameRecoveryDirectory(_, _ string) error {
 	return errors.New("atomic recovery directory rename requires a Linux agent")
+}
+
+func recoveryIdentity(_ fs.FileInfo) (recoveryDiskID, error) {
+	return recoveryDiskID{}, errors.New("recovery file identity requires a Linux agent")
+}
+
+func syncRecoveryDirectory(_ string) error {
+	return errors.New("syncing recovery directories requires a Linux agent")
+}
+
+func openRecoverySource(_ recoveryPath) (*os.File, error) {
+	return nil, errors.New("recovery sources require a Linux agent")
 }

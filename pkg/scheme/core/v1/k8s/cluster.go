@@ -67,6 +67,7 @@ const (
 )
 
 func init() {
+	registerHARecovery()
 	if err := component.RegisterAgentStep(fmt.Sprintf(component.RegisterStepKeyFormat, upgradePackage, version, component.TypeStep), &UpgradePackage{}); err != nil {
 		panic(err)
 	}
@@ -733,6 +734,9 @@ func (stepper *Recovery) MakeInstallSteps(ctx context.Context, metadata *compone
 }
 
 func (stepper *Recovery) Install(ctx context.Context, opts component.Options) ([]byte, error) {
+	if len(stepper.NodeNameList) > 1 {
+		return nil, fmt.Errorf("multi-master recovery requires the HA recovery protocol")
+	}
 	if err := stepper.Validate(); err != nil {
 		return nil, err
 	}

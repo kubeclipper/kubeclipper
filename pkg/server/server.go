@@ -526,7 +526,7 @@ func (s *APIServer) SetupController(
 	iamOperator := iam.NewOperator(storageFactory.Users(), storageFactory.GlobalRoles(), storageFactory.GlobalRoleBindings(),
 		storageFactory.Tokens(), storageFactory.LoginRecords())
 	if setupErr := (&operationv2controller.OperationReconciler{
-		Store: s.operationV2Store, Clusters: clusterOperator,
+		Store: s.operationV2Store, Clusters: clusterOperator, RecoveryNodes: clusterOperator,
 	}).SetupWithManager(mgr, informerFactory); setupErr != nil {
 		return setupErr
 	}

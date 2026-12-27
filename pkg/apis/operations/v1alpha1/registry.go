@@ -88,6 +88,9 @@ func SetupWebService(h *handler) *restful.WebService {
 		Metadata(restfulspec.KeyOpenAPITags, []string{operationTag}).
 		Param(ws.PathParameter("name", "task name")).
 		Returns(http.StatusOK, http.StatusText(http.StatusOK), map[string]any{}))
+	ws.Route(ws.GET("/operationtasks/{name}/recovery-snapshot").To(h.getRecoverySnapshot).
+		Param(ws.PathParameter("name", "recovery task name")).
+		Produces(restful.MIME_JSON, "application/octet-stream"))
 	ws.Route(ws.PUT("/operationtasks/{name}/status").To(h.updateTaskStatus).
 		Metadata(restfulspec.KeyOpenAPITags, []string{operationTag}).
 		Param(ws.PathParameter("name", "task name")).

@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -132,8 +133,14 @@ func (s *Server) PrepareRun(stopCh <-chan struct{}) error {
 	if registerErr := registry.Register(operationv2.NodePreflightExecutorName, operationv2.NodePreflight{}); registerErr != nil {
 		return registerErr
 	}
+	snapshotClient, err := rest.HTTPClientFor(restConfig)
+	if err != nil {
+		return fmt.Errorf("create recovery snapshot client: %w", err)
+	}
+	snapshotClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	if registerErr := registry.Register(operationv2.CommandStepExecutorName, operationv2.CommandStepExecutor{
-		OpLog: opLog,
+		OpLog:            opLog,
+		RecoverySnapshot: operationv2.RecoverySnapshotReader(snapshotClient, restConfig.Host),
 	}); registerErr != nil {
 		return registerErr
 	}

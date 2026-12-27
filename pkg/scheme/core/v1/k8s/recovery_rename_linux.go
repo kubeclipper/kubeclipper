@@ -2,10 +2,12 @@ package k8s
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/moby/sys/mountinfo"
 	"golang.org/x/sys/unix"
@@ -158,4 +160,46 @@ func openRecoveryDirectory(path string) (int, error) {
 		fd = next
 	}
 	return fd, nil
+}
+
+func recoveryIdentity(info fs.FileInfo) (recoveryDiskID, error) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return recoveryDiskID{}, fmt.Errorf("recovery file identity unavailable")
+	}
+	return recoveryDiskID{Device: stat.Dev, Inode: stat.Ino}, nil
+}
+
+func syncRecoveryDirectory(path string) error {
+	fd, err := openRecoveryDirectory(path)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	dir, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dir)
+	return unix.Fsync(dir)
+}
+
+func openRecoverySource(source recoveryPath) (*os.File, error) {
+	parentPath := filepath.Dir(source.path)
+	fd, err := openRecoveryDirectory(parentPath)
+	if err != nil {
+		return nil, err
+	}
+	parent := os.NewFile(uintptr(fd), parentPath)
+	defer parent.Close()
+	file, err := openRecoveryFile(parent, filepath.Base(source.path))
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(source.info, info) {
+		file.Close()
+		return nil, fmt.Errorf("backup source identity changed")
+	}
+	return file, nil
 }
