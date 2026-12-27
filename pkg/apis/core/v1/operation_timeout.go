@@ -23,8 +23,3 @@ func parseOperationTimeout(raw string) (string, error) {
 	}
 	return strconv.FormatInt(seconds, 10), nil
 }
-
-func validateOperationTimeout(raw string) error {
-	_, err := parseOperationTimeout(raw)
-	return err
-}

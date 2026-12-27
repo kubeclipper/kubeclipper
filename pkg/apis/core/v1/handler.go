@@ -564,13 +564,8 @@ func (h *handler) watchCluster(req *restful.Request, resp *restful.Response, q *
 
 func (h *handler) DeleteCluster(request *restful.Request, response *restful.Response) {
 	name := request.PathParameter("name")
-	var timeoutSecs string
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
-	} else {
-		timeoutSecs = v1.DefaultOperationTimeoutSecs
-	}
-	if err := validateOperationTimeout(timeoutSecs); err != nil {
+	timeoutSecs, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
@@ -957,9 +952,10 @@ func (h *handler) UpdateClusterCertification(request *restful.Request, response 
 	cluName := request.PathParameter(query.ParameterName)
 	ctx := request.Request.Context()
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
-	timeoutSecs := v1.DefaultOperationTimeoutSecs
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
+	timeoutSecs, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
+		restplus.HandleBadRequest(response, request, err)
+		return
 	}
 	c, err := h.clusterOperator.GetCluster(ctx, cluName)
 	if err != nil {
@@ -2249,16 +2245,13 @@ func (h *handler) InstallOrUninstallPlugins(request *restful.Request, response *
 	}
 	clusterName := request.PathParameter("cluster")
 	dryRun := query.GetBoolValueWithDefault(request, query.ParamDryRun, false)
-	timeoutSecs := v1.DefaultOperationTimeoutSecs
-	if v := request.QueryParameter("timeout"); v != "" {
-		timeoutSecs = v
-	}
-
-	ctx := request.Request.Context()
-	if err := validateOperationTimeout(timeoutSecs); err != nil {
+	timeoutSecs, err := parseOperationTimeout(request.QueryParameter("timeout"))
+	if err != nil {
 		restplus.HandleBadRequest(response, request, err)
 		return
 	}
+
+	ctx := request.Request.Context()
 	clu, err := h.clusterOperator.GetClusterEx(ctx, clusterName, "")
 	if err != nil {
 		if apimachineryErrors.IsNotFound(err) {
