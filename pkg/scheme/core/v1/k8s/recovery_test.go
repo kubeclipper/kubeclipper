@@ -441,15 +441,15 @@ func TestRecoveryEtcdMoveFailureCanRetry(t *testing.T) {
 func TestRecoveryEtcdStopCheck(t *testing.T) {
 	bin := fakeRecoveryRuntime(t, "echo running-etcd")
 	ctx := context.Background()
-	if err := checkRecoveryEtcdStopped(ctx, false); err == nil {
+	if err := checkRecoveryEtcdStopped(ctx); err == nil {
 		t.Error("accepted a running etcd container")
 	}
 	writeRecoveryCommand(t, bin, "crictl", "exit 19")
-	if err := checkRecoveryEtcdStopped(ctx, false); err == nil {
+	if err := checkRecoveryEtcdStopped(ctx); err == nil {
 		t.Error("accepted a failed runtime query")
 	}
 	writeRecoveryCommand(t, bin, "crictl", "exit 0")
-	if err := checkRecoveryEtcdStopped(ctx, false); err != nil {
+	if err := checkRecoveryEtcdStopped(ctx); err != nil {
 		t.Errorf("empty successful runtime query: %v", err)
 	}
 }

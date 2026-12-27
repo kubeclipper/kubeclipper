@@ -133,9 +133,7 @@ func (a *recoveryAttempt) moveOriginals(ctx context.Context, dryRun bool) error 
 }
 
 func waitRecoveryEtcdStopped(ctx context.Context) error {
-	return retryFunc(ctx, recoveryPollInterval, "wait for local etcd to stop", func(ctx context.Context) error {
-		return checkRecoveryEtcdStopped(ctx, false)
-	})
+	return retryFunc(ctx, recoveryPollInterval, "wait for local etcd to stop", checkRecoveryEtcdStopped)
 }
 
 func (a *recoveryAttempt) publish(ctx context.Context, dryRun bool) error {

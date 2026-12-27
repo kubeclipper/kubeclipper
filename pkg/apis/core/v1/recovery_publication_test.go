@@ -59,19 +59,7 @@ func TestHARecoveryUIDConflictRestartAndConfirmation(t *testing.T) {
 			ClusterOperator: operator, ClusterWriter: operator, OperationStore: store}
 	}
 	clusterRequest := ctrl.Request{NamespacedName: types.NamespacedName{Name: c.Name}}
-	operator.EXPECT().UpdateCluster(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, attempt *core.Cluster) (*core.Cluster, error) {
-		if attempt.ResourceVersion != "1" || attempt.Annotations[builder.RecoveryPublishedAnnotation] != string(terminal.UID) {
-			t.Fatal("the first write did not attempt to backfill the observed Operation UID")
-		}
-		c.ResourceVersion = "2"
-		return nil, apierrors.NewConflict(core.Resource("clusters"), c.Name, errors.New("test version conflict"))
-	})
-	if _, err := newPublisher().Reconcile(t.Context(), clusterRequest); !apierrors.IsConflict(err) {
-		t.Fatalf("expected a publication write conflict, got %v", err)
-	}
-	if c.Annotations[builder.RecoveryPublishedAnnotation] != "" {
-		t.Fatal("conflicting UID write unexpectedly changed the cluster")
-	}
+	assertRecoveryPublicationConflict(t, newPublisher(), operator, clusterRequest, c, terminal.UID)
 	operator.EXPECT().UpdateCluster(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, next *core.Cluster) (*core.Cluster, error) {
 		if next.ResourceVersion != c.ResourceVersion {
 			return nil, apierrors.NewConflict(core.Resource("clusters"), c.Name, errors.New("stale test cluster version"))
@@ -92,6 +80,26 @@ func TestHARecoveryUIDConflictRestartAndConfirmation(t *testing.T) {
 	current, err := operator.GetClusterEx(t.Context(), c.Name, "")
 	if err != nil || current.Status.Phase != core.ClusterRunning || builder.RecoveryReserved(current) {
 		t.Fatalf("confirmation failed to release the resolved recovery: %v", err)
+	}
+}
+
+func assertRecoveryPublicationConflict(
+	t *testing.T, publisher *clustercontroller.ClusterReconciler, operator *clustermock.MockOperator,
+	request ctrl.Request, c *core.Cluster, uid types.UID,
+) {
+	t.Helper()
+	operator.EXPECT().UpdateCluster(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, attempt *core.Cluster) (*core.Cluster, error) {
+		if attempt.ResourceVersion != "1" || attempt.Annotations[builder.RecoveryPublishedAnnotation] != string(uid) {
+			t.Fatal("the first write did not attempt to backfill the observed Operation UID")
+		}
+		c.ResourceVersion = "2"
+		return nil, apierrors.NewConflict(core.Resource("clusters"), c.Name, errors.New("test version conflict"))
+	})
+	if _, err := publisher.Reconcile(t.Context(), request); !apierrors.IsConflict(err) {
+		t.Fatalf("expected a publication write conflict, got %v", err)
+	}
+	if c.Annotations[builder.RecoveryPublishedAnnotation] != "" {
+		t.Fatal("conflicting UID write unexpectedly changed the cluster")
 	}
 }
 
@@ -119,7 +127,8 @@ func recoveryConfirmationRequest(h *handler) func(*testing.T, types.UID, bool, i
 	container.Add(ws)
 	return func(t *testing.T, uid types.UID, privileged bool, want int) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPatch, "/clusters/cluster/status?confirmHARecovery="+string(uid), nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch,
+			"/clusters/cluster/status?confirmHARecovery="+string(uid), http.NoBody)
 		if privileged {
 			req = req.WithContext(serverrequest.WithUser(req.Context(), &user.DefaultInfo{Groups: []string{user.SystemPrivilegedGroup}}))
 		}

@@ -1009,8 +1009,8 @@ func checkRecoveryKubelet(ctx context.Context, dryRun bool) error {
 	return nil
 }
 
-func checkRecoveryEtcdStopped(ctx context.Context, dryRun bool) error {
-	running, err := recoveryEtcdRunning(ctx, dryRun)
+func checkRecoveryEtcdStopped(ctx context.Context) error {
+	running, err := recoveryEtcdRunning(ctx, false)
 	if err != nil {
 		return err
 	}

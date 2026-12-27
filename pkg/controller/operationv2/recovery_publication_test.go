@@ -53,9 +53,9 @@ func TestHARecoveryLatePublicationRequeuesWithoutEvents(t *testing.T) {
 
 func runPublicationQueue(
 	t *testing.T, business *BusinessReconciler, name string,
-) (context.Context, <-chan publicationResult) {
+) (ctx context.Context, results <-chan publicationResult) {
 	t.Helper()
-	results := make(chan publicationResult, 1)
+	messages := make(chan publicationResult, 1)
 	const waitLimit = 20 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
 	t.Cleanup(cancel)
@@ -63,7 +63,7 @@ func runPublicationQueue(
 		Reconciler: reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 			result, err := business.Reconcile(ctx, req)
 			select {
-			case results <- publicationResult{result: result, err: err}:
+			case messages <- publicationResult{result: result, err: err}:
 			case <-ctx.Done():
 			}
 			return result, err
@@ -85,7 +85,7 @@ func runPublicationQueue(
 			t.Error(err)
 		}
 	})
-	return ctx, results
+	return ctx, messages
 }
 
 func recoveryTerminalBeforePublication(t *testing.T, mode string) (*recoveryEngineFixture, *operations.Operation) {
