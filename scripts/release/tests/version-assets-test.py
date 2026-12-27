@@ -20,7 +20,7 @@ NAMES = ("first", "middle", "last")
 
 class VersionAssetsTest(unittest.TestCase):
     def test_github(self):
-        for kind in ("create", "partial", "same", "conflict", "read error", "interrupted"):
+        for kind in ("create", "partial", "same", "conflict", "read error", "interrupted", "same stat drift"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 stored = {}
@@ -34,6 +34,9 @@ class VersionAssetsTest(unittest.TestCase):
                     stored.update({name: name for name in (NAMES if kind == "same" else NAMES[1:])})
                 if kind == "conflict":
                     stored["last"] = "original"
+                if kind == "same stat drift":
+                    stored.update({name: name for name in NAMES})
+                reads = {}
                 writes = []
 
                 def gh(*args, **kwargs):
@@ -54,7 +57,11 @@ class VersionAssetsTest(unittest.TestCase):
                         name = args[args.index("--pattern") + 1]
                         if kind == "read error" and name == "last":
                             raise subprocess.CalledProcessError(1, args)
-                        (Path(args[args.index("--dir") + 1]) / name).write_text(stored[name])
+                        remote = Path(args[args.index("--dir") + 1]) / name
+                        reads[name] = reads.get(name, 0) + 1
+                        altered = kind == "same stat drift" and name == "last" and reads[name] == 2
+                        remote.write_text("LAST" if altered else stored[name])
+                        os.utime(remote, (1700000000, 1700000000))
                     elif cmd == ("release", "upload"):
                         assert "--clobber" not in args
                         file = Path(args[4])
@@ -70,7 +77,7 @@ class VersionAssetsTest(unittest.TestCase):
                 with patch.object(assets, "run", gh):
                     scratch = d / "downloads"
                     scratch.mkdir()
-                    if kind in ("conflict", "read error"):
+                    if kind in ("conflict", "read error", "same stat drift"):
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                             assets.github(REPO, TAG, planned, scratch)
                     elif kind == "interrupted":
@@ -140,6 +147,30 @@ class VersionAssetsTest(unittest.TestCase):
                                          "interrupted": ["first", "middle"]}.get(kind, []))
                 if kind == "conflict":
                     self.assertEqual(stored["last"], "original")
+
+    def test_oss_rereads_same_stat_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            local = d / "fixture"
+            local.write_bytes(b"aa")
+            scratch = d / "downloads"
+            scratch.mkdir()
+            body = b"aa"
+
+            def get(*args, **kwargs):
+                assert args[0] == "curl"
+                remote = Path(args[args.index("--output") + 1])
+                remote.write_bytes(body)
+                os.utime(remote, (1700000000, 1700000000))
+                return subprocess.CompletedProcess(args, 0, b"200")
+
+            with patch.object(assets, "run", get), patch.dict(os.environ, {
+                "OSS_BUCKET": "fixture", "OSS_ENDPOINT": "oss-ap-southeast-1.aliyuncs.com",
+            }, clear=True):
+                assets.oss(TAG, [local], scratch)
+                body = b"bb"
+                with self.assertRaisesRegex(ValueError, "conflicts"):
+                    assets.oss(TAG, [local], scratch)
 
     def test_root_installer(self):
         for kind, prior, success, expected_writes in (

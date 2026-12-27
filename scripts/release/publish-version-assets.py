@@ -1,6 +1,6 @@
 """Publish a stable version's six files with byte-identical replay."""
 from pathlib import Path
-import filecmp
+import hashlib
 import json
 import os
 import re
@@ -14,8 +14,16 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def compare(local, remote):
-    if not filecmp.cmp(local, remote, shallow=False):
+    if sha256(local) != sha256(remote):
         raise ValueError(f"release asset conflicts with existing bytes: {local.name}")
 
 
@@ -68,7 +76,7 @@ def oss_destination():
 
 def fetch_oss(base, key, remote):
     status = run("curl", "--silent", "--show-error", "--proto", "=https",
-                 "--connect-timeout", "15", "--max-time", "300",
+                 "--header", "Cache-Control: no-cache", "--connect-timeout", "15", "--max-time", "300",
                  "--write-out", "%{http_code}", "--output", str(remote),
                  f"{base}/{key}", stdout=subprocess.PIPE).stdout
     if status == b"200":
@@ -124,7 +132,7 @@ def root_installer(tag, file, scratch):
     key = "get-kubeclipper.sh"
     current = scratch / key
     if fetch_oss(base, key, current):
-        if filecmp.cmp(file, current, shallow=False):
+        if sha256(file) == sha256(current):
             return
         content = current.read_text(encoding="utf-8")
         versions = re.findall(r"^DEFAULT_VERSION=(v[0-9]+\.[0-9]+\.[0-9]+)$", content, re.MULTILINE)
